@@ -70,7 +70,9 @@ readings, as in the map.
 
 ## Spend
 
-The map's track and cap ($55). Estimate at list price ($4.71 an hour): a server about 12 to 13
+The map's track. Its cap was raised from $55 to $58 for this run (the coordinator, 2026-11-23
+15:39 CET, from the week's reserve), so that the last batch cannot be refused for the gap between
+the estimate and the time limit. Estimate at list price ($4.71 an hour): a server about 12 to 13
 minutes, about $1; nine servers about $9.30. At the time limit: 9 x 20 minutes, $14.13. The track
-guard (`--track-cap-usd 55 --already-billed-usd <billed>`) refuses a batch that could pass the
+guard (`--track-cap-usd 58 --already-billed-usd <billed>`) refuses a batch that could pass the
 cap. Launched by the coordinator session, after part B of the map has ended.
