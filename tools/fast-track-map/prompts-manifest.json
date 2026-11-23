@@ -1,0 +1,113 @@
+{
+ "schema": "infercrane.fast-track-prompts-manifest/v1",
+ "file": "/fasttrack/prompts/prompts-v1.json",
+ "sha256": "c3c912dfb64e963fdae49f175bc2e400feef6a73a1210a70f5fe7d9f6d84c989",
+ "bytes": 59954235,
+ "seed": 20261123,
+ "sources": {
+  "short": {
+   "dataset": "OpenAssistant/oasst1",
+   "revision": "fdf72ae0827c1cda404aff25b6603abec9e3399b",
+   "file": "data/train-00000-of-00001-b42a775f407cee45.parquet",
+   "licence": "Apache-2.0",
+   "url": "https://huggingface.co/datasets/OpenAssistant/oasst1",
+   "file_sha256": "bbfadf5ed1278ba2208c837fdcad865adf65f5df55d80abadab2745db13fcb5e",
+   "file_bytes": 39516251
+  },
+  "long": {
+   "dataset": "abisee/cnn_dailymail",
+   "revision": "96df5e686bee6baa90b8bee7c28b81fa3fa6223d",
+   "file": "3.0.0/train-00000-of-00003.parquet",
+   "licence": "Apache-2.0",
+   "url": "https://huggingface.co/datasets/abisee/cnn_dailymail",
+   "file_sha256": "a56093836f6283ceac48128515f6c87ade70abb11aec31d23a176c4d90ae1736",
+   "file_bytes": 256540614
+  }
+ },
+ "slices": {
+  "short": {
+   "answers": 24,
+   "check": 64,
+   "levels": {
+    "4": 800,
+    "12": 1600,
+    "32": 3000
+   }
+  },
+  "long": {
+   "answers": 24,
+   "check": 48,
+   "levels": {
+    "4": 600,
+    "12": 1000,
+    "32": 1500
+   }
+  }
+ },
+ "long_task": "Write a detailed briefing on the articles above for a reader who has not seen them. Cover every article: what happened, who is involved, the figures and dates that matter, and what remains open.",
+ "long_target_tokens": 3900,
+ "tokenizer": {
+  "model": "Qwen/Qwen3.8-27B-FP8",
+  "revision": "c3a462cc3d38cf351f3b26cbd763469eeb74ef81",
+  "tokenizer_json_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+  "tokenizers_version": "0.23.3"
+ },
+ "facts": {
+  "short": {
+   "candidates": 7981,
+   "used": 5488,
+   "content_tokens": {
+    "min": 4,
+    "p50": 18,
+    "max": 390,
+    "mean": 28.0
+   },
+   "languages": {
+    "es": 2463,
+    "en": 2335,
+    "ru": 461,
+    "fr": 164,
+    "it": 65
+   }
+  },
+  "long": {
+   "used": 3172,
+   "content_tokens": {
+    "min": 3780,
+    "p50": 3900,
+    "max": 3900,
+    "mean": 3892.4
+   },
+   "articles_per_prompt": {
+    "min": 2,
+    "p50": 5,
+    "max": 8,
+    "mean": 4.9
+   },
+   "articles_used": 15396
+  }
+ },
+ "first_ids": {
+  "short": {
+   "answers": [
+    "oasst1:3dc4bb8d-f51c-465a-aae2-76d1f9242333",
+    "oasst1:ee7c2ea1-e2a1-4f1a-88ff-105b7251ead6"
+   ],
+   "check": [
+    "oasst1:7fa5a99b-c31d-4238-b836-490bc2857ad1",
+    "oasst1:c44d71af-c1ed-46f1-98c2-83e253b5c187"
+   ]
+  },
+  "long": {
+   "answers": [
+    "cnn_dailymail:88fb7244c71a5aa29ff6980beaf5846db72e895f+02f64dc03c22b1238a69cd3b7",
+    "cnn_dailymail:6079637f8ef44248742029af6bf0a41764877b7e+37e5eafc410d76f405e30753e"
+   ],
+   "check": [
+    "cnn_dailymail:047df96ca72e722cc65d9d47f0374a1a5f213b27+a0ccc22c2eb243afd962f9465",
+    "cnn_dailymail:caa257be96d4198128f63232110c04667b97dfe4+bab8df15905345e7d03b5e0dd"
+   ]
+  }
+ },
+ "built_at": "2026-11-23T02:49:24Z"
+}

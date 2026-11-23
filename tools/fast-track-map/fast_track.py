@@ -1,0 +1,339 @@
+"""Fast-track map: four serving setups of Qwen3.8-27B-FP8 on one H200 each, on Modal.
+
+Development tool. Each container starts one setup's server and measures it from inside the
+same container (runner.py, loadgen.py), so the laptop and the internet are not in the
+numbers. rules-2026-11-23.md is the protocol; README.md has the commands.
+
+    uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action preflight
+    ...                                             --action build-prompts
+    ...                                             --action dry
+    ...                                             --action check --setups vllm-publisher,sglang-fp8 --budget-usd 2.50
+    ...                                             --action measure --budget-usd 40
+
+Spend guards: a pinned GPU type, retries=0, one call per container, a function timeout, a
+budget the run refuses to exceed at list prices, and a wall-clock cancel from this process
+for every call (a container that fails while starting is otherwise retried without end).
+Modal's billing report is the authority: `modal billing report --for today --show-resources`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import modal
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import prompts as prompt_set  # noqa: E402
+import runner  # noqa: E402
+import setups  # noqa: E402
+
+APP_NAME = "infercrane-fast-track-map"
+# H200 as in September. FAST_TRACK_GPU=H100 is for serving checks only, when no H200
+# schedules; "H100!" stops Modal from substituting another GPU.
+GPU = os.environ.get("FAST_TRACK_GPU", "H200").strip().upper()
+if GPU not in ("H200", "H100"):
+    raise ValueError("FAST_TRACK_GPU must be H200 or H100")
+GPU_REQUEST = "H100!" if GPU == "H100" else GPU
+GPU_CPU, GPU_MEMORY_MIB = 8.0, 49152
+# Modal list prices per second (GPU rates as in tools/modal-openrouter-qwen38, CPU and
+# memory as in tools/poc-modal/broker.py).
+GPU_PER_SECOND = {"H200": 4.5396 / 3600, "H100": 3.9492 / 3600}
+CORE_PER_SECOND, GIB_PER_SECOND = 0.0000131, 0.00000222
+GPU_TIMEOUT_SECONDS = 37 * 60  # hard cap per container
+CANCEL_MARGIN_SECONDS = 120  # the caller cancels this long after a mode's own limit
+QUEUE_SECONDS = {"check": 15 * 60, "measure": 30 * 60}  # waiting for a GPU is not billed
+MANIFEST = HERE / "prompts-manifest.json"
+# In the container this file sits in /root and the repository is not there.
+GDN_PATCH = (HERE.parents[1] if len(HERE.parents) > 1 else HERE) / "deploy" / "openrouter" / "qwen38-sglang-0520" / "patch_gdn_precision.py"
+LOCAL_MODULES = ("setups", "loadgen", "runner", "fake_server", "prompts")
+
+app = modal.App(APP_NAME)
+weights = modal.Volume.from_name("infercrane-poc-modal-weights")
+data = modal.Volume.from_name("infercrane-fast-track-map", create_if_missing=True)
+status = modal.Dict.from_name("infercrane-fast-track-map-status", create_if_missing=True)
+VOLUMES = {"/weights": weights, "/fasttrack": data}
+
+
+def _engine_image(reference: str) -> modal.Image:
+    # Modal's own Python 3.12 runs the function; the engine keeps the image's Python.
+    return modal.Image.from_registry(reference, add_python="3.12").entrypoint([]).add_local_python_source(*LOCAL_MODULES)
+
+
+vllm_image = _engine_image(setups.VLLM_IMAGE)
+sglang_image = _engine_image(setups.SGLANG_IMAGE)
+if GDN_PATCH.exists():
+    sglang_image = sglang_image.add_local_file(GDN_PATCH, runner.GDN_PATCH)
+builder_image = (modal.Image.debian_slim(python_version="3.12")
+                 .pip_install("tokenizers==0.23.3", "pyarrow==26.0.1", "huggingface_hub==1.1.4")
+                 .add_local_python_source(*LOCAL_MODULES))
+
+
+def rate_per_second(gpu: str = GPU) -> float:
+    return GPU_PER_SECOND[gpu] + GPU_CPU * CORE_PER_SECOND + GPU_MEMORY_MIB / 1024 * GIB_PER_SECOND
+
+
+def _job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: str, tag: str, dry: bool, expect_gpu: str) -> dict:
+    return runner.run_job(setup_id, mode, server_index, run_id, prompts_sha256, dry=dry, expect_gpu=expect_gpu,
+                          commit=data.commit, on_start=lambda epoch: status.put(tag, epoch))
+
+
+GPU_OPTIONS = dict(gpu=GPU_REQUEST, cpu=GPU_CPU, memory=GPU_MEMORY_MIB, volumes=VOLUMES, timeout=GPU_TIMEOUT_SECONDS, retries=0,
+                   max_containers=setups.BATCH_SIZE, single_use_containers=True)
+CPU_OPTIONS = dict(cpu=2.0, memory=4096, volumes=VOLUMES, timeout=20 * 60, retries=0, max_containers=2, single_use_containers=True)
+
+
+@app.function(image=vllm_image, **GPU_OPTIONS)
+def gpu_vllm(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: str, tag: str, expect_gpu: str) -> dict:
+    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu)
+
+
+@app.function(image=sglang_image, **GPU_OPTIONS)
+def gpu_sglang(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: str, tag: str, expect_gpu: str) -> dict:
+    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu)
+
+
+@app.function(image=vllm_image, **CPU_OPTIONS)
+def cpu_vllm(action: str, setup_id: str = "", mode: str = "check", run_id: str = "", prompts_sha256: str = "", tag: str = "") -> dict:
+    return _preflight("vllm") if action == "preflight" else _job(setup_id, mode, 0, run_id, prompts_sha256, tag, True, "")
+
+
+@app.function(image=sglang_image, **CPU_OPTIONS)
+def cpu_sglang(action: str, setup_id: str = "", mode: str = "check", run_id: str = "", prompts_sha256: str = "", tag: str = "") -> dict:
+    return _preflight("sglang") if action == "preflight" else _job(setup_id, mode, 0, run_id, prompts_sha256, tag, True, "")
+
+
+@app.function(image=builder_image, cpu=2.0, memory=8192, volumes=VOLUMES, timeout=30 * 60, retries=0)
+def build_prompts() -> dict:
+    manifest = prompt_set.build(f"{setups.MODEL_DIR}/tokenizer.json", runner.PROMPTS_PATH, {"model": setups.MODEL_ID, "revision": setups.MODEL_REVISION})
+    data.commit()
+    return manifest
+
+
+def _preflight(engine: str) -> dict:
+    """No GPU: what the image holds, and whether its engine knows every flag we pass."""
+    import subprocess
+
+    own = [setup for setup in setups.SETUPS.values() if setup.engine == engine]
+    facts: dict = {"engine": engine, "image": own[0].image, "function_python": sys.version.split()[0],
+                   "env": {name: os.environ.get(name) for name in ("PATH", "PYTHONPATH", "LD_LIBRARY_PATH", "VIRTUAL_ENV")}}
+    executable = runner.engine_executable(own[0])
+    facts["executable"] = executable
+    python = executable[0]
+    if engine == "vllm":
+        shebang = Path(executable[0]).read_bytes().splitlines()[0].decode(errors="replace")
+        facts["shebang"] = shebang
+        python = shebang[2:].strip().split()[0] if shebang.startswith("#!") else "python3"
+    packages = ("vllm", "sglang", "torch", "transformers", "tokenizers", "flashinfer-python", "sgl-kernel", "sglang-kernel", "triton", "xformers", "fastsafetensors")
+    probe = ("import importlib.metadata as m, json\nout = {}\n"
+             f"for name in {packages!r}:\n    try:\n        out[name] = m.version(name)\n    except m.PackageNotFoundError:\n        pass\nprint(json.dumps(out))")
+    done = subprocess.run([python, "-c", probe], capture_output=True, text=True, env=runner.engine_env({}), timeout=300)
+    facts["versions"] = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 and done.stdout.strip() else {"error": (done.stdout + done.stderr)[-800:]}
+    help_commands = [[*executable, "serve", "--help=all"], [*executable, "serve", "--help"]] if engine == "vllm" else [[*executable, "--help"]]
+    help_text = ""
+    for command in help_commands:
+        done = subprocess.run(command, capture_output=True, text=True, env=runner.engine_env({}), timeout=600)
+        help_text += done.stdout + done.stderr
+    facts["help_chars"] = len(help_text)
+    facts["help_head"] = help_text[:3000]
+    facts["flags"] = {setup.id: {flag: flag in help_text for flag in setup.flags} for setup in own}
+    facts["help_failed"] = "Traceback" in help_text
+    if engine == "vllm":
+        package = subprocess.run([python, "-c", "import vllm, os; print(os.path.dirname(vllm.__file__))"], capture_output=True, text=True, env=runner.engine_env({}), timeout=300).stdout.strip()
+        facts["package_dir"] = package
+        grep = subprocess.run(["grep", "-rIl", "VLLM_USE_RUST_FRONTEND", package], capture_output=True, text=True, timeout=120)
+        facts["rust_frontend_mentions"] = grep.stdout.strip().splitlines()[:12]
+        lines = subprocess.run(["grep", "-rIn", "-i", "rust_frontend\\|RustFrontend", package], capture_output=True, text=True, timeout=120)
+        facts["rust_frontend_lines"] = [line[-260:] for line in lines.stdout.strip().splitlines()[:40]]
+        # vLLM 0.34.0 cannot print its help without a GPU, so the flags are also looked up in its source.
+        sources = "\n".join(path.read_text(errors="replace") for path in [Path(package) / "engine" / "arg_utils.py", *sorted((Path(package) / "entrypoints").rglob("cli_args.py"))] if path.exists())
+        facts["flags_in_source"] = {setup.id: {flag: (flag in sources or flag.lstrip("-").replace("-", "_") in sources) for flag in setup.flags} for setup in own}
+        envs_lines = (Path(package) / "envs.py").read_text(errors="replace").splitlines()
+        facts["rust_frontend_resolution"] = envs_lines[610:665]
+        model_lines = (Path(package) / "config" / "model.py").read_text(errors="replace").splitlines()
+        facts["rust_frontend_model_notes"] = model_lines[1100:1135]
+        found = subprocess.run("find / -xdev \\( -name 'vllm-rs*' -o -name 'vllm_rs*' \\) -not -path '/proc/*' 2>/dev/null | head -20", shell=True, capture_output=True, text=True, timeout=300)
+        facts["vllm_rs_files"] = found.stdout.strip().splitlines()
+        binaries = [path for path in facts["vllm_rs_files"] if os.path.isfile(path) and os.access(path, os.X_OK)]
+        if binaries:
+            shown = subprocess.run([binaries[0], "--help"], capture_output=True, text=True, timeout=60)
+            facts["vllm_rs_help"] = (shown.stdout + shown.stderr)[:2500]
+        listed = subprocess.run([python, "-m", "pip", "list"], capture_output=True, text=True, env=runner.engine_env({}), timeout=300)
+        facts["packages_named_like_a_frontend"] = [line for line in listed.stdout.splitlines() if any(word in line.lower() for word in ("vllm", "rust", "frontend"))]
+        find = subprocess.run(f"find {package} / -maxdepth 4 \\( -iname '*rust*frontend*' -o -iname 'vllm-frontend*' -o -iname 'vllm_rs*' \\) 2>/dev/null | head -20",
+                              shell=True, capture_output=True, text=True, timeout=120)
+        facts["rust_frontend_files"] = find.stdout.strip().splitlines()
+    else:
+        try:
+            facts["gdn_precision_patch"] = runner.apply_gdn_patch(own[0])
+        except Exception as failure:  # noqa: BLE001 - the preflight reports it
+            facts["gdn_precision_patch"] = {"error": str(failure)[-800:]}
+    facts["weights"] = runner.weights_facts()
+    facts["prompts_file"] = os.path.getsize(runner.PROMPTS_PATH) if os.path.exists(runner.PROMPTS_PATH) else None
+    return facts
+
+
+def _function(setup_id: str, dry: bool):
+    engine = setups.SETUPS[setup_id].engine
+    if dry:
+        return cpu_vllm if engine == "vllm" else cpu_sglang
+    return gpu_vllm if engine == "vllm" else gpu_sglang
+
+
+def _still_running(failure: BaseException) -> bool:
+    # FunctionCall.get(timeout=...) raises TimeoutError while the call has no result yet.
+    return type(failure).__name__ == "TimeoutError"
+
+
+def run_batch(jobs: list[tuple[str, int]], mode: str, run_id: str, prompts_sha256: str, dry: bool, out: Path) -> list[dict]:
+    """Starts the jobs together and waits for all of them. Every call is cancelled when it
+    has no GPU after the queue limit, when it outlives its mode's limit, and in any case
+    before this function returns."""
+    limit = runner.LIMIT_SECONDS[mode] + CANCEL_MARGIN_SECONDS
+    pending, results = {}, []
+    try:
+        for setup_id, index in jobs:
+            tag = f"{run_id}:{setup_id}:{index}"
+            if dry:
+                call = _function(setup_id, True).spawn("dry", setup_id, mode, run_id, prompts_sha256, tag)
+            else:
+                call = _function(setup_id, False).spawn(setup_id, mode, index, run_id, prompts_sha256, tag, GPU)
+            pending[tag] = {"call": call, "setup": setup_id, "index": index, "spawned": time.time(), "started": None}
+            print(f"spawned {tag} ({call.object_id})", flush=True)
+            time.sleep(3)
+        while pending:
+            for tag, job in list(pending.items()):
+                outcome = None
+                try:
+                    outcome = job["call"].get(timeout=5)
+                except Exception as failure:  # noqa: BLE001 - one lost job does not void the others
+                    if not _still_running(failure):
+                        outcome = {"error": f"{type(failure).__name__}: {str(failure)[-800:]}"}
+                if outcome is None:
+                    now = time.time()
+                    if job["started"] is None:
+                        job["started"] = status.get(tag, None)
+                        if job["started"]:
+                            print(f"{tag}: container started after {job['started'] - job['spawned']:.0f} s", flush=True)
+                    if job["started"] is None and now - job["spawned"] > QUEUE_SECONDS[mode]:
+                        outcome = {"error": f"no {GPU} was scheduled within {QUEUE_SECONDS[mode] // 60} minutes; cancelled", "not_scheduled": True}
+                    elif job["started"] is not None and now - job["started"] > limit:
+                        outcome = {"error": f"cancelled at the wall-clock limit of {limit} s after its start"}
+                if outcome is None:
+                    continue
+                job["call"].cancel(terminate_containers=True)
+                outcome.setdefault("setup", setups.SETUPS[job["setup"]].describe())
+                outcome.setdefault("server_index", job["index"])
+                outcome["call"] = {"id": job["call"].object_id, "tag": tag, "spawned_epoch": job["spawned"], "started_epoch": job["started"] or outcome.get("started_epoch"),
+                                   "queue_seconds": round((job["started"] or outcome.get("started_epoch") or time.time()) - job["spawned"], 1)}
+                path = out / f"{job['setup']}-s{job['index']}.json"
+                path.write_text(json.dumps(outcome, indent=1) + "\n")
+                print(f"{tag}: done in {outcome.get('container_seconds', '?')} s, {('error: ' + str(outcome['error'])[:300]) if outcome.get('error') else 'no error'}; wrote {path}", flush=True)
+                results.append(outcome)
+                del pending[tag]
+    finally:
+        for job in pending.values():
+            job["call"].cancel(terminate_containers=True)
+        for tag in [f"{run_id}:{setup_id}:{index}" for setup_id, index in jobs]:
+            try:
+                status.pop(tag)
+            except Exception:  # noqa: BLE001 - a missing key is fine
+                pass
+    return results
+
+
+def _spend(results: list[dict], gpu: str = GPU) -> float:
+    return round(sum(result.get("container_seconds") or 0 for result in results) * rate_per_second(gpu), 2)
+
+
+def _manifest_sha256(required: bool) -> str:
+    if MANIFEST.exists():
+        return json.loads(MANIFEST.read_text())["sha256"]
+    if required:
+        raise SystemExit(f"{MANIFEST.name} is missing; run --action build-prompts first")
+    return ""
+
+
+@app.local_entrypoint()
+def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str = "", only: str = "", out: str = ".infercrane/fast-track-map") -> None:
+    """--setups-csv picks setups for dry and check; --only "setup:index,..." reruns single
+    servers of a measured run."""
+    chosen = [name for name in setups_csv.split(",") if name] or list(setups.ORDER)
+    unknown = [name for name in chosen if name not in setups.SETUPS]
+    if unknown:
+        raise SystemExit(f"unknown setups {unknown}; known: {', '.join(setups.ORDER)}")
+    run_id = run_id or f"{action}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    out_dir = Path(out) / run_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if action == "preflight":
+        for name, function in (("vllm", cpu_vllm), ("sglang", cpu_sglang)):
+            if only and name not in only.split(","):
+                continue
+            call = function.spawn("preflight")
+            try:
+                facts = call.get(timeout=20 * 60)
+            finally:
+                call.cancel(terminate_containers=True)
+            (out_dir / f"preflight-{name}.json").write_text(json.dumps(facts, indent=1) + "\n")
+            print(json.dumps(facts, indent=1), flush=True)
+        return
+    if action == "build-prompts":
+        call = build_prompts.spawn()
+        try:
+            manifest = call.get(timeout=30 * 60)
+        finally:
+            call.cancel(terminate_containers=True)
+        manifest["built_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        MANIFEST.write_text(json.dumps(manifest, indent=1) + "\n")
+        print(json.dumps(manifest, indent=1))
+        return
+    if action == "dry":
+        # Same images and code path on CPU with a stand-in server: one job per chosen setup
+        # in check mode, then one in measure mode.
+        results = []
+        for start in range(0, len(chosen), 2):
+            results += run_batch([(name, 0) for name in chosen[start:start + 2]], "check", run_id + "-check", _manifest_sha256(False), True, out_dir)
+        results += run_batch([(chosen[0], 0)], "measure", run_id + "-measure", _manifest_sha256(False), True, out_dir)
+        for result in results:
+            print(json.dumps({"setup": result["setup"]["id"], "mode": result.get("mode"), "error": result.get("error"),
+                              "check": (result.get("check") or {}).get("passed"), "failed_steps": (result.get("check") or {}).get("failed_steps"),
+                              "cells": len(result.get("cells") or [])}), flush=True)
+        return
+    if action not in ("check", "measure"):
+        raise SystemExit("actions: preflight, build-prompts, dry, check, measure")
+    sha256 = _manifest_sha256(True)
+    if action == "check":
+        batches = [[(name, 0) for name in chosen]]
+        if len(chosen) > setups.BATCH_SIZE:
+            raise SystemExit(f"at most {setups.BATCH_SIZE} serving checks at once")
+    else:
+        if GPU != "H200":
+            raise SystemExit("the measured run is on H200 only")
+        batches = setups.measure_schedule()
+        if only:
+            wanted = {(item.split(":")[0], int(item.split(":")[1])) for item in only.split(",")}
+            batches = [[job for job in batch if job in wanted] for batch in batches]
+            batches = [batch for batch in batches if batch]
+    jobs = sum(len(batch) for batch in batches)
+    limit = runner.LIMIT_SECONDS[action] + CANCEL_MARGIN_SECONDS
+    cap = jobs * limit * rate_per_second()
+    if cap > budget_usd:
+        raise SystemExit(f"{jobs} {GPU} containers of at most {limit // 60} min can cost up to ${cap:.2f} at ${rate_per_second() * 3600:.2f}/h; pass --budget-usd {cap:.2f} or fewer jobs")
+    print(f"{action} {run_id}: {jobs} {GPU} containers, at most {setups.BATCH_SIZE} at once, {limit // 60} min each: cap ${cap:.2f} at list prices", flush=True)
+    results = []
+    for batch in batches:
+        results += run_batch(batch, action, run_id, sha256, False, out_dir)
+        print(f"estimated so far: ${_spend(results):.2f} (container seconds x list price; the billing report is the authority)", flush=True)
+    summary = {"run_id": run_id, "action": action, "gpu": GPU, "rate_usd_per_hour": round(rate_per_second() * 3600, 4), "cap_usd": round(cap, 2),
+               "estimated_usd": _spend(results), "prompts_sha256": sha256,
+               "jobs": [{"setup": result["setup"]["id"], "server_index": result.get("server_index"), "error": result.get("error"),
+                         "container_seconds": result.get("container_seconds"), "startup_seconds": result.get("startup_seconds"),
+                         "queue_seconds": result["call"]["queue_seconds"], "check_passed": (result.get("check") or {}).get("passed"),
+                         "failed_steps": (result.get("check") or {}).get("failed_steps"), "cells": len(result.get("cells") or []),
+                         "gpu": (result.get("facts") or {}).get("name"), "driver": (result.get("facts") or {}).get("driver_version")} for result in results]}
+    (out_dir / "run.json").write_text(json.dumps(summary, indent=1) + "\n")
+    print(json.dumps(summary, indent=1))
