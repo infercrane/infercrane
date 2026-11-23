@@ -30,8 +30,12 @@ RESULTS_DIR = "/fasttrack/results"
 GDN_PATCH = "/opt/infercrane/patch_gdn_precision.py"
 GDN_RECEIPT = "/opt/infercrane/gdn-precision-patch.json"
 DEFAULT_PLAN = setups.H200_PLAN.id
+KERNEL_CACHES = "/fasttrack/kernel-cache"
+# Where engines and their libraries keep compiled code besides the folder a setup names. A
+# fresh container has none of them, so a serving check that times a second start empties them.
+OTHER_COMPILE_CACHES = ("~/.cache", "~/.triton", "~/.deep_gemm", "~/.nv")
 # What the task set needs at the end of a server's life; without it the set is not started.
-QUALITY_SECONDS = 300
+QUALITY_SECONDS = 420
 WEATHER_TOOL = {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city",
                                                  "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
 LOG_WORDS = ("kv cache", "maximum concurrency", "deepgemm", "deep_gemm", "loading weights took", "model loading took", "error", "panic",
@@ -229,6 +233,47 @@ def apply_gdn_patch(setup: setups.Setup) -> dict:
     if done.returncode != 0:
         raise RuntimeError(f"the GDN precision patch failed: {(done.stdout + done.stderr)[-1500:]}")
     return json.loads(Path(GDN_RECEIPT).read_text())
+
+
+def restore_kernel_cache(setup: setups.Setup, folder: str = KERNEL_CACHES) -> dict:
+    """Unpacks the setup's compiled-kernel cache from the volume into the folder the engine
+    reads, replacing what is there. Without a saved cache the folder is left empty."""
+    archive, target = Path(folder) / setup.kernel_cache, Path(setup.kernel_cache_dir)
+    shutil.rmtree(target, ignore_errors=True)
+    target.mkdir(parents=True, exist_ok=True)
+    if not archive.exists():
+        return {"restored": False}
+    started = time.monotonic()
+    subprocess.run(["tar", "-xf", str(archive), "-C", str(target)], check=True, timeout=900)
+    return {"restored": True, "archive": archive.name, "archive_bytes": archive.stat().st_size, "restore_seconds": round(time.monotonic() - started, 1)}
+
+
+def save_kernel_cache(setup: setups.Setup, commit=None, folder: str = KERNEL_CACHES) -> dict:
+    """Packs the engine's compiled-kernel folder into one file on the volume. An existing
+    file is kept: the first cold start's cache is the one every later server gets."""
+    archive, source = Path(folder) / setup.kernel_cache, Path(setup.kernel_cache_dir)
+    files = [path for path in source.rglob("*") if path.is_file()] if source.is_dir() else []
+    if archive.exists() or not files:
+        return {"saved": False, "files": len(files), "already_there": archive.exists()}
+    started = time.monotonic()
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    part = archive.with_name(archive.name + ".part")
+    subprocess.run(["tar", "-cf", str(part), "-C", str(source), "."], check=True, timeout=900)
+    part.rename(archive)
+    if commit:
+        commit()
+    return {"saved": True, "files": len(files), "archive_bytes": archive.stat().st_size, "save_seconds": round(time.monotonic() - started, 1)}
+
+
+def folder_sizes(folders: tuple) -> dict:
+    """Files and bytes under each folder that exists."""
+    sizes = {}
+    for folder in folders:
+        root = Path(folder).expanduser()
+        if root.is_dir():
+            files = [path for path in root.rglob("*") if path.is_file() and not path.is_symlink()]
+            sizes[folder] = {"files": len(files), "bytes": sum(path.stat().st_size for path in files)}
+    return sizes
 
 
 def weights_facts() -> dict:
@@ -504,13 +549,15 @@ def measure(target: loadgen.Target, plan: setups.Plan, setup_id: str, files: dic
     result["cells"] = []
     cells = plan.cells_for(setup_id)
     for cell in cells:
-        if time.monotonic() + warmup + window + cell.cooldown_max_seconds / 2 + 15 > deadline:
+        # A cell's own warm-up applies only at full length; a dry run keeps its short clock.
+        warm = cell.warmup_seconds if cell.warmup_seconds and warmup == plan.warmup_seconds else warmup
+        if time.monotonic() + warm + window + cell.cooldown_max_seconds / 2 + 15 > deadline:
             result["stopped_early"] = f"{len(result['cells'])} of {len(cells)} cells fit in the container's time limit"
             return
         gpu, cpu = GpuSampler(sampler_enabled), CpuSampler(server_pid)
         gpu.start()
         entries = [entry for path in cell.paths for entry in dig(files[cell.file], path)]
-        ran = loadgen.run_level(target, chains(entries, cell.max_tokens), cell.level, warmup, window, cell.max_tokens,
+        ran = loadgen.run_level(target, chains(entries, cell.max_tokens), cell.level, warm, window, cell.max_tokens,
                                 cell.cooldown_max_seconds, on_window=cpu.mark, thinking=cell.thinking, first_shares=shares(plan, cell.key, cell.level))
         summary = ran["summary"]
         result["cells"].append({"key": cell.key, "shape": cell.kind, "level": cell.level, "thinking": cell.thinking, "summary": summary, "gpu": gpu.stop(),
@@ -538,9 +585,11 @@ def measure(target: loadgen.Target, plan: setups.Plan, setup_id: str, files: dic
 
 
 def run_job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: str | dict = "", dry: bool = False, expect_gpu: str = "H200",
-            commit=None, on_start=None, plan_id: str = DEFAULT_PLAN) -> dict:
+            commit=None, on_start=None, plan_id: str = DEFAULT_PLAN, any_driver: bool = False) -> dict:
     """One container's whole life. Never raises: a failure is part of the result.
-    `prompts_sha256` is the manifest digest of each prompt file by key (or v1's alone)."""
+    `prompts_sha256` is the manifest digest of each prompt file by key (or v1's alone).
+    On a host whose NVIDIA driver is not the plan's, the job stops before the model loads
+    and says so in `refused`, unless `any_driver` is set."""
     setup, plan = setups.SETUPS[setup_id], setups.PLANS[plan_id]
     expected = prompts_sha256 if isinstance(prompts_sha256, dict) else {"v1": prompts_sha256}
     started = time.monotonic()
@@ -565,12 +614,21 @@ def run_job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sh
         except Exception as failure:  # noqa: BLE001 - the result still returns to the caller
             print(f"{tag}: could not save to the volume: {failure}", flush=True)
 
+    def start() -> subprocess.Popen:
+        with log_path.open("a") as log:
+            return subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=engine_env(setup.env), start_new_session=True)
+
     try:
-        deadline = started + plan.limit_seconds[mode] - 30
+        deadline = started + setups.limit_seconds(plan, setup_id, mode) - 30
         result["facts"] = {} if dry else host_facts()
         print(f"{tag}: {json.dumps(result['facts'])}", flush=True)
         if not dry and (result["facts"].get("gpu_count") != 1 or expect_gpu not in str(result["facts"].get("name"))):
             raise RuntimeError(f"this run needs exactly one {expect_gpu}, the host has {result['facts'].get('gpu_count')} x {result['facts'].get('name')}")
+        if not dry and plan.driver and result["facts"].get("driver_version") != plan.driver:
+            if not any_driver:
+                result["refused"] = {"driver": result["facts"].get("driver_version"), "wanted": plan.driver}
+                raise RuntimeError(f"this host has NVIDIA driver {result['facts'].get('driver_version')}, the run wants {plan.driver}; stopped before the model loads")
+            result["other_driver"] = result["facts"].get("driver_version")
         files, result["prompt_files"] = load_files(plan, expected, dry)
         result["prompts"] = result["prompt_files"].get("v1")
         if not dry:
@@ -582,10 +640,31 @@ def run_job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sh
         command = server_command(setup, dry)
         result["executed"] = command
         target = loadgen.Target("127.0.0.1", setup.port, setups.MODEL_ID)
-        with log_path.open("w") as log:
-            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=engine_env(setup.env), start_new_session=True)
-        result["startup_seconds"] = wait_ready(process, target, log_path, min(plan.startup_seconds[mode], deadline - time.monotonic()), tag)
+        log_path.write_text("")
+        allowed = plan.startup_seconds[mode]
+        if setup.kernel_cache and not dry:
+            result["kernel_cache"] = restore_kernel_cache(setup)
+            print(f"{tag}: kernel cache {json.dumps(result['kernel_cache'])}", flush=True)
+            if not result["kernel_cache"]["restored"] and mode == "check":
+                allowed = max(allowed, setup.cold_start_seconds)
+        process = start()
+        result["startup_seconds"] = wait_ready(process, target, log_path, min(allowed, deadline - time.monotonic()), tag)
         print(f"{tag}: ready after {result['startup_seconds']} s", flush=True)
+        if setup.kernel_cache and not dry and not result["kernel_cache"]["restored"]:
+            # A start without the cache: keep what it compiled. In a serving check, also
+            # show what a start with it costs: stop, restore from the saved file, start again.
+            result["kernel_cache"].update(save_kernel_cache(setup, commit), cold_startup_seconds=result["startup_seconds"],
+                                          other_folders=folder_sizes(OTHER_COMPILE_CACHES))
+            print(f"{tag}: kernel cache {json.dumps(result['kernel_cache'])}", flush=True)
+            if mode == "check" and result["kernel_cache"].get("saved"):
+                stop_server(process)
+                for folder in OTHER_COMPILE_CACHES:  # as a fresh container: nothing compiled but the restored file
+                    shutil.rmtree(Path(folder).expanduser(), ignore_errors=True)
+                result["kernel_cache"].update(restore_kernel_cache(setup))
+                process = start()
+                result["startup_seconds"] = wait_ready(process, target, log_path, min(plan.startup_seconds[mode], deadline - time.monotonic() - 240), tag)
+                result["kernel_cache"]["warm_startup_seconds"] = result["startup_seconds"]
+                print(f"{tag}: ready again after {result['startup_seconds']} s with the restored cache", flush=True)
         if mode == "check":
             # A dry run keeps the path and shortens the clock; its numbers mean nothing.
             result["check"] = serving_check(target, plan, files, not dry, process.pid, *((1.0, 3.0) if dry else ()))

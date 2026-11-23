@@ -7,8 +7,8 @@
  },
  "quality": {
   "file": "/fasttrack/prompts/quality-v1.json",
-  "sha256": "c151e12c7e07eb94421424590607beeb696c8161d8314ec9646ec5159d8a46a0",
-  "bytes": 619555
+  "sha256": "83c3df7b82f8d8a3b9fa892f1fdcd81679f93646337c8b78d456a828101d72e4",
+  "bytes": 620555
  },
  "seed": 20261125,
  "sources": {
@@ -134,8 +134,8 @@
   "gsm8k": 500,
   "mmlu": 500,
   "max_tokens": {
-   "gsm8k": 512,
-   "mmlu": 384
+   "gsm8k": 1024,
+   "mmlu": 1024
   }
  },
  "tokenizer": {
@@ -224,5 +224,5 @@
    }
   }
  },
- "built_at": "2026-11-23T09:36:04Z"
+ "built_at": "2026-11-23T11:09:42Z"
 }

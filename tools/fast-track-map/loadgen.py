@@ -318,8 +318,10 @@ def speculation(delta: dict[str, float]) -> dict:
 def prefix_cache(delta: dict[str, float]) -> dict:
     """What the engine itself counted as reused prompt tokens over the window. vLLM counts
     looked-up and found tokens; SGLang counts cached tokens beside prompt tokens."""
-    def total(ending: str) -> float | None:
-        values = [value for key, value in delta.items() if key.split("{", 1)[0].endswith(ending)]
+    def total(name: str) -> float | None:
+        # The name after the engine's own prefix, exactly: vLLM also exports
+        # external_prefix_cache_* counters, which are another cache.
+        values = [value for key, value in delta.items() if key.split("{", 1)[0].split(":")[-1] == name]
         return sum(values) if values else None
 
     hits, queries = total("prefix_cache_hits_total"), total("prefix_cache_queries_total")
@@ -332,11 +334,35 @@ def prefix_cache(delta: dict[str, float]) -> dict:
 
 
 def evictions(delta: dict[str, float]) -> dict:
-    """Requests the engine put back or threw out of its cache over the window, from whichever
-    counters it has (vLLM counts preemptions)."""
+    """What the engine threw out of its cache over the window, from its counters: vLLM
+    counts preempted requests, SGLang counts evicted tokens. Only counters are read: vLLM
+    also has a histogram of preemptions per request, whose count is the number of finished
+    requests and says nothing about evictions."""
     raw = {key: value for key, value in delta.items()
-           if any(word in key.split("{", 1)[0].lower() for word in ("preempt", "evict", "retract")) and not key.split("{", 1)[0].endswith("_created")}
+           if key.split("{", 1)[0].endswith("_total") and any(word in key.split("{", 1)[0].lower() for word in ("preempt", "evict", "retract"))}
     return {"counters_found": bool(raw), "total": round(sum(raw.values()), 3), "raw": raw}
+
+
+# Gauges read every few seconds inside the window: how full the engine's cache is, and how
+# many requests it runs and holds back. vLLM's names first, then SGLang's.
+GAUGES = {"kv_cache_use": ("kv_cache_usage_perc", "token_usage"), "state_cache_use": ("mamba_usage",),
+          "requests_running": ("num_requests_running", "num_running_reqs"), "requests_waiting": ("num_requests_waiting", "num_queue_reqs")}
+GAUGE_SECONDS = 5.0
+
+
+def gauges(scrapes: list[dict[str, float]]) -> dict:
+    """Mean and highest value of each gauge over the window's scrapes; a gauge the engine
+    does not export is left out."""
+    out: dict = {}
+    for name, endings in GAUGES.items():
+        values = []
+        for samples in scrapes:
+            found = [value for key, value in samples.items() if key.split("{", 1)[0].split(":")[-1] in endings]
+            if found:
+                values.append(sum(found))
+        if values:
+            out[name] = {"mean": round(sum(values) / len(values), 4), "max": round(max(values), 4), "samples": len(values)}
+    return out
 
 
 def generation_tokens(delta: dict[str, float]) -> float | None:
@@ -404,6 +430,10 @@ def run_level(target: Target, prompts: list, concurrency: int, warmup_seconds: f
     before = scrape(target)
     if on_window:
         on_window("start")
+    scrapes = [before]
+    while end - time.perf_counter() > GAUGE_SECONDS + 1.0:
+        time.sleep(GAUGE_SECONDS)
+        scrapes.append(scrape(target))
     time.sleep(max(0.0, end - time.perf_counter()))
     after = scrape(target)
     if on_window:
@@ -432,7 +462,7 @@ def run_level(target: Target, prompts: list, concurrency: int, warmup_seconds: f
     summary.update(warmup_seconds=warmup_seconds, cooldown_seconds=round(time.perf_counter() - end, 2), unfinished_after_cooldown=unfinished,
                    prompts_used=used, prompts_available=len(chains), prompts_wrapped=used > len(chains),
                    server_generation_tokens_per_second=None if server_tokens is None else round(server_tokens / window_seconds, 2),
-                   speculation=speculation(delta), prefix_cache=prefix_cache(delta), evictions=evictions(delta),
+                   speculation=speculation(delta), prefix_cache=prefix_cache(delta), evictions=evictions(delta), gauges=gauges([*scrapes, after]),
                    first_requests_cut=bool(first_shares))
     for row in rows:
         row.pop("_gaps", None)

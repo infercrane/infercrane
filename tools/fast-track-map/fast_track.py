@@ -85,9 +85,10 @@ def rate_per_second(gpu: str = GPU) -> float:
     return GPU_PER_SECOND[gpu] + GPU_CPU * CORE_PER_SECOND + GPU_MEMORY_MIB / 1024 * GIB_PER_SECOND
 
 
-def _job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, dry: bool, expect_gpu: str, plan_id: str) -> dict:
+def _job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, dry: bool, expect_gpu: str, plan_id: str,
+         any_driver: bool = False) -> dict:
     return runner.run_job(setup_id, mode, server_index, run_id, prompts_sha256, dry=dry, expect_gpu=expect_gpu,
-                          commit=data.commit, on_start=lambda epoch: status.put(tag, epoch), plan_id=plan_id)
+                          commit=data.commit, on_start=lambda epoch: status.put(tag, epoch), plan_id=plan_id, any_driver=any_driver)
 
 
 GPU_OPTIONS = dict(gpu=GPU_REQUEST, cpu=GPU_CPU, memory=GPU_MEMORY_MIB, volumes=VOLUMES, timeout=GPU_TIMEOUT_SECONDS, retries=0,
@@ -96,18 +97,21 @@ CPU_OPTIONS = dict(cpu=2.0, memory=4096, volumes=VOLUMES, timeout=20 * 60, retri
 
 
 @app.function(image=vllm_image, **GPU_OPTIONS)
-def gpu_vllm(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, expect_gpu: str, plan_id: str) -> dict:
-    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu, plan_id)
+def gpu_vllm(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, expect_gpu: str, plan_id: str,
+             any_driver: bool = False) -> dict:
+    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu, plan_id, any_driver)
 
 
 @app.function(image=sglang_image, **GPU_OPTIONS)
-def gpu_sglang(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, expect_gpu: str, plan_id: str) -> dict:
-    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu, plan_id)
+def gpu_sglang(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, expect_gpu: str, plan_id: str,
+               any_driver: bool = False) -> dict:
+    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu, plan_id, any_driver)
 
 
 @app.function(image=sglang_current_image, **GPU_OPTIONS)
-def gpu_sglang_current(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, expect_gpu: str, plan_id: str) -> dict:
-    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu, plan_id)
+def gpu_sglang_current(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, expect_gpu: str, plan_id: str,
+                       any_driver: bool = False) -> dict:
+    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu, plan_id, any_driver)
 
 
 def _cpu(image_key: str, action: str, setup_id: str, mode: str, run_id: str, prompts_sha256: dict | None, tag: str, plan_id: str) -> dict:
@@ -230,16 +234,18 @@ def run_batch(jobs: list[tuple[str, int]], mode: str, run_id: str, prompts_sha25
     """Starts the jobs together and waits for all of them. Every call is cancelled when it
     has no GPU after the queue limit, when it outlives its mode's limit, and in any case
     before this function returns."""
-    limit = PLAN.limit_seconds[mode] + CANCEL_MARGIN_SECONDS
     pending, results = {}, []
+
+    def spawn(setup_id: str, index: int, tag: str, any_driver: bool = False):
+        if dry:
+            return _function(setup_id, True).spawn("dry", setup_id, mode, run_id, prompts_sha256, tag, PLAN.id)
+        return _function(setup_id, False).spawn(setup_id, mode, index, run_id, prompts_sha256, tag, GPU, PLAN.id, any_driver)
+
     try:
         for setup_id, index in jobs:
             tag = f"{run_id}:{setup_id}:{index}"
-            if dry:
-                call = _function(setup_id, True).spawn("dry", setup_id, mode, run_id, prompts_sha256, tag, PLAN.id)
-            else:
-                call = _function(setup_id, False).spawn(setup_id, mode, index, run_id, prompts_sha256, tag, GPU, PLAN.id)
-            pending[tag] = {"call": call, "setup": setup_id, "index": index, "spawned": time.time(), "started": None}
+            call = spawn(setup_id, index, tag)
+            pending[tag] = {"call": call, "setup": setup_id, "index": index, "spawned": time.time(), "started": None, "refused": []}
             print(f"spawned {tag} ({call.object_id})", flush=True)
             time.sleep(3)
         while pending:
@@ -258,11 +264,27 @@ def run_batch(jobs: list[tuple[str, int]], mode: str, run_id: str, prompts_sha25
                             print(f"{tag}: container started after {job['started'] - job['spawned']:.0f} s", flush=True)
                     if job["started"] is None and now - job["spawned"] > QUEUE_SECONDS[mode]:
                         outcome = {"error": f"no {GPU} was scheduled within {QUEUE_SECONDS[mode] // 60} minutes; cancelled", "not_scheduled": True}
-                    elif job["started"] is not None and now - job["started"] > limit:
-                        outcome = {"error": f"cancelled at the wall-clock limit of {limit} s after its start"}
+                    elif job["started"] is not None and now - job["started"] > _limit(job["setup"], mode):
+                        outcome = {"error": f"cancelled at the wall-clock limit of {_limit(job['setup'], mode)} s after its start"}
                 if outcome is None:
                     continue
                 job["call"].cancel(terminate_containers=True)
+                if outcome.get("refused") and len(job["refused"]) < PLAN.driver_restarts:
+                    # A host with another NVIDIA driver: the container stopped before the model
+                    # loaded. Start the server again; a start made at once can land on the same host.
+                    job["refused"].append({"driver": outcome["refused"].get("driver"), "container_seconds": outcome.get("container_seconds"),
+                                           "call": job["call"].object_id, "region": (outcome.get("facts") or {}).get("modal_region")})
+                    print(f"{tag}: host refused for NVIDIA driver {outcome['refused'].get('driver')} after {outcome.get('container_seconds')} s; "
+                          f"start {len(job['refused']) + 1} follows", flush=True)
+                    try:
+                        status.pop(tag)
+                    except Exception:  # noqa: BLE001 - a missing key is fine
+                        pass
+                    time.sleep(15)
+                    job.update(call=spawn(job["setup"], job["index"], tag, any_driver=len(job["refused"]) >= PLAN.driver_restarts), spawned=time.time(), started=None)
+                    print(f"spawned {tag} ({job['call'].object_id})", flush=True)
+                    continue
+                outcome["refused_hosts"] = job["refused"]
                 outcome.setdefault("setup", setups.SETUPS[job["setup"]].describe())
                 outcome.setdefault("server_index", job["index"])
                 outcome["call"] = {"id": job["call"].object_id, "tag": tag, "spawned_epoch": job["spawned"], "started_epoch": job["started"] or outcome.get("started_epoch"),
@@ -283,8 +305,20 @@ def run_batch(jobs: list[tuple[str, int]], mode: str, run_id: str, prompts_sha25
     return results
 
 
+def _limit(setup_id: str, mode: str) -> int:
+    """When the caller cancels a container: its own limit plus a margin."""
+    return setups.limit_seconds(PLAN, setup_id, mode) + CANCEL_MARGIN_SECONDS
+
+
+def _at_limit(jobs: list[tuple[str, int]], mode: str) -> float:
+    """What the jobs cost at list prices if each runs to its cancel."""
+    return sum(_limit(setup_id, mode) for setup_id, _ in jobs) * rate_per_second()
+
+
 def _spend(results: list[dict], gpu: str = GPU) -> float:
-    return round(sum(result.get("container_seconds") or 0 for result in results) * rate_per_second(gpu), 2)
+    seconds = sum((result.get("container_seconds") or 0) + sum(host.get("container_seconds") or 0 for host in result.get("refused_hosts") or [])
+                  for result in results)
+    return round(seconds * rate_per_second(gpu), 2)
 
 
 def _manifest_sha256(required: bool) -> dict:
@@ -375,20 +409,20 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
             wanted = {(item.split(":")[0], int(item.split(":")[1])) for item in only.split(",")}
             batches = [[job for job in batch if job in wanted] for batch in batches]
             batches = [batch for batch in batches if batch]
-    jobs = sum(len(batch) for batch in batches)
-    limit = PLAN.limit_seconds[action] + CANCEL_MARGIN_SECONDS
-    cap = jobs * limit * rate_per_second()
+    jobs = [job for batch in batches for job in batch]
+    longest = max(_limit(setup_id, action) for setup_id, _ in jobs)
+    cap = _at_limit(jobs, action)
     if cap > budget_usd:
-        raise SystemExit(f"{jobs} {GPU} containers of at most {limit // 60} min can cost up to ${cap:.2f} at ${rate_per_second() * 3600:.2f}/h; pass --budget-usd {cap:.2f} or fewer jobs")
-    print(f"{action} {run_id}, plan {PLAN.id}: {jobs} {GPU} containers, at most {setups.BATCH_SIZE} at once, {limit // 60} min each: cap ${cap:.2f} at list prices", flush=True)
+        raise SystemExit(f"{len(jobs)} {GPU} containers of at most {longest // 60} min can cost up to ${cap:.2f} at ${rate_per_second() * 3600:.2f}/h; pass --budget-usd {cap:.2f} or fewer jobs")
+    print(f"{action} {run_id}, plan {PLAN.id}: {len(jobs)} {GPU} containers, at most {setups.BATCH_SIZE} at once, at most {longest // 60} min each: cap ${cap:.2f} at list prices", flush=True)
     results, skipped = [], []
     for batch in batches:
         # Billing has run about 3% above the estimate (the seconds before a container's own clock starts).
-        worst = already_billed_usd + 1.03 * (_spend(results) + len(batch) * limit * rate_per_second())
+        worst = already_billed_usd + 1.03 * (_spend(results) + _at_limit(batch, action))
         if track_cap_usd and worst > track_cap_usd:
             skipped += batch
             print(f"NOT STARTED, the track cap would be passed: {batch} (billed before ${already_billed_usd:.2f}, this run so far ${_spend(results):.2f}, "
-                  f"this batch at its limit ${len(batch) * limit * rate_per_second():.2f}, cap ${track_cap_usd:.2f})", flush=True)
+                  f"this batch at its limit ${_at_limit(batch, action):.2f}, cap ${track_cap_usd:.2f})", flush=True)
             continue
         results += run_batch(batch, action, run_id, sha256, False, out_dir)
         print(f"estimated so far: ${_spend(results):.2f} (container seconds x list price; the billing report is the authority)", flush=True)
@@ -398,6 +432,7 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
                          "container_seconds": result.get("container_seconds"), "startup_seconds": result.get("startup_seconds"),
                          "queue_seconds": result["call"]["queue_seconds"], "check_passed": (result.get("check") or {}).get("passed"),
                          "failed_steps": (result.get("check") or {}).get("failed_steps"), "cells": len(result.get("cells") or []),
-                         "gpu": (result.get("facts") or {}).get("name"), "driver": (result.get("facts") or {}).get("driver_version")} for result in results]}
+                         "gpu": (result.get("facts") or {}).get("name"), "driver": (result.get("facts") or {}).get("driver_version"),
+                         "refused_hosts": result.get("refused_hosts") or [], "kernel_cache": result.get("kernel_cache")} for result in results]}
     (out_dir / "run.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps(summary, indent=1))

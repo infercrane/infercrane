@@ -89,7 +89,7 @@ uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_trac
 ```
 
 `build-prompts-v2` and the map's other steps take the same commands with `FAST_TRACK_PLAN=h100-map`
-in front. The map's measured run starts twelve servers of about 34 minutes; its serving check
+in front. The map's measured run starts twelve servers of about 38 minutes; its serving check
 also holds 128 requests at once of each kind for a few seconds, about ten minutes a setup:
 
 ```bash
@@ -97,12 +97,16 @@ FAST_TRACK_PLAN=h100-map uv run --no-project --with modal==1.6.4 modal run tools
 ```
 
 ```bash
-FAST_TRACK_PLAN=h100-map uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action check --setups-csv h100-vllm-publisher,h100-vllm-publisher-mtp1,h100-sglang-docs-mtp,h100-planner-1 --budget-usd 5.40 --track-cap-usd 53 --already-billed-usd <billed>
+FAST_TRACK_PLAN=h100-map uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action check --setups-csv h100-vllm-publisher,h100-vllm-publisher-mtp1,h100-sglang-docs-mtp,h100-planner-1 --budget-usd 7.40 --track-cap-usd 55 --already-billed-usd <billed>
 ```
 
 ```bash
-FAST_TRACK_PLAN=h100-map uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action measure --budget-usd 41.50 --track-cap-usd 53 --already-billed-usd <billed>
+FAST_TRACK_PLAN=h100-map uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action measure --budget-usd 46.20 --track-cap-usd 55 --already-billed-usd <billed>
 ```
+
+The SGLang setup of the map keeps SGLang's compiled-kernel folder as one file on the volume
+(`kernel-cache/`): its first serving check starts cold, which takes much longer than a vLLM
+start, saves the file and starts again from it; every later server restores it first.
 
 A serving check starts one setup on a real H200, sends a chat request, a streamed request and a
 tool call, lists the engine's metrics, and runs twelve seconds of each traffic shape through
@@ -141,7 +145,7 @@ server; its numbers mean nothing.
 ## Spend
 
 - Every GPU function has a pinned GPU type, `retries=0`, one call per container, and a
-  timeout (35 minutes on the H200 plan, 44 on the map).
+  timeout (35 minutes on the H200 plan, 49 on the map).
 - A run refuses to start when its containers, at their time limit and Modal's list prices, could
   cost more than `--budget-usd`.
 - The caller cancels a call that has no GPU after 15 minutes (30 for the measured run), a call

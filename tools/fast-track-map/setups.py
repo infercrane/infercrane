@@ -90,6 +90,13 @@ SGLANG_KV_BYTES_PER_TOKEN = 16 * 4 * 256 * 2 * 1  # FP8 cache
 SGLANG_SIZED_FOR_TOKENS = 3900 + 295  # the longest kind of traffic in the map: its prompt and its answer
 
 
+# With 32,768-token prefill chunks SGLang 0.5.23 warms its DeepGEMM kernels for every batch
+# size up to 65,536 on each start, which its own log puts at 10 to 20 minutes without a
+# precompiled cache and recommends precompiling. SGLANG_CACHE_DIR is its documented place
+# for compiled kernels; the run keeps that folder as one file on its volume.
+SGLANG_KERNEL_CACHE_DIR = "/tmp/sglang-cache"
+
+
 def sglang_memory_ratio(slots_per_request: int, draft_tokens: int, request_tokens: int) -> str:
     """--mamba-full-memory-ratio as SGLang's calculator computes it, rounded as it rounds."""
     ratio = (slots_per_request + draft_tokens) * SGLANG_STATE_SLOT_BYTES / (SGLANG_KV_BYTES_PER_TOKEN * request_tokens)
@@ -120,6 +127,15 @@ class Setup:
     # September's SGLang setups carried three one-line fixes from two upstream pull
     # requests that are in no release (runner.apply_gdn_patch).
     gdn_patch: bool = False
+    # The engine's compiled-kernel cache as one file on the run's volume: restored into
+    # `kernel_cache_dir` before the server starts, saved after a start that had none
+    # (runner.restore_kernel_cache). Empty: every start compiles from nothing.
+    kernel_cache: str = ""
+    kernel_cache_dir: str = ""
+    # In a serving check only: how long a start without that cache may take, and the
+    # container's limit for it. 0: the plan's.
+    cold_start_seconds: int = 0
+    check_limit_seconds: int = 0
 
     @property
     def command(self) -> list[str]:
@@ -136,7 +152,7 @@ class Setup:
         return {"id": self.id, "number": self.number, "engine": self.engine, "engine_version": self.engine_version, "label": self.label,
                 "image": self.image, "command": self.command, "env": dict(self.env), "speculation": self.speculation,
                 "answers_must_match": self.answers_must_match, "added_args": list(self.added_args), "added_because": self.added_because,
-                "launcher": self.launcher, "gdn_patch": self.gdn_patch}
+                "launcher": self.launcher, "gdn_patch": self.gdn_patch, "kernel_cache": self.kernel_cache}
 
 
 SETUPS = {setup.id: setup for setup in (
@@ -162,8 +178,10 @@ SETUPS = {setup.id: setup for setup in (
           SGLANG_CURRENT_VERSION, SGLANG_PORT,
           (*SGLANG_DOCS_ARGS, *SGLANG_DOCS_TIER_ARGS, *SGLANG_DOCS_SPECULATION_ARGS,
            "--mamba-full-memory-ratio", sglang_memory_ratio(4, 4, SGLANG_SIZED_FOR_TOKENS)),
+          {"SGLANG_CACHE_DIR": SGLANG_KERNEL_CACHE_DIR},
           speculation=True, added_args=("--enable-metrics",), added_because="the run reads the engine's own counters; the flag changes no serving path",
-          launcher="serve"),
+          launcher="serve", kernel_cache="sglang-0.5.23-h100-prefill-32768.tar", kernel_cache_dir=SGLANG_KERNEL_CACHE_DIR,
+          cold_start_seconds=25 * 60, check_limit_seconds=36 * 60),
 )}
 # Setups 5 and 6 of the map are reserved for what the product's planner proposes under a
 # held load, where that differs from setups 1 to 4. planner_setups.py exists only once the
@@ -223,6 +241,7 @@ class Cell:
     cooldown_max_seconds: float = COOLDOWN_MAX_SECONDS
     setups: tuple = ()  # empty: every setup of the plan
     more_paths: tuple = ()  # further parts of the same file, read after `path`
+    warmup_seconds: float = 0.0  # 0: the plan's
 
     @property
     def paths(self) -> tuple:
@@ -231,7 +250,7 @@ class Cell:
     def describe(self) -> dict:
         return {"key": self.key, "kind": self.kind, "requests_at_once": self.level, "file": self.file, "paths": [list(path) for path in self.paths],
                 "max_tokens": self.max_tokens or "per request, in the file", "reasoning": "on (the server's default)" if self.thinking else "off",
-                "setups": list(self.setups) or "all"}
+                "setups": list(self.setups) or "all", **({"warmup_seconds": self.warmup_seconds} if self.warmup_seconds else {})}
 
 
 @dataclass(frozen=True)
@@ -254,6 +273,10 @@ class Plan:
     # 0: every worker starts with a whole request, as on H200. Otherwise the seed that cuts
     # each worker's first answer short by a different share (stagger_shares).
     stagger_seed: int = 0
+    # The NVIDIA driver every server must run on, and how often a server that lands on a
+    # host with another one is started again before it is taken as it is. Empty: any.
+    driver: str = ""
+    driver_restarts: int = 0
 
     def cells_for(self, setup_id: str) -> list[Cell]:
         return [cell for cell in self.cells if not cell.setups or setup_id in cell.setups]
@@ -278,8 +301,8 @@ H200_PLAN = Plan(
     baseline="vllm-publisher")
 
 # The map on one H100. Short chat at 4 and 32 are the H200 run's own prompts. Long context
-# without a shared prefix is measured at 128 only, on the two slices of prompt set v1 the
-# map does not use elsewhere. The answer of a long-output request may be 1,377 tokens on
+# without a shared prefix is measured at 32 on the H200 run's own prompts and at 128 on the
+# two slices of prompt set v1 the map does not use elsewhere. The answer of a long-output request may be 1,377 tokens on
 # average, the public trace's p95; a request that sits behind 100 others can need minutes,
 # hence the longer wait after the window.
 MAP_LEVELS = (4, 32, 128)
@@ -293,8 +316,10 @@ MAP_CELLS = (
     Cell("short/32", "short", 32, "v1", ("shapes", "short", "levels", "32"), MAX_TOKENS),
     Cell("short/128", "short", 128, "v2", ("kinds", "short", "levels", "128"), MAX_TOKENS),
     *(Cell(f"prefix/{level}", "prefix", level, "v2", ("kinds", "prefix", "levels", str(level)), cooldown_max_seconds=90.0) for level in MAP_LEVELS),
+    Cell("long/32", "long", 32, "v1", ("shapes", "long", "levels", "32"), MAX_TOKENS, cooldown_max_seconds=90.0),
+    # 128 prompts of 3,900 tokens take over ten seconds just to read, hence the longer warm-up.
     Cell("long/128", "long", 128, "v1", ("shapes", "long", "levels", "4"), MAX_TOKENS, cooldown_max_seconds=120.0,
-         more_paths=(("shapes", "long", "levels", "12"),)),
+         more_paths=(("shapes", "long", "levels", "12"),), warmup_seconds=60.0),
     *(Cell(f"output/{level}", "output", level, "v2", ("kinds", "output", "levels", str(level)), cooldown_max_seconds=150.0) for level in MAP_LEVELS),
     MAP_BRIDGE,
 )
@@ -302,8 +327,10 @@ H100_PLAN = Plan(
     id="h100-map", gpu="H100", rules="rules-h100-map-2026-11-23.md", setups=MAP_SETUPS, cells=MAP_CELLS, files=("v1", "v2", "quality"),
     warmup_seconds=WARMUP_SECONDS, window_seconds=MAP_WINDOW_SECONDS,
     answers=(("short", "v1", ("shapes", "short", "answers"), ANSWER_PROMPTS, MAX_TOKENS),),
-    limit_seconds={"check": 15 * 60, "measure": 42 * 60}, startup_seconds={"check": 9 * 60, "measure": 14 * 60}, function_timeout_seconds=44 * 60,
-    baseline="h100-vllm-publisher", quality_at_once=32, check_levels=(128,), stagger_seed=20261123)
+    limit_seconds={"check": 15 * 60, "measure": 47 * 60}, startup_seconds={"check": 9 * 60, "measure": 14 * 60}, function_timeout_seconds=49 * 60,
+    baseline="h100-vllm-publisher", quality_at_once=32, check_levels=(128,), stagger_seed=20261123,
+    # The driver of all twelve H200 servers and of three of the four H100 serving checks.
+    driver="620.70.06", driver_restarts=3)
 PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN)}
 
 
@@ -315,6 +342,12 @@ REQUEST_RULES = {
     "prefix": "a session is eight requests, sent in order, each `context` + two newlines + one question's `text`; max_tokens is that question's `max_tokens`",
     "output": "one request per prompt: the prompt's `content`; max_tokens is the prompt's `max_tokens`",
 }
+
+
+def limit_seconds(plan: Plan, setup_id: str, mode: str) -> int:
+    """A container's own time limit: the plan's, or a setup's longer one for a serving check
+    that may have to start without its kernel cache."""
+    return max(plan.limit_seconds[mode], SETUPS[setup_id].check_limit_seconds if mode == "check" else 0)
 
 
 def stagger_shares(workers: int, seed: str) -> list[float]:

@@ -97,6 +97,35 @@ class SetupsTest(unittest.TestCase):
         self.assertEqual(setups.sglang_memory_ratio(5, 0, 5120), "4.59")
         self.assertEqual(setups.SGLANG_STATE_SLOT_BYTES, 153944064)
 
+    def test_only_the_sglang_setup_keeps_a_kernel_cache_and_a_cold_start_allowance(self):
+        four = setups.SETUPS["h100-sglang-docs-mtp"]
+        self.assertEqual(four.env, {"SGLANG_CACHE_DIR": four.kernel_cache_dir})
+        self.assertTrue(four.kernel_cache.endswith(".tar"))
+        self.assertEqual([name for name, setup in setups.SETUPS.items() if setup.kernel_cache], ["h100-sglang-docs-mtp"])
+        plan = setups.H100_PLAN
+        self.assertEqual(setups.limit_seconds(plan, four.id, "check"), 36 * 60)
+        self.assertEqual(setups.limit_seconds(plan, four.id, "measure"), plan.limit_seconds["measure"])
+        self.assertEqual(setups.limit_seconds(plan, "h100-vllm-publisher", "check"), plan.limit_seconds["check"])
+        self.assertEqual(setups.limit_seconds(setups.H200_PLAN, "vllm-publisher", "measure"), 33 * 60)
+
+    def test_a_kernel_cache_is_saved_once_and_restored_whole(self):
+        with tempfile.TemporaryDirectory() as volume, tempfile.TemporaryDirectory() as local:
+            setup = dataclasses.replace(setups.SETUPS["h100-sglang-docs-mtp"], kernel_cache_dir=str(Path(local) / "cache"))
+            self.assertEqual(runner.restore_kernel_cache(setup, volume), {"restored": False})
+            self.assertEqual(runner.save_kernel_cache(setup, None, volume), {"saved": False, "files": 0, "already_there": False})
+            (Path(setup.kernel_cache_dir) / "deep_gemm").mkdir(parents=True)
+            (Path(setup.kernel_cache_dir) / "deep_gemm" / "kernel.so").write_text("compiled")
+            committed = []
+            saved = runner.save_kernel_cache(setup, lambda: committed.append(1), volume)
+            self.assertEqual((saved["saved"], saved["files"], committed), (True, 1, [1]))
+            (Path(setup.kernel_cache_dir) / "deep_gemm" / "kernel.so").write_text("changed later")
+            (Path(setup.kernel_cache_dir) / "stray").write_text("x")
+            self.assertEqual(runner.save_kernel_cache(setup, None, volume)["already_there"], True)
+            restored = runner.restore_kernel_cache(setup, volume)
+            self.assertTrue(restored["restored"])
+            self.assertEqual((Path(setup.kernel_cache_dir) / "deep_gemm" / "kernel.so").read_text(), "compiled")
+            self.assertFalse((Path(setup.kernel_cache_dir) / "stray").exists())
+
     def test_planner_setups_take_the_reserved_numbers(self):
         self.assertLessEqual(len(setups.PLANNER_SETUPS), 2)
         for position, name in enumerate(setups.PLANNER_SETUPS):
@@ -107,23 +136,25 @@ class SetupsTest(unittest.TestCase):
 
     def test_map_cells_never_share_requests_and_tie_to_the_h200_run(self):
         plan = setups.H100_PLAN
-        self.assertEqual([cell.key for cell in plan.cells], ["short/4", "short/32", "short/128", "prefix/4", "prefix/32", "prefix/128", "long/128",
+        self.assertEqual([cell.key for cell in plan.cells], ["short/4", "short/32", "short/128", "prefix/4", "prefix/32", "prefix/128", "long/32", "long/128",
                                                              "output/4", "output/32", "output/128", "short/32/reasoning"])
         used = [(cell.file, path) for cell in plan.cells for path in cell.paths]
         self.assertEqual(len(used), len(set(used)))
         h200 = {cell.key: cell for cell in setups.H200_PLAN.cells}
-        for key in ("short/4", "short/32"):
+        for key in ("short/4", "short/32", "long/32"):
             cell = next(cell for cell in plan.cells if cell.key == key)
             self.assertEqual((cell.file, cell.path, cell.max_tokens, cell.thinking), (h200[key].file, h200[key].path, h200[key].max_tokens, False))
         bridge = plan.cells[-1]
         self.assertTrue(bridge.thinking)
         self.assertEqual([cell.key for cell in plan.cells if cell.thinking], [bridge.key])
-        self.assertEqual(len(plan.cells_for("h100-vllm-publisher")), 11)
-        self.assertEqual(len(plan.cells_for("h100-vllm-publisher-mtp1")), 10)
-        self.assertEqual(len(plan.cells_for("h100-sglang-docs-mtp")), 10)
+        self.assertEqual(len(plan.cells_for("h100-vllm-publisher")), 12)
+        self.assertEqual(len(plan.cells_for("h100-vllm-publisher-mtp1")), 11)
+        self.assertEqual(len(plan.cells_for("h100-sglang-docs-mtp")), 11)
+        self.assertEqual(plan.limit_seconds["measure"] + 120, plan.function_timeout_seconds)
+        self.assertEqual({cell.key: cell.warmup_seconds for cell in plan.cells if cell.warmup_seconds}, {"long/128": 60.0})
         self.assertEqual({cell.key for cell in setups.H200_PLAN.cells}, {f"{shape}/{level}" for shape in ("short", "long") for level in (4, 12, 32)})
         definitions = setups.cell_definitions(plan, str(Path(__file__).parent))
-        self.assertEqual(len(definitions["cells"]), 11)
+        self.assertEqual(len(definitions["cells"]), 12)
         self.assertEqual(definitions["files"]["v1"]["sha256"], json.loads(Path(__file__).with_name("prompts-manifest.json").read_text())["sha256"])
 
     def test_stagger_shares_are_evenly_spread_and_repeatable(self):
@@ -210,9 +241,25 @@ class MetricsTest(unittest.TestCase):
         sglang = loadgen.prefix_cache({"sglang:cached_tokens_total{m=\"a\"}": 100.0, "sglang:prompt_tokens_total{m=\"a\"}": 400.0})
         self.assertEqual(sglang["reused_share"], 0.25)
         self.assertFalse(loadgen.prefix_cache({"vllm:generation_tokens_total": 5})["counters_found"])
-        thrown = loadgen.evictions({"vllm:num_preemptions_total{m=\"a\"}": 7.0, "vllm:generation_tokens_total": 5})
-        self.assertEqual((thrown["counters_found"], thrown["total"]), (True, 7.0))
+        full = loadgen.gauges([{"vllm:kv_cache_usage_perc{m=\"a\"}": 0.5, "vllm:num_requests_running{m=\"a\"}": 100.0, "vllm:num_requests_waiting{m=\"a\"}": 0.0},
+                               {"vllm:kv_cache_usage_perc{m=\"a\"}": 0.9, "vllm:num_requests_running{m=\"a\"}": 120.0, "vllm:num_requests_waiting{m=\"a\"}": 8.0}])
+        self.assertEqual(full["kv_cache_use"], {"mean": 0.7, "max": 0.9, "samples": 2})
+        self.assertEqual((full["requests_running"]["mean"], full["requests_waiting"]["max"]), (110.0, 8.0))
+        other = loadgen.gauges([{"sglang:token_usage{m=\"a\"}": 0.4, "sglang:mamba_usage{m=\"a\"}": 0.99, "sglang:num_running_reqs{m=\"a\"}": 27.0,
+                                 "sglang:num_queue_reqs{m=\"a\"}": 101.0, "sglang:full_token_usage": 0.1}])
+        self.assertEqual((other["kv_cache_use"]["max"], other["state_cache_use"]["max"], other["requests_running"]["max"], other["requests_waiting"]["max"]),
+                         (0.4, 0.99, 27.0, 101.0))
+        self.assertEqual(loadgen.gauges([{"vllm:generation_tokens_total": 5.0}]), {})
+        thrown = loadgen.evictions({"vllm:num_preemptions_total{m=\"a\"}": 7.0, "vllm:generation_tokens_total": 5,
+                                    "vllm:request_num_preemptions_count{m=\"a\"}": 180.0, "vllm:request_num_preemptions_sum{m=\"a\"}": 7.0})
+        self.assertEqual((thrown["counters_found"], thrown["total"], list(thrown["raw"])), (True, 7.0, ["vllm:num_preemptions_total{m=\"a\"}"]))
+        self.assertEqual(loadgen.evictions({"sglang:evicted_tokens_total{m=\"a\"}": 900.0})["total"], 900.0)
+        # A histogram's count of finished requests is not an eviction count.
+        self.assertFalse(loadgen.evictions({"vllm:request_num_preemptions_count{m=\"a\"}": 180.0})["counters_found"])
         self.assertFalse(loadgen.evictions({"vllm:generation_tokens_total": 5})["counters_found"])
+        both = loadgen.prefix_cache({"vllm:prefix_cache_queries_total{m=\"a\"}": 100.0, "vllm:prefix_cache_hits_total{m=\"a\"}": 40.0,
+                                     "vllm:external_prefix_cache_queries_total{m=\"a\"}": 100.0, "vllm:external_prefix_cache_hits_total{m=\"a\"}": 100.0})
+        self.assertEqual(both["reused_share"], 0.4)
 
     def test_sessions_split_first_token_times_and_thirds_add_up(self):
         rows = [row(10, 12, 14, 40, chain=0, position=0), row(14, 14.2, 16, 40, chain=0, position=1), row(16, 16.2, 18, 40, chain=0, position=2),
@@ -361,6 +408,32 @@ class FakeServerTest(unittest.TestCase):
         runner.measure(self.target, plan, "h100-vllm-publisher", runner.synthetic_files(), result, time.monotonic() + 30, False, "test", lambda: None, None, 0.2, 0.6)
         self.assertIn("task set", result["stopped_early"])
         self.assertNotIn("quality", result)
+
+
+class DriverTest(unittest.TestCase):
+    HOST = {"gpu_count": 1, "name": "NVIDIA H100 80GB HBM3", "driver_version": "610.57.04", "modal_region": "uk"}
+
+    def test_a_host_with_another_driver_is_refused_before_the_model_loads(self):
+        with mock.patch.object(runner, "host_facts", return_value=dict(self.HOST)), mock.patch.object(runner, "weights_facts") as weights, \
+                mock.patch.object(runner, "RESULTS_DIR", tempfile.mkdtemp()):
+            result = runner.run_job("h100-vllm-publisher", "measure", 1, "t", {}, expect_gpu="H100", plan_id="h100-map")
+            self.assertEqual(result["refused"], {"driver": "610.57.04", "wanted": "620.70.06"})
+            self.assertIn("stopped before the model loads", result["error"])
+            self.assertNotIn("executed", result)
+            weights.assert_not_called()
+            # Taken as it is once the restarts are used up; it then fails on the next thing a laptop lacks.
+            taken = runner.run_job("h100-vllm-publisher", "measure", 1, "t", {}, expect_gpu="H100", plan_id="h100-map", any_driver=True)
+            self.assertEqual(taken["other_driver"], "610.57.04")
+            self.assertNotIn("refused", taken)
+            right = runner.run_job("h100-vllm-publisher", "measure", 1, "t", {}, expect_gpu="H200", plan_id="h100-map")
+            self.assertIn("exactly one H200", right["error"])
+
+    def test_the_h200_plan_takes_any_driver(self):
+        self.assertEqual((setups.H200_PLAN.driver, setups.H200_PLAN.driver_restarts), ("", 0))
+        self.assertEqual((setups.H100_PLAN.driver, setups.H100_PLAN.driver_restarts), ("620.70.06", 3))
+        with mock.patch.object(runner, "host_facts", return_value=dict(self.HOST, name="NVIDIA H200")), mock.patch.object(runner, "RESULTS_DIR", tempfile.mkdtemp()):
+            result = runner.run_job("vllm-publisher", "measure", 1, "t", {"v1": "x"}, expect_gpu="H200")
+        self.assertNotIn("refused", result)
 
 
 class CpuReadingTest(unittest.TestCase):
@@ -537,7 +610,7 @@ class PromptsV2Test(unittest.TestCase):
         self.assertEqual(document, again)
         self.assertEqual((facts["items"], len({item["id"] for item in document["items"]})), (1000, 1000))
         number = next(item for item in document["items"] if item["source"] == "gsm8k")
-        self.assertEqual((number["kind"], number["gold"][:2], number["max_tokens"]), ("number", "10", 512))
+        self.assertEqual((number["kind"], number["gold"][:2], number["max_tokens"]), ("number", "10", 1024))
         self.assertTrue(number["prompt"].startswith(prompts_v2.GSM8K_INSTRUCTION))
         letter = next(item for item in document["items"] if item["source"] == "mmlu")
         self.assertIn(letter["gold"], "ABCD")
@@ -647,9 +720,9 @@ class MapReportTest(unittest.TestCase):
         fixed = summary["fixed_setup"]
         self.assertEqual(fixed["one_setup_for_everything"]["best_single_setup"], two)
         self.assertEqual((fixed["one_setup_for_everything"]["largest_in"], fixed["one_setup_for_everything"]["largest_shortfall"]), ("long/128", 0.2))
-        self.assertAlmostEqual(fixed["one_setup_for_everything"]["mean_shortfall"], (0.2 + 1 - 100 / 101) / 10, places=3)
+        self.assertAlmostEqual(fixed["one_setup_for_everything"]["mean_shortfall"], (0.2 + 1 - 100 / 101) / 11, places=3)
         self.assertEqual(fixed["wrong_documented_option"][two]["largest_shortfall"], 0.0)
-        self.assertAlmostEqual(fixed["wrong_documented_option"][one]["mean_shortfall"], 8 * (1 - 100 / 150) / 10, places=3)
+        self.assertAlmostEqual(fixed["wrong_documented_option"][one]["mean_shortfall"], 9 * (1 - 100 / 150) / 11, places=3)
         self.assertEqual((summary["bridge"]["reasoning_on"]["gain"], summary["bridge"]["reasoning_off"]["gain"]), (0.1, 0.5))
         self.assertEqual(summary["cells"]["short/4"][two]["cost_per_million_output_tokens"], round(map_report.USD_PER_HOUR / (153.0 * 3600) * 1e6, 3))
         self.assertAlmostEqual(map_report.USD_PER_HOUR, 4.7101, places=3)

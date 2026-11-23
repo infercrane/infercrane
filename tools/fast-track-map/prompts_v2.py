@@ -87,7 +87,9 @@ QUALITY_ITEMS = {"gsm8k": 500, "mmlu": 500}
 GSM8K_INSTRUCTION = ("Solve this problem. Show your working, then give the final answer on the last line in the form \"Answer: <number>\".")
 MMLU_INSTRUCTION = ("Answer this multiple-choice question. Explain your reasoning briefly, then give the final answer on the last line in the "
                     "form \"Answer: <letter>\".")
-QUALITY_MAX_TOKENS = {"gsm8k": 512, "mmlu": 384}
+# Room for the working and the answer line. With 512 and 384, the serving checks cut 12 of
+# 32 answers before their answer line.
+QUALITY_MAX_TOKENS = {"gsm8k": 1024, "mmlu": 1024}
 LETTERS = "ABCD"
 
 

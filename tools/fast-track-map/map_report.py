@@ -28,7 +28,7 @@ MIN_REQUESTS = {"p50": 10, "p95": 20}
 NOT_STEADY = 0.10
 LOAD_GENERATOR_LIMIT, CORES_EXHAUSTED = 0.8, 7.5
 PERCENTILES = (("request_speed_p50_tokens_per_second", "p50"), ("ttft_p50_ms", "p50"), ("ttft_p95_ms", "p95"), ("inter_token_p95_ms", "p95"))
-COMPARED = tuple(cell.key for cell in PLAN.cells if not cell.thinking)  # the ten cells with reasoning off
+COMPARED = tuple(cell.key for cell in PLAN.cells if not cell.thinking)  # the eleven cells with reasoning off
 BRIDGE = next(cell.key for cell in PLAN.cells if cell.thinking)
 
 
@@ -90,6 +90,10 @@ def table(results: list[dict]) -> dict:
                          load_generator_cores=cpu.get("load_generator_cores_mean"), gpu_utilization=gpu.get("utilization_pct_mean"),
                          reused_share=(cell["summary"].get("prefix_cache") or {}).get("reused_share"),
                          evicted=(cell["summary"].get("evictions") or {}).get("total") if (cell["summary"].get("evictions") or {}).get("counters_found") else None,
+                         kv_cache_use_max=((cell["summary"].get("gauges") or {}).get("kv_cache_use") or {}).get("max"),
+                         state_cache_use_max=((cell["summary"].get("gauges") or {}).get("state_cache_use") or {}).get("max"),
+                         requests_running_mean=((cell["summary"].get("gauges") or {}).get("requests_running") or {}).get("mean"),
+                         requests_waiting_mean=((cell["summary"].get("gauges") or {}).get("requests_waiting") or {}).get("mean"),
                          accepted_per_draft=(cell["summary"].get("speculation") or {}).get("accepted_per_draft"),
                          accept_length=(cell["summary"].get("speculation") or {}).get("accept_length_gauge"))
             cells.setdefault(cell["key"], {}).setdefault(result["setup"]["id"], []).append(entry)
@@ -256,6 +260,8 @@ def build(directories: list[Path], task_items: list[dict] | None = None) -> dict
                              **{metric: report.stat(entries, metric) for metric, _ in PERCENTILES},
                              **{reading: report.stat(entries, reading) for reading in ("server_cores", "busiest_thread", "load_generator_cores", "gpu_utilization",
                                                                                      "reused_share", "evicted", "accepted_per_draft", "accept_length",
+                                                                                     "kv_cache_use_max", "state_cache_use_max", "requests_running_mean",
+                                                                                     "requests_waiting_mean",
                                                                                      "ttft_session_first_p50_ms", "ttft_session_later_p50_ms",
                                                                                      "completion_tokens_mean", "prompt_tokens_mean")},
                              "errors": sum(entry.get("errors", 0) for entry in entries), "servers": len(entries),
@@ -265,6 +271,8 @@ def build(directories: list[Path], task_items: list[dict] | None = None) -> dict
                 "stopped_early": result.get("stopped_early"), "cells": len(result.get("cells") or []), "task_answers": len((result.get("quality") or {}).get("items") or []),
                 "startup_seconds": result.get("startup_seconds"), "container_seconds": result.get("container_seconds"),
                 "gpu": (result.get("facts") or {}).get("name"), "driver": (result.get("facts") or {}).get("driver_version"),
+                "other_driver": result.get("other_driver"), "refused_hosts": len(result.get("refused_hosts") or []),
+                "kernel_cache_restored": (result.get("kernel_cache") or {}).get("restored"),
                 "region": (result.get("facts") or {}).get("modal_region")} for result in results]
     return {"schema": "infercrane.fast-track-map-h100-summary/v1", "plan": PLAN.id, "sources": [str(directory) for directory in directories],
             "usd_per_hour": round(USD_PER_HOUR, 4), "servers": servers, "setups": measured, "cells": numbers, "question_1": question_one(cells),
