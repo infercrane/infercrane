@@ -31,8 +31,10 @@ STARTUP_SECONDS = {"check": 9 * 60, "measure": 14 * 60}
 LIMIT_SECONDS = {"check": 12 * 60, "measure": 35 * 60}
 WEATHER_TOOL = {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city",
                                                  "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
-LOG_WORDS = ("kv cache", "maximum concurrency", "deepgemm", "deep_gemm", "loading weights took", "model loading took", "error", "rust",
-             "frontend", "panic", "version", "mamba", "max_num_seqs", "speculative", "cuda graph", "traceback", "exception", "mtp", "nextn")
+LOG_WORDS = ("kv cache", "maximum concurrency", "deepgemm", "deep_gemm", "loading weights took", "model loading took", "error", "panic",
+             "version", "mamba", "max_num_seqs", "speculative", "cuda graph", "traceback", "exception", "mtp", "nextn", "died", "warning")
+# Lines every request writes; they would crowd the startup facts out of the highlights.
+LOG_NOISE = ("access_log", "decode batch", "prefill batch", "auto-aborting", "it/s]", "s/it]", "post /v1/", "get /metrics", "get /health")
 
 
 def host_facts() -> dict:
@@ -182,7 +184,7 @@ def contents(prompts: dict, shape: str, part: str, level: int | None = None) -> 
 
 
 def log_highlights(text: str, lines: int = 80) -> list[str]:
-    kept = [line for line in text.splitlines() if "it/s]" not in line and "s/it]" not in line]
+    kept = [line for line in text.splitlines() if not any(noise in line.lower() for noise in LOG_NOISE)]
     return [line[-300:] for line in kept if any(word in line.lower() for word in LOG_WORDS)][-lines:]
 
 
@@ -399,7 +401,7 @@ def run_job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sh
     server_log = log_path.read_text(errors="replace") if log_path.exists() else ""
     result["log_lines"] = log_highlights(server_log)
     if result.get("error") or (result.get("check") and not result["check"]["passed"]):
-        result["log_tail"] = [line[-300:] for line in server_log.splitlines() if "it/s]" not in line and "s/it]" not in line][-80:]
+        result["log_tail"] = [line[-300:] for line in server_log.splitlines() if not any(noise in line.lower() for noise in LOG_NOISE)][-80:]
     result["container_seconds"] = round(time.monotonic() - started, 1)
     save()
     return result

@@ -1,0 +1,752 @@
+{
+  "schema_version": "infercrane.fast-track-serving-check/v1",
+  "checked_at": "2026-11-23",
+  "purpose": "Before the measured run of tools/fast-track-map, check that each of its four setups starts on one Modal H200 with its command unchanged, answers a chat request, a streamed request and a tool call, exports its metrics, and that the in-container load generator can measure it.",
+  "model": {
+    "id": "Qwen/Qwen3.8-27B-FP8",
+    "revision": "c3a462cc3d38cf351f3b26cbd763469eeb74ef81",
+    "weights_bytes": 30889963382,
+    "license": "apache-2.0"
+  },
+  "publisher_command": {
+    "source": "https://recipes.vllm.ai/Qwen/Qwen3.8-27B.json?hardware=h200&variant=fp8&strategy=single_node_tp (read 2026-11-23)",
+    "recipe_file": "tools/fast-track-map/recipe/qwen38-27b-fp8-h200.json",
+    "recipe_sha256": "e85177c7cb49c1794e9155337e748cba9830a856c458de3ea6abb9e67c9b53d1",
+    "argv": [
+      "vllm",
+      "serve",
+      "Qwen/Qwen3.8-27B-FP8",
+      "--tensor-parallel-size",
+      "1",
+      "--enable-auto-tool-choice",
+      "--tool-call-parser",
+      "qwen3_coder",
+      "--reasoning-parser",
+      "qwen3",
+      "--mm-encoder-tp-mode",
+      "data"
+    ],
+    "env": {
+      "VLLM_USE_RUST_FRONTEND": "1"
+    },
+    "publisher_image": "vllm/vllm-openai:qwen38",
+    "documented_speculation_option": [
+      "--speculative-config",
+      "{\"method\":\"mtp\",\"num_speculative_tokens\":3}"
+    ]
+  },
+  "images": {
+    "vllm": {
+      "ref": "vllm/vllm-openai@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484",
+      "packages": {
+        "vllm": "0.34.0",
+        "torch": "2.14.0",
+        "transformers": "5.22.2",
+        "tokenizers": "0.23.3",
+        "flashinfer-python": "0.7.3",
+        "triton": "3.8.0",
+        "fastsafetensors": "0.5.0"
+      },
+      "engine_executable": [
+        "/usr/local/bin/vllm"
+      ]
+    },
+    "sglang": {
+      "ref": "lmsysorg/sglang@sha256:06e4f2ed21afde4ff513cda65070124e727ba23ccaeff7712b8c40e1097d611f",
+      "packages": {
+        "sglang": "0.5.20",
+        "torch": "2.13.0+cu130",
+        "transformers": "5.12.1",
+        "tokenizers": "0.22.2",
+        "flashinfer-python": "0.6.18",
+        "sglang-kernel": "0.4.7",
+        "triton": "3.7.1"
+      },
+      "engine_executable": [
+        "/opt/sglang/bin/python",
+        "-m",
+        "sglang.launch_server"
+      ]
+    }
+  },
+  "vllm_rust_frontend": {
+    "binary_in_image": [
+      "/usr/local/lib/python3.12/dist-packages/vllm/vllm-rs",
+      "/usr/local/bin/vllm-rs"
+    ],
+    "selected_by": "VLLM_USE_RUST_FRONTEND=1, as the publisher's command sets"
+  },
+  "prompts": {
+    "sha256": "c3c912dfb64e963fdae49f175bc2e400feef6a73a1210a70f5fe7d9f6d84c989",
+    "sources": {
+      "short": {
+        "dataset": "OpenAssistant/oasst1",
+        "revision": "fdf72ae0827c1cda404aff25b6603abec9e3399b",
+        "file": "data/train-00000-of-00001-b42a775f407cee45.parquet",
+        "licence": "Apache-2.0",
+        "file_sha256": "bbfadf5ed1278ba2208c837fdcad865adf65f5df55d80abadab2745db13fcb5e"
+      },
+      "long": {
+        "dataset": "abisee/cnn_dailymail",
+        "revision": "96df5e686bee6baa90b8bee7c28b81fa3fa6223d",
+        "file": "3.0.0/train-00000-of-00003.parquet",
+        "licence": "Apache-2.0",
+        "file_sha256": "a56093836f6283ceac48128515f6c87ade70abb11aec31d23a176c4d90ae1736"
+      }
+    }
+  },
+  "container": {
+    "gpu": "H200",
+    "cpu": 8,
+    "memory_mib": 49152
+  },
+  "checks": [
+    {
+      "setup": "vllm-publisher",
+      "number": 1,
+      "label": "Publisher's command, vLLM 0.34.0",
+      "app": "ap-qu7pipkPCGctOwwI3A206u",
+      "image": "vllm/vllm-openai@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484",
+      "engine_version": "0.34.0",
+      "executed": [
+        "/usr/local/bin/vllm",
+        "serve",
+        "/weights/qwen3.8-27b-fp8-c3a462cc3d38",
+        "--tensor-parallel-size",
+        "1",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser",
+        "qwen3_coder",
+        "--reasoning-parser",
+        "qwen3",
+        "--mm-encoder-tp-mode",
+        "data",
+        "--served-model-name",
+        "Qwen/Qwen3.8-27B-FP8",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8000"
+      ],
+      "env": {
+        "VLLM_USE_RUST_FRONTEND": "1"
+      },
+      "gpu": {
+        "name": "NVIDIA H200",
+        "uuid": "GPU-0ed16b67-9326-ab28-e9ba-0c08b970da65",
+        "driver_version": "610.57.04",
+        "vbios_version": "96.00.BC.00.02",
+        "memory.total": "143771 MiB",
+        "modal_region": "mx",
+        "modal_cloud_provider": "CLOUD_PROVIDER_AZURE"
+      },
+      "result": "served",
+      "failed_steps": [],
+      "startup_seconds": 318.2,
+      "container_seconds": 382.1,
+      "queue_seconds": 8.4,
+      "gdn_precision_patch": null,
+      "models": [
+        "Qwen/Qwen3.8-27B-FP8"
+      ],
+      "chat": {
+        "status": 200,
+        "usage": {
+          "prompt_tokens": 17,
+          "total_tokens": 81,
+          "completion_tokens": 64,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        }
+      },
+      "stream": {
+        "passed": true,
+        "ttft_ms": 42.1,
+        "prompt_tokens": 23,
+        "completion_tokens": 96,
+        "chunks": 96,
+        "finish": "length"
+      },
+      "tool_call": {
+        "status": 200,
+        "called": "get_weather",
+        "arguments": "{\"city\":\"Paris\"}"
+      },
+      "metrics": {
+        "families": 77,
+        "has_generation_token_counter": true,
+        "speculation_metrics": [
+          "vllm:spec_decode_num_accepted_tokens_total",
+          "vllm:spec_decode_num_draft_tokens_total",
+          "vllm:spec_decode_num_drafts_total"
+        ]
+      },
+      "same_prompt_twice": {
+        "identical": 3,
+        "of": 3
+      },
+      "load_path_check": {
+        "short": {
+          "output_tokens_per_second": 381.24,
+          "request_speed_p50_tokens_per_second": 97.23,
+          "ttft_p50_ms": 69.5,
+          "ttft_p95_ms": 87.04,
+          "inter_token_p95_ms": 10.37,
+          "requests_ok": 17,
+          "errors": 0,
+          "finish_reasons": {
+            "length": 15,
+            "stop": 2
+          },
+          "prompt_tokens_mean": 30.47,
+          "completion_tokens_mean": 266.76,
+          "server_generation_tokens_per_second": 381.17,
+          "speculation": {
+            "counters_found": false,
+            "engine_metrics": []
+          }
+        },
+        "long": {
+          "output_tokens_per_second": 295.75,
+          "request_speed_p50_tokens_per_second": 92.3,
+          "ttft_p50_ms": 703.55,
+          "ttft_p95_ms": 727.13,
+          "inter_token_p95_ms": 12.004,
+          "requests_ok": 12,
+          "errors": 0,
+          "finish_reasons": {
+            "length": 12
+          },
+          "prompt_tokens_mean": 3894.33,
+          "completion_tokens_mean": 295.0,
+          "server_generation_tokens_per_second": 295.08,
+          "speculation": {
+            "counters_found": false,
+            "engine_metrics": []
+          }
+        }
+      }
+    },
+    {
+      "setup": "vllm-publisher-mtp",
+      "number": 2,
+      "label": "Publisher's command plus its documented speculation option",
+      "app": "ap-dYBKXMnkDn1G9FqVHwOWzn",
+      "image": "vllm/vllm-openai@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484",
+      "engine_version": "0.34.0",
+      "executed": [
+        "/usr/local/bin/vllm",
+        "serve",
+        "/weights/qwen3.8-27b-fp8-c3a462cc3d38",
+        "--tensor-parallel-size",
+        "1",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser",
+        "qwen3_coder",
+        "--reasoning-parser",
+        "qwen3",
+        "--mm-encoder-tp-mode",
+        "data",
+        "--speculative-config",
+        "{\"method\":\"mtp\",\"num_speculative_tokens\":3}",
+        "--served-model-name",
+        "Qwen/Qwen3.8-27B-FP8",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8000"
+      ],
+      "env": {
+        "VLLM_USE_RUST_FRONTEND": "1"
+      },
+      "gpu": {
+        "name": "NVIDIA H200",
+        "uuid": "GPU-2a85d22a-e40c-fb2a-9301-13bf7bc219f7",
+        "driver_version": "620.70.06",
+        "vbios_version": "96.00.D0.00.03",
+        "memory.total": "143771 MiB",
+        "modal_region": "us-east",
+        "modal_cloud_provider": "CLOUD_PROVIDER_AWS"
+      },
+      "result": "served",
+      "failed_steps": [],
+      "startup_seconds": 342.2,
+      "container_seconds": 392.7,
+      "queue_seconds": 4.1,
+      "gdn_precision_patch": null,
+      "models": [
+        "Qwen/Qwen3.8-27B-FP8"
+      ],
+      "chat": {
+        "status": 200,
+        "usage": {
+          "prompt_tokens": 17,
+          "total_tokens": 81,
+          "completion_tokens": 64,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        }
+      },
+      "stream": {
+        "passed": true,
+        "ttft_ms": 62.6,
+        "prompt_tokens": 23,
+        "completion_tokens": 96,
+        "chunks": 32,
+        "finish": "length"
+      },
+      "tool_call": {
+        "status": 200,
+        "called": "get_weather",
+        "arguments": "{\"city\":\"Paris\"}"
+      },
+      "metrics": {
+        "families": 77,
+        "has_generation_token_counter": true,
+        "speculation_metrics": [
+          "vllm:spec_decode_num_accepted_tokens_per_pos_total",
+          "vllm:spec_decode_num_accepted_tokens_total",
+          "vllm:spec_decode_num_draft_tokens_total",
+          "vllm:spec_decode_num_drafts_total"
+        ]
+      },
+      "same_prompt_twice": {
+        "identical": 3,
+        "of": 3
+      },
+      "load_path_check": {
+        "short": {
+          "output_tokens_per_second": 741.11,
+          "request_speed_p50_tokens_per_second": 195.53,
+          "ttft_p50_ms": 76.2,
+          "ttft_p95_ms": 84.06,
+          "inter_token_p95_ms": 5.883,
+          "requests_ok": 33,
+          "errors": 0,
+          "finish_reasons": {
+            "length": 29,
+            "stop": 4
+          },
+          "prompt_tokens_mean": 38.39,
+          "completion_tokens_mean": 268.73,
+          "server_generation_tokens_per_second": 740.83,
+          "speculation": {
+            "counters_found": true,
+            "accepted_tokens": 5736.0,
+            "drafted_tokens": 9483.0,
+            "drafts": 3161.0,
+            "accepted_per_draft": 1.8146,
+            "accepted_share_of_drafted": 0.6049,
+            "engine_metrics": [
+              "vllm:spec_decode_num_accepted_tokens_per_pos_total",
+              "vllm:spec_decode_num_accepted_tokens_total",
+              "vllm:spec_decode_num_draft_tokens_total",
+              "vllm:spec_decode_num_drafts_total"
+            ]
+          }
+        },
+        "long": {
+          "output_tokens_per_second": 533.55,
+          "request_speed_p50_tokens_per_second": 161.77,
+          "ttft_p50_ms": 347.7,
+          "ttft_p95_ms": 595.0,
+          "inter_token_p95_ms": 7.489,
+          "requests_ok": 23,
+          "errors": 0,
+          "finish_reasons": {
+            "length": 23
+          },
+          "prompt_tokens_mean": 3893.43,
+          "completion_tokens_mean": 295.0,
+          "server_generation_tokens_per_second": 531.5,
+          "speculation": {
+            "counters_found": true,
+            "accepted_tokens": 4323.0,
+            "drafted_tokens": 6183.0,
+            "drafts": 2061.0,
+            "accepted_per_draft": 2.0975,
+            "accepted_share_of_drafted": 0.6992,
+            "engine_metrics": [
+              "vllm:spec_decode_num_accepted_tokens_per_pos_total",
+              "vllm:spec_decode_num_accepted_tokens_total",
+              "vllm:spec_decode_num_draft_tokens_total",
+              "vllm:spec_decode_num_drafts_total"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "setup": "sglang-fp8",
+      "number": 3,
+      "label": "SGLang 0.5.20, FP8, no speculation (September's control)",
+      "app": "ap-qu7pipkPCGctOwwI3A206u",
+      "image": "lmsysorg/sglang@sha256:06e4f2ed21afde4ff513cda65070124e727ba23ccaeff7712b8c40e1097d611f",
+      "engine_version": "0.5.20",
+      "executed": [
+        "/opt/sglang/bin/python",
+        "-m",
+        "sglang.launch_server",
+        "--model-path",
+        "/weights/qwen3.8-27b-fp8-c3a462cc3d38",
+        "--served-model-name",
+        "Qwen/Qwen3.8-27B-FP8",
+        "--tp-size",
+        "1",
+        "--context-length",
+        "262144",
+        "--mem-fraction-static",
+        "0.90",
+        "--kv-cache-dtype",
+        "fp8_e4m3",
+        "--enable-metrics",
+        "--reasoning-parser",
+        "qwen3",
+        "--tool-call-parser",
+        "qwen3_coder",
+        "--port",
+        "30000"
+      ],
+      "env": {},
+      "gpu": {
+        "name": "NVIDIA H200",
+        "uuid": "GPU-d75f2c08-87df-15c7-aa6e-f9470c123c48",
+        "driver_version": "620.70.06",
+        "vbios_version": "96.00.A5.00.03",
+        "memory.total": "143771 MiB",
+        "modal_region": "ap-northeast",
+        "modal_cloud_provider": "CLOUD_PROVIDER_AWS"
+      },
+      "result": "served",
+      "failed_steps": [],
+      "startup_seconds": 295.2,
+      "container_seconds": 395.0,
+      "queue_seconds": 6.2,
+      "gdn_precision_patch": {
+        "patches": [
+          {
+            "after_sha256": "5fcf3e425d41c5544948b512e1b534897f04bdbac9ac1619ffe224cbb960477a",
+            "already_applied": false,
+            "before_sha256": "35a928d24bf6cc3ca56d73e4b729ec004ec8a34760e2425e2f04d6ef783db9f8",
+            "path": "kernels/ops/attention/fla/fused_recurrent.py",
+            "upstream": "sgl-project/sglang#38977@301780e843493a9cabcab32a5de727c7715143c2"
+          },
+          {
+            "after_sha256": "a18e01ba74904e8f7d27f1eb2d886af5c139b3de8f2a84290c71b5c041a5aa1a",
+            "already_applied": false,
+            "before_sha256": "a8824a71ab49fde1f070c325c89603e6198928bdcb2238f2d6e9ef8fb7247f62",
+            "path": "kernels/ops/attention/fla/fused_recurrent_linear_replayssm.py",
+            "upstream": "sgl-project/sglang#38977@301780e843493a9cabcab32a5de727c7715143c2"
+          },
+          {
+            "after_sha256": "7318818b58efcb17803b52f236319eda5cc47b813d64113d1c7b83dd2cac378d",
+            "already_applied": false,
+            "before_sha256": "c7736d1e506fb2c3e5c0496a2ed8c23347c2507ebe73c08bc6745517495d0957",
+            "path": "kernels/ops/attention/fla/fused_gdn_gating.py",
+            "upstream": "sgl-project/sglang#40362@1f313ba3263f2043c1adf4ccdd36483010d43551"
+          }
+        ],
+        "runtime": "sglang-0.5.20",
+        "schema_version": "infercrane.dev/runtime-source-patch/v1"
+      },
+      "models": [
+        "Qwen/Qwen3.8-27B-FP8"
+      ],
+      "chat": {
+        "status": 200,
+        "usage": {
+          "prompt_tokens": 17,
+          "total_tokens": 81,
+          "completion_tokens": 64,
+          "prompt_tokens_details": null,
+          "reasoning_tokens": 0
+        }
+      },
+      "stream": {
+        "passed": true,
+        "ttft_ms": 58.0,
+        "prompt_tokens": 23,
+        "completion_tokens": 96,
+        "chunks": 96,
+        "finish": "length"
+      },
+      "tool_call": {
+        "status": 200,
+        "called": "get_weather",
+        "arguments": "{\"city\": \"Paris\"}"
+      },
+      "metrics": {
+        "families": 72,
+        "has_generation_token_counter": true,
+        "speculation_metrics": [
+          "sglang:spec_accept_length",
+          "sglang:spec_accept_rate",
+          "sglang:spec_block_accept_length",
+          "sglang:spec_cap_length",
+          "sglang:spec_num_draft_tokens",
+          "sglang:spec_num_steps"
+        ]
+      },
+      "same_prompt_twice": {
+        "identical": 3,
+        "of": 3
+      },
+      "load_path_check": {
+        "short": {
+          "output_tokens_per_second": 300.47,
+          "request_speed_p50_tokens_per_second": 95.24,
+          "ttft_p50_ms": 111.0,
+          "ttft_p95_ms": 115.78,
+          "inter_token_p95_ms": 10.513,
+          "requests_ok": 12,
+          "errors": 0,
+          "finish_reasons": {
+            "length": 11,
+            "stop": 1
+          },
+          "prompt_tokens_mean": 30.25,
+          "completion_tokens_mean": 272.0,
+          "server_generation_tokens_per_second": 272.0,
+          "speculation": {
+            "counters_found": false,
+            "engine_metrics": []
+          }
+        },
+        "long": {
+          "output_tokens_per_second": 295.0,
+          "request_speed_p50_tokens_per_second": 90.29,
+          "ttft_p50_ms": 710.3,
+          "ttft_p95_ms": 872.55,
+          "inter_token_p95_ms": 12.515,
+          "requests_ok": 12,
+          "errors": 0,
+          "finish_reasons": {
+            "length": 12
+          },
+          "prompt_tokens_mean": 3894.33,
+          "completion_tokens_mean": 295.0,
+          "server_generation_tokens_per_second": 295.0,
+          "speculation": {
+            "counters_found": false,
+            "engine_metrics": []
+          }
+        }
+      }
+    },
+    {
+      "setup": "sglang-mtp-bounded-graphs",
+      "number": 4,
+      "label": "September's chosen setup: SGLang, multi-token prediction, bounded CUDA graphs",
+      "app": "ap-dYBKXMnkDn1G9FqVHwOWzn",
+      "image": "lmsysorg/sglang@sha256:06e4f2ed21afde4ff513cda65070124e727ba23ccaeff7712b8c40e1097d611f",
+      "engine_version": "0.5.20",
+      "executed": [
+        "/opt/sglang/bin/python",
+        "-m",
+        "sglang.launch_server",
+        "--model-path",
+        "/weights/qwen3.8-27b-fp8-c3a462cc3d38",
+        "--served-model-name",
+        "Qwen/Qwen3.8-27B-FP8",
+        "--tp-size",
+        "1",
+        "--context-length",
+        "262144",
+        "--mem-fraction-static",
+        "0.90",
+        "--kv-cache-dtype",
+        "fp8_e4m3",
+        "--enable-metrics",
+        "--reasoning-parser",
+        "qwen3",
+        "--tool-call-parser",
+        "qwen3_coder",
+        "--speculative-algorithm",
+        "NEXTN",
+        "--speculative-num-steps",
+        "3",
+        "--speculative-eagle-topk",
+        "1",
+        "--speculative-num-draft-tokens",
+        "4",
+        "--cuda-graph-bs-decode",
+        "1",
+        "2",
+        "4",
+        "8",
+        "12",
+        "16",
+        "24",
+        "32",
+        "33",
+        "--cuda-graph-bs-prefill",
+        "256",
+        "512",
+        "1024",
+        "2048",
+        "4096",
+        "8192",
+        "--port",
+        "30000"
+      ],
+      "env": {},
+      "gpu": {
+        "name": "NVIDIA H200",
+        "uuid": "GPU-386689de-11e0-24e7-4cc6-56b03b299b6c",
+        "driver_version": "620.70.06",
+        "vbios_version": "96.00.D0.00.03",
+        "memory.total": "143771 MiB",
+        "modal_region": "eu-north",
+        "modal_cloud_provider": "CLOUD_PROVIDER_AWS"
+      },
+      "result": "served",
+      "failed_steps": [],
+      "startup_seconds": 277.5,
+      "container_seconds": 357.3,
+      "queue_seconds": 5.7,
+      "gdn_precision_patch": {
+        "patches": [
+          {
+            "after_sha256": "5fcf3e425d41c5544948b512e1b534897f04bdbac9ac1619ffe224cbb960477a",
+            "already_applied": false,
+            "before_sha256": "35a928d24bf6cc3ca56d73e4b729ec004ec8a34760e2425e2f04d6ef783db9f8",
+            "path": "kernels/ops/attention/fla/fused_recurrent.py",
+            "upstream": "sgl-project/sglang#38977@301780e843493a9cabcab32a5de727c7715143c2"
+          },
+          {
+            "after_sha256": "a18e01ba74904e8f7d27f1eb2d886af5c139b3de8f2a84290c71b5c041a5aa1a",
+            "already_applied": false,
+            "before_sha256": "a8824a71ab49fde1f070c325c89603e6198928bdcb2238f2d6e9ef8fb7247f62",
+            "path": "kernels/ops/attention/fla/fused_recurrent_linear_replayssm.py",
+            "upstream": "sgl-project/sglang#38977@301780e843493a9cabcab32a5de727c7715143c2"
+          },
+          {
+            "after_sha256": "7318818b58efcb17803b52f236319eda5cc47b813d64113d1c7b83dd2cac378d",
+            "already_applied": false,
+            "before_sha256": "c7736d1e506fb2c3e5c0496a2ed8c23347c2507ebe73c08bc6745517495d0957",
+            "path": "kernels/ops/attention/fla/fused_gdn_gating.py",
+            "upstream": "sgl-project/sglang#40362@1f313ba3263f2043c1adf4ccdd36483010d43551"
+          }
+        ],
+        "runtime": "sglang-0.5.20",
+        "schema_version": "infercrane.dev/runtime-source-patch/v1"
+      },
+      "models": [
+        "Qwen/Qwen3.8-27B-FP8"
+      ],
+      "chat": {
+        "status": 200,
+        "usage": {
+          "prompt_tokens": 17,
+          "total_tokens": 81,
+          "completion_tokens": 64,
+          "prompt_tokens_details": null,
+          "reasoning_tokens": 0
+        }
+      },
+      "stream": {
+        "passed": true,
+        "ttft_ms": 137.7,
+        "prompt_tokens": 23,
+        "completion_tokens": 96,
+        "chunks": 35,
+        "finish": "length"
+      },
+      "tool_call": {
+        "status": 200,
+        "called": "get_weather",
+        "arguments": "{\"city\": \"Paris\"}"
+      },
+      "metrics": {
+        "families": 73,
+        "has_generation_token_counter": true,
+        "speculation_metrics": [
+          "sglang:spec_accept_length",
+          "sglang:spec_accept_rate",
+          "sglang:spec_block_accept_length",
+          "sglang:spec_cap_length",
+          "sglang:spec_num_draft_tokens",
+          "sglang:spec_num_steps",
+          "sglang:spec_verify_calls_total"
+        ]
+      },
+      "same_prompt_twice": {
+        "identical": 3,
+        "of": 3
+      },
+      "load_path_check": {
+        "short": {
+          "output_tokens_per_second": 567.16,
+          "request_speed_p50_tokens_per_second": 152.06,
+          "ttft_p50_ms": 151.6,
+          "ttft_p95_ms": 152.67,
+          "inter_token_p95_ms": 7.561,
+          "requests_ok": 24,
+          "errors": 0,
+          "finish_reasons": {
+            "length": 21,
+            "stop": 3
+          },
+          "prompt_tokens_mean": 30.58,
+          "completion_tokens_mean": 276.04,
+          "server_generation_tokens_per_second": 552.08,
+          "speculation": {
+            "counters_found": true,
+            "accept_length_gauge": 2.855346,
+            "accept_rate_gauge": 0.618449,
+            "engine_metrics": [
+              "sglang:spec_accept_length",
+              "sglang:spec_accept_rate",
+              "sglang:spec_num_draft_tokens",
+              "sglang:spec_num_steps",
+              "sglang:spec_verify_calls_total"
+            ]
+          }
+        },
+        "long": {
+          "output_tokens_per_second": 504.16,
+          "request_speed_p50_tokens_per_second": 155.37,
+          "ttft_p50_ms": 339.95,
+          "ttft_p95_ms": 664.64,
+          "inter_token_p95_ms": 7.97,
+          "requests_ok": 20,
+          "errors": 0,
+          "finish_reasons": {
+            "length": 20
+          },
+          "prompt_tokens_mean": 3897.85,
+          "completion_tokens_mean": 295.0,
+          "server_generation_tokens_per_second": 491.67,
+          "speculation": {
+            "counters_found": true,
+            "accept_length_gauge": 3.0625,
+            "accept_rate_gauge": 0.6875,
+            "engine_metrics": [
+              "sglang:spec_accept_length",
+              "sglang:spec_accept_rate",
+              "sglang:spec_num_draft_tokens",
+              "sglang:spec_num_steps",
+              "sglang:spec_verify_calls_total"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "load_path_check_note": "Each load_path_check is 12 seconds at 4 requests at once after a 4-second warm-up, once, on one server. It shows that the measuring path works and that the engines' speculation counters are read. It is not a result: the servers are different machines with different NVIDIA drivers, and the window is far too short.",
+  "conclusion": [
+    "All four setups started and served on one H200 with their commands unchanged. vLLM 0.34.0 served the publisher's command with its Rust frontend; no argument was added.",
+    "Both speculation setups export acceptance metrics: counters on vLLM, gauges and a verify-call counter on SGLang.",
+    "Each server gave the same text for the same prompt asked twice at temperature 0 (3 of 3 prompts on every server).",
+    "Cold start to ready took 278 to 342 seconds.",
+    "The four servers ran on two NVIDIA driver versions (610.57.04 and 620.70.06) in four regions; the measured run records both for every server."
+  ],
+  "billed_usd": {
+    "serving_checks": 2.29,
+    "cpu_preflight_prompt_build_dry_run": 0.03,
+    "total": 2.32
+  },
+  "billing_source": "modal billing report --for today --show-resources --json (read 2026-11-23 04:15 CET)"
+}

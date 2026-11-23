@@ -65,7 +65,9 @@ uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_trac
 
 A serving check starts one setup on a real H200, sends a chat request, a streamed request and a
 tool call, lists the engine's metrics, and runs twelve seconds of each traffic shape through
-the load generator. About six minutes and $0.60 per setup when it serves:
+the load generator. About six and a half minutes and $0.57 per setup when it serves. The
+2026-11-23 checks are in
+`docs/testing/evidence/qwen38-27b-fp8-h200-serving-checks-2026-11-23.json`:
 
 ```bash
 uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action check --setups-csv vllm-publisher,sglang-fp8 --budget-usd 2.50
