@@ -337,9 +337,9 @@ def _manifest_sha256(required: bool) -> dict:
 
 @app.local_entrypoint()
 def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str = "", only: str = "", out: str = ".infercrane/fast-track-map",
-         already_billed_usd: float = 0.0, track_cap_usd: float = 0.0) -> None:
+         already_billed_usd: float = 0.0, track_cap_usd: float = 0.0, together: bool = False) -> None:
     """--setups-csv picks setups for dry and check; --only "setup:index,..." reruns single
-    servers of a measured run. With --track-cap-usd, a batch does not start when what was
+    servers of a measured run; --together starts a single setup's servers in one batch. With --track-cap-usd, a batch does not start when what was
     billed before this run (--already-billed-usd), this run's estimate so far and the
     batch at its time limit would together pass the cap."""
     chosen = [name for name in setups_csv.split(",") if name] or list(PLAN.setups)
@@ -405,6 +405,11 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
         if outside:
             raise SystemExit(f"{outside} are not setups of plan {PLAN.id}")
         batches = setups.measure_schedule(order=chosen)
+        if together:
+            # A measured run of fewer setups than a batch holds: its servers start together
+            # instead of one after another.
+            flat = [job for batch in batches for job in batch]
+            batches = [flat[start:start + setups.BATCH_SIZE] for start in range(0, len(flat), setups.BATCH_SIZE)]
         if only:
             wanted = {(item.split(":")[0], int(item.split(":")[1])) for item in only.split(",")}
             batches = [[job for job in batch if job in wanted] for batch in batches]

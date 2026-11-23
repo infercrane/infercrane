@@ -130,9 +130,20 @@ class SetupsTest(unittest.TestCase):
         self.assertLessEqual(len(setups.PLANNER_SETUPS), 2)
         for position, name in enumerate(setups.PLANNER_SETUPS):
             setup = setups.SETUPS[name]
-            self.assertEqual((setup.number, name), (5 + position, f"h100-planner-{position + 1}"))
+            self.assertEqual(setup.number, 5 + position)
+            self.assertTrue(name.startswith("h100-planner-"))
             self.assertNotIn(setup.command, [setups.SETUPS[other].command for other in setups.MAP_SETUPS])
             self.assertNotIn(name, setups.H100_PLAN.setups)
+        self.assertEqual(len({setups.SETUPS[name].command[-1] and tuple(setups.SETUPS[name].command) for name in setups.PLANNER_SETUPS}), len(setups.PLANNER_SETUPS))
+
+    def test_the_hand_written_planner_setup_is_setup_2_plus_one_flag(self):
+        two, six = setups.SETUPS["h100-vllm-publisher-mtp3"], setups.SETUPS["h100-planner-mtp3-kvfp8"]
+        self.assertEqual(six.number, 6)
+        # The same arguments as setup 2 (the record lists them in another order) and one more flag.
+        self.assertEqual(sorted(six.command), sorted(two.command + ["--kv-cache-dtype", "fp8"]))
+        self.assertEqual(six.command[six.command.index("--kv-cache-dtype") + 1], "fp8")
+        self.assertEqual((six.env, six.image, six.speculation), (two.env, two.image, True))
+        self.assertEqual(len(setups.H100_PLAN.cells_for(six.id)), 11)
 
     def test_map_cells_never_share_requests_and_tie_to_the_h200_run(self):
         plan = setups.H100_PLAN

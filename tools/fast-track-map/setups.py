@@ -192,8 +192,9 @@ except ImportError:
     planner_setups = None
 for _position, _proposal in enumerate((planner_setups.PROPOSALS if planner_setups else [])[:2]):
     _vllm = _proposal["engine"] == "vllm"
-    SETUPS[f"h100-planner-{_position + 1}"] = Setup(
-        f"h100-planner-{_position + 1}", 5 + _position, _proposal["engine"], _proposal["label"],
+    _name = _proposal.get("id") or f"h100-planner-{_position + 1}"
+    SETUPS[_name] = Setup(
+        _name, 5 + _position, _proposal["engine"], _proposal["label"],
         VLLM_IMAGE if _vllm else SGLANG_CURRENT_IMAGE, VLLM_VERSION if _vllm else SGLANG_CURRENT_VERSION, VLLM_PORT if _vllm else SGLANG_PORT,
         tuple(_proposal["args"]), dict(_proposal.get("env") or {}), speculation=bool(_proposal.get("speculation")),
         answers_must_match="h100-vllm-publisher" if _vllm else "", added_args=tuple(_proposal.get("added_args") or ()),
