@@ -104,6 +104,9 @@ FAST_TRACK_PLAN=h100-map uv run --no-project --with modal==1.6.4 modal run tools
 FAST_TRACK_PLAN=h100-map uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action measure --budget-usd 46.20 --track-cap-usd 55 --already-billed-usd <billed>
 ```
 
+The map's part A (2026-11-23, nine servers) is in
+`docs/testing/evidence/qwen38-27b-fp8-h100-map-2026-11-23.json`, written from `map_report.py`'s summary.
+
 The SGLang setup of the map keeps SGLang's compiled-kernel folder as one file on the volume
 (`kernel-cache/`): its first serving check starts cold, which takes much longer than a vLLM
 start, saves the file and starts again from it; every later server restores it first.
