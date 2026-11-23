@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import evidence  # noqa: E402
 import fake_server  # noqa: E402
 import loadgen  # noqa: E402
 import prompts  # noqa: E402
@@ -262,6 +263,10 @@ class PromptsTest(unittest.TestCase):
         self.assertEqual(set(prompts.SLICES["long"]["levels"]), set(setups.LEVELS))
 
 
+def prompts_manifest():
+    return json.loads((Path(__file__).resolve().parent / "prompts-manifest.json").read_text())
+
+
 class ReportTest(unittest.TestCase):
     def result(self, setup_id, index, speeds, answers=("same",)):
         cells = [{"shape": shape, "level": level, "gpu": {},
@@ -319,6 +324,21 @@ class ReportTest(unittest.TestCase):
     def test_dry_and_check_results_are_ignored(self):
         dry = dict(self.result("sglang-fp8", 1, self.speeds(100)), dry=True)
         self.assertEqual(report.load(self.write([dry])), [])
+
+    def test_evidence_keeps_numbers_and_failed_attempts_without_answer_texts(self):
+        results = [dict(self.result(setup, index, self.speeds(100)), run_id="m") for setup in ("vllm-publisher", "sglang-fp8") for index in (1, 2, 3)]
+        folder = self.write(results)
+        (folder / evidence.FAILED).mkdir()
+        failed = dict(self.result("sglang-fp8", 2, self.speeds(1)), run_id="m", error="lost its container", cells=[])
+        (folder / evidence.FAILED / "sglang-fp8-s2.json").write_text(json.dumps(failed))
+        packed = evidence.build(folder, billed_usd=1.5, billing_source="test", rules_commit="abc")
+        self.assertEqual((len(packed["servers"]), len(packed["failed_attempts"])), (6, 1))
+        self.assertEqual(packed["failed_attempts"][0]["error"], "lost its container")
+        self.assertEqual(packed["servers"][0]["levels"][0]["output_tokens_per_second"], results[3]["cells"][0]["summary"]["output_tokens_per_second"])
+        self.assertEqual(list(packed["setups"]), ["vllm-publisher", "sglang-fp8"])
+        self.assertEqual(packed["questions"]["short/4"]["best"], "sglang-fp8")
+        self.assertNotIn("same", json.dumps(packed["servers"]))
+        self.assertEqual((packed["rules"]["commit"], packed["billed_usd"], packed["prompts"]["sha256"]), ("abc", 1.5, prompts_manifest()["sha256"]))
 
 
 if __name__ == "__main__":

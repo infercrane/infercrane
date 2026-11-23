@@ -37,6 +37,7 @@ laptop: report.py  ->  tables per shape and load, the two answers, the answer co
   server, run the serving check or the measured run, stop the server.
 - `fast_track.py`: the Modal app and the spend guards.
 - `report.py`: applies the rules to the per-server results.
+- `evidence.py`: packs a run into one evidence file, without request rows or answer texts.
 - `fake_server.py`: a stand-in server for the offline tests and the CPU dry run.
 
 ## Run
@@ -82,6 +83,14 @@ uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_trac
 ```bash
 python3 tools/fast-track-map/report.py .infercrane/fast-track-map/<run id>
 ```
+
+```bash
+python3 tools/fast-track-map/evidence.py .infercrane/fast-track-map/<run id> --out evidence.json --billed-usd <billed> --rules-commit <commit>
+```
+
+The 2026-11-23 run is in `docs/testing/evidence/qwen38-27b-fp8-h200-fast-track-map-2026-11-23.json`.
+A server that failed and was started again keeps its failed attempt: move that file into
+`failed-attempts/` inside the results folder and put the rerun's file in its place.
 
 `preflight` reports what each image holds and whether its engine knows every flag a setup
 passes. `build-prompts` writes the prompt file to the Modal volume `infercrane-fast-track-map`
