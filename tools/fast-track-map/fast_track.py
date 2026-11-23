@@ -1,13 +1,15 @@
-"""Fast-track map: four serving setups of Qwen3.8-27B-FP8 on one H200 each, on Modal.
+"""Fast-track map: serving setups of Qwen3.8-27B-FP8 on one GPU each, on Modal.
 
 Development tool. Each container starts one setup's server and measures it from inside the
 same container (runner.py, loadgen.py), so the laptop and the internet are not in the
-numbers. rules-2026-11-23.md is the protocol; README.md has the commands.
+numbers. A plan (setups.py) fixes the GPU, the setups and the traffic: `h200-fast-track`
+(rules-2026-11-23.md) or `h100-map` (rules-h100-map-2026-11-23.md). FAST_TRACK_PLAN picks
+it; README.md has the commands.
 
     uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action preflight
     ...                                             --action build-prompts
     ...                                             --action dry
-    ...                                             --action check --setups vllm-publisher,sglang-fp8 --budget-usd 2.50
+    ...                                             --action check --setups-csv vllm-publisher,sglang-fp8 --budget-usd 2.50
     ...                                             --action measure --budget-usd 40
 
 Spend guards: a pinned GPU type, retries=0, one call per container, a function timeout, a
@@ -29,13 +31,16 @@ import modal
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import prompts as prompt_set  # noqa: E402
+import prompts_v2  # noqa: E402
 import runner  # noqa: E402
 import setups  # noqa: E402
 
 APP_NAME = "infercrane-fast-track-map"
-# H200 as in September. FAST_TRACK_GPU=H100 is for serving checks only, when no H200
-# schedules; "H100!" stops Modal from substituting another GPU.
-GPU = os.environ.get("FAST_TRACK_GPU", "H200").strip().upper()
+# The plan is read where the command runs. A container gets its plan as an argument.
+PLAN = setups.PLANS[os.environ.get("FAST_TRACK_PLAN", setups.H200_PLAN.id)]
+# FAST_TRACK_GPU overrides the plan's GPU for serving checks only (the measured run
+# refuses it). "H100!" stops Modal from handing out a larger GPU for an H100 request.
+GPU = os.environ.get("FAST_TRACK_GPU", PLAN.gpu).strip().upper()
 if GPU not in ("H200", "H100"):
     raise ValueError("FAST_TRACK_GPU must be H200 or H100")
 GPU_REQUEST = "H100!" if GPU == "H100" else GPU
@@ -44,13 +49,15 @@ GPU_CPU, GPU_MEMORY_MIB = 8.0, 49152
 # memory as in tools/poc-modal/broker.py).
 GPU_PER_SECOND = {"H200": 4.5396 / 3600, "H100": 3.9492 / 3600}
 CORE_PER_SECOND, GIB_PER_SECOND = 0.0000131, 0.00000222
-GPU_TIMEOUT_SECONDS = 35 * 60  # hard cap per container
+GPU_TIMEOUT_SECONDS = PLAN.function_timeout_seconds  # hard cap per container
 CANCEL_MARGIN_SECONDS = 120  # the caller cancels this long after a mode's own limit
 QUEUE_SECONDS = {"check": 15 * 60, "measure": 30 * 60}  # waiting for a GPU is not billed
 MANIFEST = HERE / "prompts-manifest.json"
+MANIFEST_V2 = HERE / "prompts-v2-manifest.json"
 # In the container this file sits in /root and the repository is not there.
 GDN_PATCH = (HERE.parents[1] if len(HERE.parents) > 1 else HERE) / "deploy" / "openrouter" / "qwen38-sglang-0520" / "patch_gdn_precision.py"
-LOCAL_MODULES = ("setups", "loadgen", "runner", "fake_server", "prompts")
+LOCAL_MODULES = ("setups", "loadgen", "runner", "fake_server", "prompts", "prompts_v2", "quality",
+                 *(("planner_setups",) if (HERE / "planner_setups.py").exists() else ()))
 
 app = modal.App(APP_NAME)
 weights = modal.Volume.from_name("infercrane-poc-modal-weights")
@@ -66,6 +73,7 @@ def _engine_image(reference: str) -> modal.Image:
 
 vllm_image = _engine_image(setups.VLLM_IMAGE)
 sglang_image = _engine_image(setups.SGLANG_IMAGE)
+sglang_current_image = _engine_image(setups.SGLANG_CURRENT_IMAGE)
 if GDN_PATCH.exists():
     sglang_image = sglang_image.add_local_file(GDN_PATCH, runner.GDN_PATCH)
 builder_image = (modal.Image.debian_slim(python_version="3.12")
@@ -77,9 +85,9 @@ def rate_per_second(gpu: str = GPU) -> float:
     return GPU_PER_SECOND[gpu] + GPU_CPU * CORE_PER_SECOND + GPU_MEMORY_MIB / 1024 * GIB_PER_SECOND
 
 
-def _job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: str, tag: str, dry: bool, expect_gpu: str) -> dict:
+def _job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, dry: bool, expect_gpu: str, plan_id: str) -> dict:
     return runner.run_job(setup_id, mode, server_index, run_id, prompts_sha256, dry=dry, expect_gpu=expect_gpu,
-                          commit=data.commit, on_start=lambda epoch: status.put(tag, epoch))
+                          commit=data.commit, on_start=lambda epoch: status.put(tag, epoch), plan_id=plan_id)
 
 
 GPU_OPTIONS = dict(gpu=GPU_REQUEST, cpu=GPU_CPU, memory=GPU_MEMORY_MIB, volumes=VOLUMES, timeout=GPU_TIMEOUT_SECONDS, retries=0,
@@ -88,23 +96,45 @@ CPU_OPTIONS = dict(cpu=2.0, memory=4096, volumes=VOLUMES, timeout=20 * 60, retri
 
 
 @app.function(image=vllm_image, **GPU_OPTIONS)
-def gpu_vllm(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: str, tag: str, expect_gpu: str) -> dict:
-    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu)
+def gpu_vllm(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, expect_gpu: str, plan_id: str) -> dict:
+    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu, plan_id)
 
 
 @app.function(image=sglang_image, **GPU_OPTIONS)
-def gpu_sglang(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: str, tag: str, expect_gpu: str) -> dict:
-    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu)
+def gpu_sglang(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, expect_gpu: str, plan_id: str) -> dict:
+    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu, plan_id)
+
+
+@app.function(image=sglang_current_image, **GPU_OPTIONS)
+def gpu_sglang_current(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: dict, tag: str, expect_gpu: str, plan_id: str) -> dict:
+    return _job(setup_id, mode, server_index, run_id, prompts_sha256, tag, False, expect_gpu, plan_id)
+
+
+def _cpu(image_key: str, action: str, setup_id: str, mode: str, run_id: str, prompts_sha256: dict | None, tag: str, plan_id: str) -> dict:
+    return _preflight(image_key) if action == "preflight" else _job(setup_id, mode, 0, run_id, prompts_sha256 or {}, tag, True, "", plan_id)
 
 
 @app.function(image=vllm_image, **CPU_OPTIONS)
-def cpu_vllm(action: str, setup_id: str = "", mode: str = "check", run_id: str = "", prompts_sha256: str = "", tag: str = "") -> dict:
-    return _preflight("vllm") if action == "preflight" else _job(setup_id, mode, 0, run_id, prompts_sha256, tag, True, "")
+def cpu_vllm(action: str, setup_id: str = "", mode: str = "check", run_id: str = "", prompts_sha256: dict | None = None, tag: str = "",
+             plan_id: str = runner.DEFAULT_PLAN) -> dict:
+    return _cpu("vllm", action, setup_id, mode, run_id, prompts_sha256, tag, plan_id)
 
 
 @app.function(image=sglang_image, **CPU_OPTIONS)
-def cpu_sglang(action: str, setup_id: str = "", mode: str = "check", run_id: str = "", prompts_sha256: str = "", tag: str = "") -> dict:
-    return _preflight("sglang") if action == "preflight" else _job(setup_id, mode, 0, run_id, prompts_sha256, tag, True, "")
+def cpu_sglang(action: str, setup_id: str = "", mode: str = "check", run_id: str = "", prompts_sha256: dict | None = None, tag: str = "",
+               plan_id: str = runner.DEFAULT_PLAN) -> dict:
+    return _cpu("sglang", action, setup_id, mode, run_id, prompts_sha256, tag, plan_id)
+
+
+@app.function(image=sglang_current_image, **CPU_OPTIONS)
+def cpu_sglang_current(action: str, setup_id: str = "", mode: str = "check", run_id: str = "", prompts_sha256: dict | None = None, tag: str = "",
+                       plan_id: str = runner.DEFAULT_PLAN) -> dict:
+    return _cpu("sglang-current", action, setup_id, mode, run_id, prompts_sha256, tag, plan_id)
+
+
+IMAGES = {"vllm": setups.VLLM_IMAGE, "sglang": setups.SGLANG_IMAGE, "sglang-current": setups.SGLANG_CURRENT_IMAGE}
+FUNCTIONS = {setups.VLLM_IMAGE: (gpu_vllm, cpu_vllm), setups.SGLANG_IMAGE: (gpu_sglang, cpu_sglang),
+             setups.SGLANG_CURRENT_IMAGE: (gpu_sglang_current, cpu_sglang_current)}
 
 
 @app.function(image=builder_image, cpu=2.0, memory=8192, volumes=VOLUMES, timeout=30 * 60, retries=0)
@@ -114,17 +144,27 @@ def build_prompts() -> dict:
     return manifest
 
 
-def _preflight(engine: str) -> dict:
+@app.function(image=builder_image, cpu=2.0, memory=16384, volumes=VOLUMES, timeout=30 * 60, retries=0)
+def build_prompts_v2() -> dict:
+    files = setups.PROMPT_FILES
+    manifest = prompts_v2.build(f"{setups.MODEL_DIR}/tokenizer.json", files["v1"]["path"], files["v2"]["path"], files["quality"]["path"],
+                                {"model": setups.MODEL_ID, "revision": setups.MODEL_REVISION})
+    data.commit()
+    return manifest
+
+
+def _preflight(image_key: str) -> dict:
     """No GPU: what the image holds, and whether its engine knows every flag we pass."""
     import subprocess
 
-    own = [setup for setup in setups.SETUPS.values() if setup.engine == engine]
+    own = [setup for setup in setups.SETUPS.values() if setup.image == IMAGES[image_key]]
+    engine = own[0].engine
     facts: dict = {"engine": engine, "image": own[0].image, "function_python": sys.version.split()[0],
                    "env": {name: os.environ.get(name) for name in ("PATH", "PYTHONPATH", "LD_LIBRARY_PATH", "VIRTUAL_ENV")}}
     executable = runner.engine_executable(own[0])
     facts["executable"] = executable
     python = executable[0]
-    if engine == "vllm":
+    if engine == "vllm" or own[0].launcher == "serve":
         shebang = Path(executable[0]).read_bytes().splitlines()[0].decode(errors="replace")
         facts["shebang"] = shebang
         python = shebang[2:].strip().split()[0] if shebang.startswith("#!") else "python3"
@@ -167,7 +207,7 @@ def _preflight(engine: str) -> dict:
         find = subprocess.run(f"find {package} / -maxdepth 4 \\( -iname '*rust*frontend*' -o -iname 'vllm-frontend*' -o -iname 'vllm_rs*' \\) 2>/dev/null | head -20",
                               shell=True, capture_output=True, text=True, timeout=120)
         facts["rust_frontend_files"] = find.stdout.strip().splitlines()
-    else:
+    elif own[0].gdn_patch:
         try:
             facts["gdn_precision_patch"] = runner.apply_gdn_patch(own[0])
         except Exception as failure:  # noqa: BLE001 - the preflight reports it
@@ -178,10 +218,7 @@ def _preflight(engine: str) -> dict:
 
 
 def _function(setup_id: str, dry: bool):
-    engine = setups.SETUPS[setup_id].engine
-    if dry:
-        return cpu_vllm if engine == "vllm" else cpu_sglang
-    return gpu_vllm if engine == "vllm" else gpu_sglang
+    return FUNCTIONS[setups.SETUPS[setup_id].image][1 if dry else 0]
 
 
 def _still_running(failure: BaseException) -> bool:
@@ -189,19 +226,19 @@ def _still_running(failure: BaseException) -> bool:
     return type(failure).__name__ == "TimeoutError"
 
 
-def run_batch(jobs: list[tuple[str, int]], mode: str, run_id: str, prompts_sha256: str, dry: bool, out: Path) -> list[dict]:
+def run_batch(jobs: list[tuple[str, int]], mode: str, run_id: str, prompts_sha256: dict, dry: bool, out: Path) -> list[dict]:
     """Starts the jobs together and waits for all of them. Every call is cancelled when it
     has no GPU after the queue limit, when it outlives its mode's limit, and in any case
     before this function returns."""
-    limit = runner.LIMIT_SECONDS[mode] + CANCEL_MARGIN_SECONDS
+    limit = PLAN.limit_seconds[mode] + CANCEL_MARGIN_SECONDS
     pending, results = {}, []
     try:
         for setup_id, index in jobs:
             tag = f"{run_id}:{setup_id}:{index}"
             if dry:
-                call = _function(setup_id, True).spawn("dry", setup_id, mode, run_id, prompts_sha256, tag)
+                call = _function(setup_id, True).spawn("dry", setup_id, mode, run_id, prompts_sha256, tag, PLAN.id)
             else:
-                call = _function(setup_id, False).spawn(setup_id, mode, index, run_id, prompts_sha256, tag, GPU)
+                call = _function(setup_id, False).spawn(setup_id, mode, index, run_id, prompts_sha256, tag, GPU, PLAN.id)
             pending[tag] = {"call": call, "setup": setup_id, "index": index, "spawned": time.time(), "started": None}
             print(f"spawned {tag} ({call.object_id})", flush=True)
             time.sleep(3)
@@ -250,12 +287,18 @@ def _spend(results: list[dict], gpu: str = GPU) -> float:
     return round(sum(result.get("container_seconds") or 0 for result in results) * rate_per_second(gpu), 2)
 
 
-def _manifest_sha256(required: bool) -> str:
-    if MANIFEST.exists():
-        return json.loads(MANIFEST.read_text())["sha256"]
-    if required:
-        raise SystemExit(f"{MANIFEST.name} is missing; run --action build-prompts first")
-    return ""
+def _manifest_sha256(required: bool) -> dict:
+    """The sha256 of each prompt file the plan reads, from the committed manifests."""
+    digests = {}
+    for key in PLAN.files:
+        entry = setups.PROMPT_FILES[key]
+        manifest = HERE / entry["manifest"]
+        if manifest.exists():
+            pinned = json.loads(manifest.read_text())
+            digests[key] = (pinned[entry["manifest_key"]] if entry["manifest_key"] else pinned)["sha256"]
+        elif required:
+            raise SystemExit(f"{manifest.name} is missing; run the build-prompts actions first")
+    return digests
 
 
 @app.local_entrypoint()
@@ -265,15 +308,15 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
     servers of a measured run. With --track-cap-usd, a batch does not start when what was
     billed before this run (--already-billed-usd), this run's estimate so far and the
     batch at its time limit would together pass the cap."""
-    chosen = [name for name in setups_csv.split(",") if name] or list(setups.ORDER)
+    chosen = [name for name in setups_csv.split(",") if name] or list(PLAN.setups)
     unknown = [name for name in chosen if name not in setups.SETUPS]
     if unknown:
-        raise SystemExit(f"unknown setups {unknown}; known: {', '.join(setups.ORDER)}")
+        raise SystemExit(f"unknown setups {unknown}; this plan's: {', '.join(PLAN.setups)}")
     run_id = run_id or f"{action}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
     out_dir = Path(out) / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
     if action == "preflight":
-        for name, function in (("vllm", cpu_vllm), ("sglang", cpu_sglang)):
+        for name, function in (("vllm", cpu_vllm), ("sglang", cpu_sglang), ("sglang-current", cpu_sglang_current)):
             if only and name not in only.split(","):
                 continue
             call = function.spawn("preflight")
@@ -294,6 +337,16 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
         MANIFEST.write_text(json.dumps(manifest, indent=1) + "\n")
         print(json.dumps(manifest, indent=1))
         return
+    if action == "build-prompts-v2":
+        call = build_prompts_v2.spawn()
+        try:
+            manifest = call.get(timeout=30 * 60)
+        finally:
+            call.cancel(terminate_containers=True)
+        manifest["built_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        MANIFEST_V2.write_text(json.dumps(manifest, indent=1) + "\n")
+        print(json.dumps(manifest, indent=1))
+        return
     if action == "dry":
         # Same images and code path on CPU with a stand-in server: one job per chosen setup
         # in check mode, then one in measure mode.
@@ -310,23 +363,24 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
         raise SystemExit("actions: preflight, build-prompts, dry, check, measure")
     sha256 = _manifest_sha256(True)
     if action == "check":
-        batches = [[(name, 0) for name in chosen]]
-        if len(chosen) > setups.BATCH_SIZE:
-            raise SystemExit(f"at most {setups.BATCH_SIZE} serving checks at once")
+        batches = [[(name, 0) for name in chosen[start:start + setups.BATCH_SIZE]] for start in range(0, len(chosen), setups.BATCH_SIZE)]
     else:
-        if GPU != "H200":
-            raise SystemExit("the measured run is on H200 only")
-        batches = setups.measure_schedule()
+        if GPU != PLAN.gpu:
+            raise SystemExit(f"the measured run of plan {PLAN.id} is on {PLAN.gpu} only")
+        outside = [name for name in chosen if name not in PLAN.setups and not (PLAN.id == setups.H100_PLAN.id and name in setups.PLANNER_SETUPS)]
+        if outside:
+            raise SystemExit(f"{outside} are not setups of plan {PLAN.id}")
+        batches = setups.measure_schedule(order=chosen)
         if only:
             wanted = {(item.split(":")[0], int(item.split(":")[1])) for item in only.split(",")}
             batches = [[job for job in batch if job in wanted] for batch in batches]
             batches = [batch for batch in batches if batch]
     jobs = sum(len(batch) for batch in batches)
-    limit = runner.LIMIT_SECONDS[action] + CANCEL_MARGIN_SECONDS
+    limit = PLAN.limit_seconds[action] + CANCEL_MARGIN_SECONDS
     cap = jobs * limit * rate_per_second()
     if cap > budget_usd:
         raise SystemExit(f"{jobs} {GPU} containers of at most {limit // 60} min can cost up to ${cap:.2f} at ${rate_per_second() * 3600:.2f}/h; pass --budget-usd {cap:.2f} or fewer jobs")
-    print(f"{action} {run_id}: {jobs} {GPU} containers, at most {setups.BATCH_SIZE} at once, {limit // 60} min each: cap ${cap:.2f} at list prices", flush=True)
+    print(f"{action} {run_id}, plan {PLAN.id}: {jobs} {GPU} containers, at most {setups.BATCH_SIZE} at once, {limit // 60} min each: cap ${cap:.2f} at list prices", flush=True)
     results, skipped = [], []
     for batch in batches:
         # Billing has run about 3% above the estimate (the seconds before a container's own clock starts).
@@ -338,7 +392,7 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
             continue
         results += run_batch(batch, action, run_id, sha256, False, out_dir)
         print(f"estimated so far: ${_spend(results):.2f} (container seconds x list price; the billing report is the authority)", flush=True)
-    summary = {"run_id": run_id, "action": action, "gpu": GPU, "rate_usd_per_hour": round(rate_per_second() * 3600, 4), "cap_usd": round(cap, 2),
+    summary = {"run_id": run_id, "plan": PLAN.id, "action": action, "gpu": GPU, "rate_usd_per_hour": round(rate_per_second() * 3600, 4), "cap_usd": round(cap, 2),
                "estimated_usd": _spend(results), "prompts_sha256": sha256, "not_started_for_the_track_cap": skipped,
                "jobs": [{"setup": result["setup"]["id"], "server_index": result.get("server_index"), "error": result.get("error"),
                          "container_seconds": result.get("container_seconds"), "startup_seconds": result.get("startup_seconds"),

@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -19,7 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evidence  # noqa: E402
 import fake_server  # noqa: E402
 import loadgen  # noqa: E402
+import map_report  # noqa: E402
 import prompts  # noqa: E402
+import prompts_v2  # noqa: E402
+import quality  # noqa: E402
 import report  # noqa: E402
 import runner  # noqa: E402
 import setups  # noqa: E402
@@ -60,8 +65,77 @@ class SetupsTest(unittest.TestCase):
         for setup in setups.SETUPS.values():
             self.assertIn(setups.MODEL_DIR, setup.command)
             self.assertRegex(setup.image, r"@sha256:[0-9a-f]{64}$")
-            self.assertEqual(setup.added_args, ())
-        self.assertEqual({s.answers_must_match for s in setups.SETUPS.values() if s.speculation}, {"vllm-publisher", "sglang-fp8"})
+        for name in setups.ORDER:
+            self.assertEqual(setups.SETUPS[name].added_args, ())
+        self.assertEqual({setups.SETUPS[name].answers_must_match for name in setups.ORDER if setups.SETUPS[name].speculation}, {"vllm-publisher", "sglang-fp8"})
+
+    def test_h100_setups_are_the_publishers_command_with_one_forced_argument(self):
+        recipe = json.loads((Path(__file__).with_name("recipe") / "qwen38-27b-fp8-h100.json").read_text())
+        one, two, three = (setups.SETUPS[name] for name in setups.MAP_SETUPS[:3])
+        for setup in (one, two, three):
+            self.assertEqual(setup.added_args, ("--max-num-seqs", "512"))
+            self.assertTrue(setup.added_because)
+            self.assertEqual(setup.env, recipe["env"])
+            self.assertEqual(setup.image, setups.SETUPS["vllm-publisher"].image)
+        self.assertEqual(list(one.args), recipe["argv"][3:])
+        self.assertEqual(one.command, setups.SETUPS["vllm-publisher"].command[:-6] + ["--max-num-seqs", "512"] + setups.SETUPS["vllm-publisher"].command[-6:])
+        self.assertEqual(two.args, setups.SETUPS["vllm-publisher-mtp"].args)
+        self.assertEqual([json.loads(setup.args[-1])["num_speculative_tokens"] for setup in (two, three)], [3, 1])
+        self.assertEqual(two.args[:-1], three.args[:-1])
+        self.assertEqual([setups.SETUPS[name].number for name in setups.MAP_SETUPS], [1, 2, 3, 4])
+
+    def test_sglang_setup_is_the_documented_recipe(self):
+        four = setups.SETUPS["h100-sglang-docs-mtp"]
+        self.assertEqual((four.launcher, four.gdn_patch, four.engine_version), ("serve", False, "0.5.23"))
+        command = four.command
+        for flag, value in (("--mem-fraction-static", "0.85"), ("--chunked-prefill-size", "32768"), ("--max-prefill-tokens", "32768"), ("--kv-cache-dtype", "fp8_e4m3"),
+                            ("--speculative-algorithm", "EAGLE"), ("--speculative-num-steps", "3"), ("--speculative-eagle-topk", "1"),
+                            ("--speculative-num-draft-tokens", "4"), ("--mamba-radix-cache-strategy", "extra_buffer_lazy"), ("--mamba-ssm-dtype", "float32"),
+                            ("--mamba-full-memory-ratio", "8.96")):
+            self.assertEqual(command[command.index(flag) + 1], value, flag)
+        # The page's calculator at its own defaults: 5 slots, no speculation, 5,120 tokens.
+        self.assertEqual(setups.sglang_memory_ratio(5, 0, 5120), "4.59")
+        self.assertEqual(setups.SGLANG_STATE_SLOT_BYTES, 153944064)
+
+    def test_planner_setups_take_the_reserved_numbers(self):
+        self.assertLessEqual(len(setups.PLANNER_SETUPS), 2)
+        for position, name in enumerate(setups.PLANNER_SETUPS):
+            setup = setups.SETUPS[name]
+            self.assertEqual((setup.number, name), (5 + position, f"h100-planner-{position + 1}"))
+            self.assertNotIn(setup.command, [setups.SETUPS[other].command for other in setups.MAP_SETUPS])
+            self.assertNotIn(name, setups.H100_PLAN.setups)
+
+    def test_map_cells_never_share_requests_and_tie_to_the_h200_run(self):
+        plan = setups.H100_PLAN
+        self.assertEqual([cell.key for cell in plan.cells], ["short/4", "short/32", "short/128", "prefix/4", "prefix/32", "prefix/128", "long/128",
+                                                             "output/4", "output/32", "output/128", "short/32/reasoning"])
+        used = [(cell.file, path) for cell in plan.cells for path in cell.paths]
+        self.assertEqual(len(used), len(set(used)))
+        h200 = {cell.key: cell for cell in setups.H200_PLAN.cells}
+        for key in ("short/4", "short/32"):
+            cell = next(cell for cell in plan.cells if cell.key == key)
+            self.assertEqual((cell.file, cell.path, cell.max_tokens, cell.thinking), (h200[key].file, h200[key].path, h200[key].max_tokens, False))
+        bridge = plan.cells[-1]
+        self.assertTrue(bridge.thinking)
+        self.assertEqual([cell.key for cell in plan.cells if cell.thinking], [bridge.key])
+        self.assertEqual(len(plan.cells_for("h100-vllm-publisher")), 11)
+        self.assertEqual(len(plan.cells_for("h100-vllm-publisher-mtp1")), 10)
+        self.assertEqual(len(plan.cells_for("h100-sglang-docs-mtp")), 10)
+        self.assertEqual({cell.key for cell in setups.H200_PLAN.cells}, {f"{shape}/{level}" for shape in ("short", "long") for level in (4, 12, 32)})
+        definitions = setups.cell_definitions(plan, str(Path(__file__).parent))
+        self.assertEqual(len(definitions["cells"]), 11)
+        self.assertEqual(definitions["files"]["v1"]["sha256"], json.loads(Path(__file__).with_name("prompts-manifest.json").read_text())["sha256"])
+
+    def test_stagger_shares_are_evenly_spread_and_repeatable(self):
+        shares = setups.stagger_shares(32, "20261123:long/128")
+        self.assertEqual(shares, setups.stagger_shares(32, "20261123:long/128"))
+        self.assertNotEqual(shares, setups.stagger_shares(32, "20261123:short/32"))
+        self.assertEqual(sorted(shares), [(position + 0.5) / 32 for position in range(32)])
+
+    def test_two_setups_run_one_server_of_each_per_batch(self):
+        batches = setups.measure_schedule(order=["a", "b"])
+        self.assertEqual(batches, [[("a", 1), ("b", 1)], [("a", 2), ("b", 2)], [("a", 3), ("b", 3)]])
+        self.assertEqual([len(batch) for batch in setups.measure_schedule(order=setups.MAP_SETUPS)], [3, 3, 3, 3])
 
     def test_schedule_has_three_servers_per_setup_in_mixed_batches(self):
         batches = setups.measure_schedule()
@@ -130,8 +204,30 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual((gauges["accept_length_gauge"], gauges["accept_rate_gauge"]), (2.8, 0.7))
         self.assertFalse(loadgen.speculation({"vllm:generation_tokens_total": 5})["counters_found"])
 
+    def test_cache_and_eviction_counters_from_both_engines(self):
+        vllm = loadgen.prefix_cache({"vllm:prefix_cache_queries_total{m=\"a\"}": 4000.0, "vllm:prefix_cache_hits_total{m=\"a\"}": 3000.0})
+        self.assertEqual((vllm["reused_share"], vllm["prompt_tokens"]), (0.75, 4000.0))
+        sglang = loadgen.prefix_cache({"sglang:cached_tokens_total{m=\"a\"}": 100.0, "sglang:prompt_tokens_total{m=\"a\"}": 400.0})
+        self.assertEqual(sglang["reused_share"], 0.25)
+        self.assertFalse(loadgen.prefix_cache({"vllm:generation_tokens_total": 5})["counters_found"])
+        thrown = loadgen.evictions({"vllm:num_preemptions_total{m=\"a\"}": 7.0, "vllm:generation_tokens_total": 5})
+        self.assertEqual((thrown["counters_found"], thrown["total"]), (True, 7.0))
+        self.assertFalse(loadgen.evictions({"vllm:generation_tokens_total": 5})["counters_found"])
+
+    def test_sessions_split_first_token_times_and_thirds_add_up(self):
+        rows = [row(10, 12, 14, 40, chain=0, position=0), row(14, 14.2, 16, 40, chain=0, position=1), row(16, 16.2, 18, 40, chain=0, position=2),
+                row(11, 13.5, 15, 40, chain=1, position=3)]
+        summary = loadgen.summarize(rows, 10, 19, 2)
+        self.assertEqual((summary["session_first_requests"], summary["session_later_requests"]), (2, 2))
+        self.assertAlmostEqual(summary["ttft_session_first_p50_ms"], 2250.0)
+        self.assertAlmostEqual(summary["ttft_session_later_p50_ms"], 200.0)
+        self.assertAlmostEqual(sum(summary["output_tokens_per_second_by_third"]) / 3, summary["output_tokens_per_second"], places=1)
+        self.assertIsNone(summary["cached_prompt_tokens_share"])
+        cached = loadgen.summarize([row(10, 12, 14, 40, cached_tokens=75), row(11, 12, 14, 40, cached_tokens=25)], 10, 19, 2)
+        self.assertEqual(cached["cached_prompt_tokens_share"], 0.5)
+
     def test_rows_survive_packing(self):
-        rows = [dict(row(1, 2, 3, 40), sha256="ab", max_gap_ms=1.5)]
+        rows = [dict(row(1, 2, 3, 40), sha256="ab", max_gap_ms=1.5, cached_tokens=None, reasoning_chunks=0, chain=3, position=1)]
         for item in rows:
             item.pop("_gaps")
         self.assertEqual(loadgen.unpack(loadgen.pack(rows)), rows)
@@ -175,28 +271,137 @@ class FakeServerTest(unittest.TestCase):
         self.assertEqual(level["summary"]["requests_ok"], 0)
         self.assertEqual(level["summary"]["output_tokens_per_second"], 0)
 
+    def test_sessions_keep_their_order_and_workers_start_staggered(self):
+        sessions = [[(f"context {number} ", f"question {position}", 48) for position in range(8)] for number in range(30)]
+        level = loadgen.run_level(self.target, sessions, 4, 0.3, 1.0, 0, 10.0, first_shares=[0.05, 0.3, 0.6, 0.9])
+        rows = [item for item in level["rows"] if item["ok"]]
+        self.assertEqual(level["summary"]["errors"], 0)
+        by_chain: dict = {}
+        for item in rows:
+            by_chain.setdefault(item["chain"], []).append(item["position"])
+        # The four workers start at questions 0, 1, 2 and 3; every later session starts at 0.
+        self.assertEqual(sorted(positions[0] for chain, positions in by_chain.items() if chain < 4), [0, 1, 2, 3])
+        self.assertTrue(all(positions == list(range(positions[0], positions[0] + len(positions))) for positions in by_chain.values()))
+        self.assertTrue(all(positions[0] == 0 for chain, positions in by_chain.items() if chain >= 4))
+        # Each worker's first answer is cut to its share of the limit; no later one is.
+        first = sorted(item["completion_tokens"] for item in rows if item["index"] < 4)
+        self.assertEqual(first, [2, 14, 29, 43])
+        self.assertTrue(all(item["completion_tokens"] > 30 for item in rows if item["index"] >= 4))
+        self.assertTrue(level["summary"]["first_requests_cut"])
+        self.assertGreater(level["summary"]["session_later_requests"], level["summary"]["session_first_requests"])
+
+    def test_every_request_of_a_task_run_is_sent_once(self):
+        ran = loadgen.run_once(self.target, [(f"task {index}", 16) for index in range(25)], 8)
+        self.assertEqual(len(ran["rows"]), 25)
+        self.assertTrue(all(item["ok"] and item["text"] for item in ran["rows"]))
+        self.assertEqual(len({item["text"] for item in ran["rows"]}), len({len(f"task {index}") % 97 for index in range(25)}))
+
+    def small(self, plan):
+        """The plan at loads the stand-in server holds in a second."""
+        return dataclasses.replace(plan, check_levels=(4,), cells=tuple(dataclasses.replace(cell, level=min(cell.level, 4), cooldown_max_seconds=5.0)
+                                                                         for cell in plan.cells))
+
     def test_serving_check_and_measured_run_pass_on_the_fake(self):
-        prompt_set = runner.synthetic_prompts()
-        check = runner.serving_check(self.target, prompt_set, sampler_enabled=False, warmup=0.2, window=0.8)
+        plan, files = self.small(setups.H200_PLAN), runner.synthetic_files()
+        check = runner.serving_check(self.target, plan, files, sampler_enabled=False, warmup=0.2, window=0.8)
         self.assertTrue(check["passed"], check["failed_steps"])
         self.assertEqual(check["steps"]["tool_call"]["called"], "get_weather")
         self.assertEqual(check["steps"]["repeat"]["identical"], 3)
+        self.assertEqual([name for name in check["steps"] if name.startswith("load")], ["load_short", "load_long"])
         result: dict = {}
         saved = []
-        with mock.patch.object(setups, "LEVELS", (2, 4)), mock.patch.object(setups, "COOLDOWN_MAX_SECONDS", 5.0):
-            prompt_set = runner.synthetic_prompts()
-            runner.measure(self.target, prompt_set, result, time.monotonic() + 120, False, "test", lambda: saved.append(len(result.get("cells", []))), 0.2, 0.6)
-        self.assertEqual([(cell["shape"], cell["level"]) for cell in result["cells"]], [("short", 2), ("short", 4), ("long", 2), ("long", 4)])
+        runner.measure(self.target, plan, "vllm-publisher", files, result, time.monotonic() + 120, False, "test", lambda: saved.append(len(result.get("cells", []))),
+                       None, 0.2, 0.6)
+        self.assertEqual([(cell["shape"], cell["key"]) for cell in result["cells"]], [(key.split("/")[0], key) for key in
+                                                                                    ("short/4", "short/12", "short/32", "long/4", "long/12", "long/32")])
         self.assertEqual({shape: len(items) for shape, items in result["answers"].items()}, {"short": 4, "long": 4})
         self.assertTrue(all(item["ok"] and item["text"] for items in result["answers"].values() for item in items))
-        self.assertEqual(saved, [0, 1, 2, 3, 4])
+        self.assertEqual(saved, [0, 1, 2, 3, 4, 5, 6])
         self.assertNotIn("stopped_early", result)
+        self.assertNotIn("quality", result)
+        self.assertFalse(any(cell["summary"]["first_requests_cut"] for cell in result["cells"]))
+
+    def test_the_map_plan_runs_every_kind_and_the_task_set_on_the_fake(self):
+        plan, files = self.small(setups.H100_PLAN), runner.synthetic_files()
+        check = runner.serving_check(self.target, plan, files, sampler_enabled=False, warmup=0.2, window=0.8)
+        self.assertTrue(check["passed"], check["failed_steps"])
+        for step in ("load_short", "load_prefix", "load_long", "load_output", "stream_reasoning_on", "output_lengths", "task_sample"):
+            self.assertIn(step, check["steps"])
+        self.assertEqual(check["steps"]["task_sample"]["items"], 32)
+        results = {}
+        for setup_id in ("h100-vllm-publisher", "h100-sglang-docs-mtp"):
+            results[setup_id] = result = {}
+            runner.measure(self.target, plan, setup_id, files, result, time.monotonic() + 300, False, "test", lambda: None, os.getpid(), 0.2, 0.6, 12)
+            self.assertNotIn("stopped_early", result)
+            self.assertEqual(len(result["quality"]["items"]), 12)
+            self.assertTrue(all(item["ok"] and item["text"] for item in result["quality"]["items"]))
+            self.assertTrue(all(cell["summary"]["errors"] == 0 and cell["summary"]["first_requests_cut"] for cell in result["cells"]))
+            self.assertEqual(list(result["answers"]), ["short"])
+        self.assertEqual([cell["key"] for cell in results["h100-vllm-publisher"]["cells"]], [cell.key for cell in plan.cells])
+        self.assertEqual([cell["key"] for cell in results["h100-sglang-docs-mtp"]["cells"]], [cell.key for cell in plan.cells[:-1]])
+        cells = {cell["key"]: cell for cell in results["h100-vllm-publisher"]["cells"]}
+        self.assertTrue(cells["short/32/reasoning"]["thinking"])
+        self.assertGreater(cells["prefix/4"]["summary"]["session_later_requests"], 0)
+        self.assertEqual(cells["short/4"]["summary"]["session_later_requests"], 0)
+        self.assertIn("load_generator_cores_mean", cells["short/4"]["cpu"])
+        # long/128 reads two slices of prompt set v1; none of its prompts is sent twice.
+        self.assertFalse(cells["long/128"]["summary"]["prompts_wrapped"])
+        self.assertEqual(cells["long/128"]["summary"]["prompts_available"], 800)
 
     def test_measured_run_stops_before_a_cell_that_cannot_fit(self):
         result: dict = {}
-        runner.measure(self.target, runner.synthetic_prompts(), result, time.monotonic() + 1, False, "test", lambda: None, 0.2, 0.6)
+        runner.measure(self.target, setups.H200_PLAN, "vllm-publisher", runner.synthetic_files(), result, time.monotonic() + 1, False, "test", lambda: None,
+                       None, 0.2, 0.6)
         self.assertEqual(result["cells"], [])
         self.assertIn("0 of 6 cells", result["stopped_early"])
+
+    def test_the_task_set_is_not_started_without_time_for_it(self):
+        plan = dataclasses.replace(self.small(setups.H100_PLAN), cells=())
+        result: dict = {}
+        runner.measure(self.target, plan, "h100-vllm-publisher", runner.synthetic_files(), result, time.monotonic() + 30, False, "test", lambda: None, None, 0.2, 0.6)
+        self.assertIn("task set", result["stopped_early"])
+        self.assertNotIn("quality", result)
+
+
+class CpuReadingTest(unittest.TestCase):
+    def tree(self, root: Path, ticks: dict) -> None:
+        """A /proc with a server (pid 50, its own session), its worker (pid 60) and a stranger."""
+        for pid, (name, parent, session, threads) in {50: ("vllm", 1, 50, {"50": ("main", "a"), "51": ("tokio w", "b")}),
+                                                      60: ("engine", 50, 50, {"60": ("engine", "c")}),
+                                                      70: ("loadgen", 1, 7, {"70": ("python", "d")})}.items():
+            total = sum(ticks[key] for _, key in threads.values())
+            (root / str(pid) / "task").mkdir(parents=True, exist_ok=True)
+            (root / str(pid) / "stat").write_text(f"{pid} ({name}) S {parent} {pid} {session} 0 -1 0 0 0 0 0 {total} 0 0 0 20 0 1 0 0\n")
+            for tid, (thread, key) in threads.items():
+                (root / str(pid) / "task" / tid).mkdir(exist_ok=True)
+                (root / str(pid) / "task" / tid / "stat").write_text(f"{tid} ({thread}) R {parent} {pid} {session} 0 -1 0 0 0 0 0 {ticks[key]} 0 0 0 20 0 1 0 0\n")
+        (root / "stat").write_text(f"cpu  {ticks['busy']} 0 0 {ticks['idle']} 0 0 0 0 0 0\n")
+
+    def test_server_and_busiest_thread_from_proc(self):
+        tick = os.sysconf("SC_CLK_TCK")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.tree(root, {"a": 0, "b": 0, "c": 0, "d": 0, "busy": 0, "idle": 0})
+            sampler = runner.CpuSampler(50, str(root))
+            with mock.patch.object(runner.time, "monotonic", side_effect=[100.0, 110.0]), mock.patch.object(runner.time, "process_time", side_effect=[1.0, 4.0]):
+                sampler.mark("start")
+                self.tree(root, {"a": 2 * tick, "b": 10 * tick, "c": 13 * tick, "d": 99 * tick, "busy": 30 * tick, "idle": 50 * tick})
+                sampler.mark("end")
+            reading = sampler.result()
+        self.assertEqual((reading["server_cores_mean"], reading["server_processes"], reading["server_threads"]), (2.5, 2, 3))
+        self.assertEqual(reading["busiest_threads"][0], {"name": "engine", "share_of_one_core": 1.3})
+        self.assertEqual(reading["busiest_threads"][1], {"name": "tokio w", "share_of_one_core": 1.0})
+        self.assertEqual(reading["threads_above_90_percent"], 2)
+        self.assertEqual(reading["load_generator_cores_mean"], 0.3)
+        self.assertEqual(reading["container_busy_cores_mean"], 3.0)
+
+    def test_a_host_without_proc_gives_only_the_load_generators_share(self):
+        sampler = runner.CpuSampler(50, "/no/such/proc")
+        sampler.mark("start")
+        sampler.mark("end")
+        reading = sampler.result()
+        self.assertNotIn("server_cores_mean", reading)
+        self.assertEqual(runner.CpuSampler(50, "/no/such/proc").result(), {})
 
 
 class PromptsTest(unittest.TestCase):
@@ -265,6 +470,229 @@ class PromptsTest(unittest.TestCase):
 
 def prompts_manifest():
     return json.loads((Path(__file__).resolve().parent / "prompts-manifest.json").read_text())
+
+
+class PromptsV2Test(unittest.TestCase):
+    @staticmethod
+    def count(text):
+        return len(text.split())
+
+    @staticmethod
+    def trim(text, tokens):
+        return " ".join(text.split()[:tokens])
+
+    def rows(self):
+        articles = [{"id": f"a{index:05d}", "article": " ".join(f"w{index}x{word}" for word in range(300 + index % 700))} for index in range(9000)]
+
+        def chat(prefix, count):
+            return [{"message_id": f"{prefix}{index}", "parent_id": None, "text": f"question {prefix} number {index} about things", "role": "prompter",
+                     "lang": "en", "review_result": True, "deleted": False, "synthetic": False, "detoxify": {"toxicity": 0.01}} for index in range(count)]
+        return articles, chat("m", 3000), chat("m", 3000) + chat("n", 4000)
+
+    def test_sessions_share_a_context_and_nothing_else(self):
+        articles, first, second = self.rows()
+        used = [{"id": "oasst1:m5", "content": "question m number 5 about things"}]
+        document, facts = prompts_v2.assemble(articles, first, second, used, self.count, self.trim)
+        again, _ = prompts_v2.assemble(articles, first, second, used, self.count, self.trim)
+        self.assertEqual(prompts.serialize(document), prompts.serialize(again))
+        kinds = document["kinds"]
+        self.assertEqual({level: len(items) for level, items in kinds["prefix"]["levels"].items()}, {"4": 80, "32": 300, "128": 560})
+        self.assertEqual({level: len(items) for level, items in kinds["output"]["levels"].items()}, {"4": 160, "32": 600, "128": 1500})
+        self.assertEqual(len(kinds["short"]["levels"]["128"]), 5000)
+        sessions = [item for items in kinds["prefix"]["levels"].values() for item in items] + kinds["prefix"]["check"]
+        outputs = [item for items in kinds["output"]["levels"].values() for item in items] + kinds["output"]["check"]
+        for item in sessions:
+            self.assertLessEqual(item["context_tokens"], prompts_v2.PREFIX_CONTEXT_TOKENS)
+            self.assertEqual(len({question["text"] for question in item["questions"]}), 8)
+            self.assertTrue(all(question["max_tokens"] in prompts_v2.PREFIX_CAPS for question in item["questions"]))
+            self.assertNotIn("{", "".join(question["text"] for question in item["questions"]))
+        articles_used = [name for item in sessions for name in item["id"].split(":")[1].split("+")] + [item["id"].split(":")[1] for item in outputs]
+        self.assertEqual(len(articles_used), len(set(articles_used)))
+        self.assertTrue(all(item["content"].endswith(prompts_v2.OUTPUT_TASK) and item["max_tokens"] in prompts_v2.OUTPUT_CAPS for item in outputs))
+        self.assertNotIn("oasst1:m5", {prompt["id"] for prompt in kinds["short"]["levels"]["128"]})
+        self.assertEqual(facts["short"]["candidates_not_in_v1"], 6999)
+        self.assertEqual(round(sum(prompts_v2.OUTPUT_CAPS) / len(prompts_v2.OUTPUT_CAPS)), prompts_v2.OUTPUT_ANSWER_TOKENS)
+        self.assertEqual(round(sum(prompts_v2.PREFIX_CAPS) / len(prompts_v2.PREFIX_CAPS)), prompts_v2.PREFIX_ANSWER_TOKENS)
+
+    def test_a_session_becomes_requests_with_the_same_prefix(self):
+        articles, _, _ = self.rows()
+        item = prompts_v2.session(prompts.long_articles(articles, 1), self.count, self.trim, __import__("random").Random(1))
+        built = runner.chains([item])
+        self.assertEqual(len(built), 1)
+        self.assertEqual({prefix for prefix, _, _ in built[0]}, {item["context"] + "\n\n"})
+        self.assertEqual([(ending, limit) for _, ending, limit in built[0]], [(question["text"], question["max_tokens"]) for question in item["questions"]])
+        self.assertEqual(runner.chains([{"content": "plain", "max_tokens": 900}]), [[("", "plain", 900)]])
+        self.assertEqual(runner.chains([{"content": "plain"}], 295), [[("", "plain", 295)]])
+
+    def test_too_few_new_short_prompts_is_an_error(self):
+        articles, first, _ = self.rows()
+        with self.assertRaisesRegex(ValueError, "short"):
+            prompts_v2.assemble(articles, first, [], [], self.count, self.trim)
+
+    def test_task_set_is_a_seeded_sample_with_gold_answers(self):
+        gsm8k = [{"question": f"q{index}", "answer": f"working\n#### 1,0{index % 10}"} for index in range(1319)]
+        mmlu = [{"question": f"m{index}", "subject": f"s{index % 57}", "choices": ["w", "x", "y", "z"], "answer": index % 4} for index in range(14042)]
+        document, facts = prompts_v2.quality_set(gsm8k, mmlu)
+        again, _ = prompts_v2.quality_set(gsm8k, mmlu)
+        self.assertEqual(document, again)
+        self.assertEqual((facts["items"], len({item["id"] for item in document["items"]})), (1000, 1000))
+        number = next(item for item in document["items"] if item["source"] == "gsm8k")
+        self.assertEqual((number["kind"], number["gold"][:2], number["max_tokens"]), ("number", "10", 512))
+        self.assertTrue(number["prompt"].startswith(prompts_v2.GSM8K_INSTRUCTION))
+        letter = next(item for item in document["items"] if item["source"] == "mmlu")
+        self.assertIn(letter["gold"], "ABCD")
+        self.assertTrue(letter["prompt"].endswith("A. w\nB. x\nC. y\nD. z"))
+
+    def test_the_built_files_match_their_manifest(self):
+        manifest = json.loads(Path(__file__).with_name("prompts-v2-manifest.json").read_text())
+        self.assertEqual(manifest["slices"], {kind: {key: ({str(level): size for level, size in value.items()} if isinstance(value, dict) else value)
+                                                     for key, value in sizes.items()} for kind, sizes in prompts_v2.SLICES.items()})
+        self.assertEqual(manifest["builds_on"]["sha256"], json.loads(Path(__file__).with_name("prompts-manifest.json").read_text())["sha256"])
+        self.assertEqual(manifest["facts"]["quality"]["items"], 1000)
+        self.assertRegex(manifest["prompts"]["sha256"] + manifest["quality"]["sha256"], r"^[0-9a-f]{128}$")
+        self.assertEqual({source["licence"] for source in manifest["sources"].values()}, {"Apache-2.0", "MIT"})
+
+
+class QualityTest(unittest.TestCase):
+    def test_scoring_reads_the_last_answer_line(self):
+        number, letter = {"kind": "number", "gold": "1234"}, {"kind": "letter", "gold": "B"}
+        right = lambda item, text: quality.score(item, text)["correct"]  # noqa: E731
+        self.assertTrue(right(number, "First 1,000 then 234.\nAnswer: $1,234."))
+        self.assertTrue(right(number, "Answer: 99\nWait, that is wrong.\n**Answer: 1234** dollars"))
+        self.assertFalse(right(number, "Answer: 1235"))
+        self.assertTrue(right(number, "so she has 1234 left"))  # no answer line: the last number
+        self.assertFalse(quality.score(number, "so she has 1234 left")["answer_line"])
+        self.assertTrue(right({"kind": "number", "gold": "0.5"}, "Answer: 0.50"))
+        self.assertTrue(right(letter, "A is wrong because of X.\nAnswer: **B**"))
+        self.assertTrue(right(letter, "answer: (B) the second one"))
+        self.assertFalse(right(letter, "Answer: C"))
+        self.assertFalse(right(letter, "I think B is right"))  # no answer line
+        self.assertFalse(right(letter, "Answer: Both"))
+        self.assertFalse(right(number, ""))
+
+    def test_failed_and_missing_answers_are_wrong(self):
+        items = [{"id": "a", "kind": "number", "gold": "1"}, {"id": "b", "kind": "number", "gold": "2"}, {"id": "c", "kind": "number", "gold": "3"}]
+        answers = [{"id": "a", "ok": True, "text": "Answer: 1"}, {"id": "b", "ok": False, "text": "Answer: 2"}]
+        self.assertEqual(quality.marks(items, answers), [True, False, False])
+
+    def test_the_verdict_follows_the_interval(self):
+        base = [[True] * 900 + [False] * 100]
+        same = quality.paired(base, [[True] * 895 + [False] * 5 + [True] * 5 + [False] * 95])
+        self.assertEqual((same["verdict"], same["difference"], same["items_only_baseline_right"], same["items_only_setup_right"]),
+                         ("no measurable difference", 0.0, 5, 5))
+        self.assertTrue(same["low"] < 0 < same["high"])
+        worse = quality.paired(base, [[True] * 840 + [False] * 160])
+        self.assertEqual((worse["verdict"], worse["difference"]), ("worse", -0.06))
+        self.assertLess(worse["high"], 0)
+        better = quality.paired(base, [[True] * 960 + [False] * 40])
+        self.assertEqual(better["verdict"], "better")
+        # Many answers flip both ways: zero is inside the interval, but so is more than the margin.
+        noisy = quality.paired([[True] * 700 + [False] * 300], [[False] * 130 + [True] * 570 + [True] * 130 + [False] * 170])
+        self.assertEqual((noisy["verdict"], noisy["difference"]), ("not settled", 0.0))
+        self.assertGreater(noisy["high"], quality.MARGIN)
+        # Three servers a side: an item right on one of three counts a third.
+        three = quality.paired([[True, True], [True, False], [True, False]], [[True, True]])
+        self.assertEqual((three["baseline_score"], three["setup_score"], three["baseline_servers"]), (0.66667, 1.0, 3))
+
+    def test_identical_answers_are_counted_word_for_word(self):
+        left = [{"id": "a", "ok": True, "text": "x"}, {"id": "b", "ok": True, "text": "y"}, {"id": "c", "ok": False, "text": "z"}]
+        right = [{"id": "a", "ok": True, "text": "x"}, {"id": "b", "ok": True, "text": "y "}, {"id": "c", "ok": True, "text": "z"}]
+        self.assertEqual(quality.identical(left, right), 1)
+
+
+class MapReportTest(unittest.TestCase):
+    ITEMS = [{"id": f"t{index}", "source": "gsm8k" if index % 2 else "mmlu", "kind": "number", "gold": str(index)} for index in range(40)]
+
+    def server(self, setup, index, speeds, wrong=(), **changes):
+        """One measured server: `speeds` is output tokens per second by cell key."""
+        cells = []
+        for key, speed in speeds.items():
+            summary = {"output_tokens_per_second": speed * (1 + 0.01 * index), "request_speed_p50_tokens_per_second": 50.0, "ttft_p50_ms": 80.0, "ttft_p95_ms": 200.0,
+                       "inter_token_p95_ms": 20.0, "requests_ok": 300, "errors": 0, "unfinished_after_cooldown": 0, "prompts_wrapped": False,
+                       "output_tokens_per_second_by_third": [speed, speed, speed], "prefix_cache": {"counters_found": False}, "evictions": {"counters_found": True, "total": 2.0},
+                       "speculation": {}}
+            summary.update(changes.get(key, {}))
+            cells.append({"key": key, "shape": key.split("/")[0], "level": int(key.split("/")[1]), "summary": summary, "gpu": {"utilization_pct_mean": 90.0},
+                          "cpu": {"server_cores_mean": 2.0, "load_generator_cores_mean": changes.get("load_generator", 0.2), "busiest_threads": [{"name": "engine", "share_of_one_core": 0.7}]}})
+        answers = [{"id": item["id"], "ok": True, "text": f"Answer: {item['gold'] if number not in wrong else 'x'}" + ("" if setup == "h100-vllm-publisher" else " "),
+                    "sha256": "s"} for number, item in enumerate(self.ITEMS)]
+        return {"schema": runner.SCHEMA, "plan": "h100-map", "mode": "measure", "dry": False, "run_id": "map-1", "server_index": index, "setup": setups.SETUPS[setup].describe(),
+                "cells": cells, "answers": {"short": [{"id": "p1", "ok": True, "text": "same" if setup.endswith("publisher") else f"other {index}"}]},
+                "quality": {"at_once": 32, "seconds": 100.0, "items": answers}, "facts": {"name": "NVIDIA H100 80GB HBM3"}}
+
+    def run_in(self, folder, servers):
+        for result in servers:
+            (Path(folder) / f"{result['setup']['id']}-s{result['server_index']}.json").write_text(json.dumps(result))
+        return map_report.build([Path(folder)], self.ITEMS)
+
+    def test_the_map_answers_its_questions(self):
+        one, two, three, four = setups.MAP_SETUPS
+        keys = list(map_report.COMPARED)
+        # Setup 2 wins everywhere except at 128, where setup 3 wins the long cell clearly and
+        # the output cell by less than the spread between servers.
+        speed = {one: {key: 100.0 for key in keys}, two: {key: 150.0 for key in keys}, three: {key: 120.0 for key in keys}, four: {key: 60.0 for key in keys}}
+        speed[two]["long/128"], speed[three]["long/128"] = 100.0, 125.0
+        speed[two]["output/128"], speed[three]["output/128"] = 100.0, 101.0
+        for setup in (one, two):
+            speed[setup][map_report.BRIDGE] = 90.0 if setup == one else 99.0
+        with tempfile.TemporaryDirectory() as folder:
+            servers = [self.server(setup, index, speed[setup], wrong=(0, 1, 2, 3, 4, 5) if setup == four else (0,) if setup == two else ()) for setup in speed for index in (1, 2, 3)]
+            summary = self.run_in(folder, servers)
+            text = map_report.render(summary)
+        first = summary["question_1"]
+        self.assertEqual((first["short/4"]["best"], first["short/4"]["documented_option"]["is_best"], first["short/4"]["documented_option"]["runner_up"]), (two, True, three))
+        self.assertEqual((first["long/128"]["best"], first["long/128"]["documented_option"]["is_best"], first["long/128"]["documented_option"]["clear"]), (three, False, True))
+        self.assertEqual((first["output/128"]["best"], first["output/128"]["documented_option"]["clear"]), (three, False))
+        self.assertEqual(first["long/128"]["draft_lengths"]["better"], three)
+        fixed = summary["fixed_setup"]
+        self.assertEqual(fixed["one_setup_for_everything"]["best_single_setup"], two)
+        self.assertEqual((fixed["one_setup_for_everything"]["largest_in"], fixed["one_setup_for_everything"]["largest_shortfall"]), ("long/128", 0.2))
+        self.assertAlmostEqual(fixed["one_setup_for_everything"]["mean_shortfall"], (0.2 + 1 - 100 / 101) / 10, places=3)
+        self.assertEqual(fixed["wrong_documented_option"][two]["largest_shortfall"], 0.0)
+        self.assertAlmostEqual(fixed["wrong_documented_option"][one]["mean_shortfall"], 8 * (1 - 100 / 150) / 10, places=3)
+        self.assertEqual((summary["bridge"]["reasoning_on"]["gain"], summary["bridge"]["reasoning_off"]["gain"]), (0.1, 0.5))
+        self.assertEqual(summary["cells"]["short/4"][two]["cost_per_million_output_tokens"], round(map_report.USD_PER_HOUR / (153.0 * 3600) * 1e6, 3))
+        self.assertAlmostEqual(map_report.USD_PER_HOUR, 4.7101, places=3)
+        tasks = summary["task_set"]
+        self.assertEqual(tasks["setups"][one]["score_per_server"], [1.0, 1.0, 1.0])
+        self.assertEqual((tasks["against_setup_1"][four]["difference"], tasks["against_setup_1"][four]["verdict"]), (-0.15, "worse"))
+        self.assertEqual(tasks["against_setup_1"][two]["difference"], -0.025)
+        self.assertEqual(tasks["against_setup_1"][two]["identical_answers_server_k_to_k"], [0, 0, 0])
+        self.assertEqual([floor["identical_answers"] for floor in tasks["floor_between_setup_1_servers"]], [40, 40, 40])
+        self.assertEqual(summary["one_at_a_time"]["within_setup"][one]["identical_on_every_server"], 1)
+        self.assertEqual(summary["one_at_a_time"]["against_setup_1"][two]["identical_on_every_server_pair"], 0)
+        self.assertIn("Best single setup", text)
+        self.assertIn("### short/32/reasoning", text)
+
+    def test_unknown_percentiles_marks_and_missing_cells(self):
+        one, two = setups.MAP_SETUPS[:2]
+        few = {"output/4": {"requests_ok": 15}, "output/128": {"requests_ok": 300, "unfinished_after_cooldown": 4}, "short/4": {"output_tokens_per_second_by_third": [80.0, 100.0, 120.0]},
+               "short/32": {"errors": 3, "prompts_wrapped": True}, "load_generator": 0.9}
+        with tempfile.TemporaryDirectory() as folder:
+            summary = self.run_in(folder, [self.server(one, 1, {key: 100.0 for key in ("output/4", "output/128", "short/4", "short/32")}, **few),
+                                            self.server(two, 1, {"short/4": 150.0, "short/32": 0.0})])
+        cell = summary["cells"]["output/4"][one]
+        self.assertIsNotNone(cell["ttft_p50_ms"])
+        self.assertIsNone(cell["ttft_p95_ms"])
+        self.assertIsNone(summary["cells"]["output/128"][one]["ttft_p50_ms"])
+        self.assertIsNotNone(summary["cells"]["output/128"][one]["tokens_per_second"])
+        self.assertIn("not steady", summary["cells"]["short/4"][one]["marks"])
+        self.assertEqual(summary["cells"]["short/32"][one]["marks"], ["3 errors", "prompts used twice", "the load generator may be the limit"])
+        # A setup that delivered nothing in a cell has no value there and the whole shortfall.
+        self.assertIsNone(summary["cells"]["short/32"][two]["tokens_per_second"])
+        self.assertEqual(summary["fixed_setup"]["one_setup_for_everything"]["every_setup"][two]["by_cell"]["short/32"], 1.0)
+        self.assertIn("unknown", summary["question_1"]["prefix/4"])
+        self.assertIn("unknown", summary["fixed_setup"]["wrong_documented_option"][two]["by_cell"].get("x", "unknown"))
+
+    def test_a_rerun_in_a_later_folder_replaces_the_server_and_other_plans_are_ignored(self):
+        one = setups.MAP_SETUPS[0]
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            (Path(first) / f"{one}-s1.json").write_text(json.dumps(self.server(one, 1, {"short/4": 100.0})))
+            (Path(first) / "vllm-publisher-s1.json").write_text(json.dumps(dict(self.server(one, 1, {"short/4": 5.0}), plan="h200-fast-track")))
+            (Path(second) / f"{one}-s1.json").write_text(json.dumps(self.server(one, 1, {"short/4": 200.0})))
+            results = map_report.load([Path(first), Path(second)])
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["cells"][0]["summary"]["output_tokens_per_second"], 202.0)
 
 
 class ReportTest(unittest.TestCase):

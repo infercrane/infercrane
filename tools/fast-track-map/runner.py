@@ -19,20 +19,24 @@ import time
 from pathlib import Path
 
 import loadgen
+import quality
 import setups
 
-SCHEMA = "infercrane.fast-track-map/v1"
-PROMPTS_PATH = "/fasttrack/prompts/prompts-v1.json"
+# v2: a result names its plan, a cell has a key and a CPU reading, and a server of the map
+# also holds the task set's answers. v1 results (the H200 run) read the same way otherwise.
+SCHEMA = "infercrane.fast-track-map/v2"
+PROMPTS_PATH = setups.PROMPT_FILES["v1"]["path"]
 RESULTS_DIR = "/fasttrack/results"
 GDN_PATCH = "/opt/infercrane/patch_gdn_precision.py"
 GDN_RECEIPT = "/opt/infercrane/gdn-precision-patch.json"
-# How long a server may take to answer /health, and the whole container's limit, per mode.
-STARTUP_SECONDS = {"check": 9 * 60, "measure": 14 * 60}
-LIMIT_SECONDS = {"check": 12 * 60, "measure": 33 * 60}
+DEFAULT_PLAN = setups.H200_PLAN.id
+# What the task set needs at the end of a server's life; without it the set is not started.
+QUALITY_SECONDS = 300
 WEATHER_TOOL = {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city",
                                                  "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
 LOG_WORDS = ("kv cache", "maximum concurrency", "deepgemm", "deep_gemm", "loading weights took", "model loading took", "error", "panic",
-             "version", "mamba", "max_num_seqs", "speculative", "cuda graph", "traceback", "exception", "mtp", "nextn", "died", "warning")
+             "version", "mamba", "max_num_seqs", "speculative", "cuda graph", "traceback", "exception", "mtp", "nextn", "died", "warning",
+             "max_running_requests", "max_total_num_tokens", "radix")
 # Lines every request writes; they would crowd the startup facts out of the highlights.
 LOG_NOISE = ("access_log", "decode batch", "prefill batch", "auto-aborting", "it/s]", "s/it]", "post /v1/", "get /metrics", "get /health")
 
@@ -97,6 +101,88 @@ class GpuSampler:
                 "utilization_pct_mean": mean(columns[3]), "memory_used_mib_max": max(columns[4])}
 
 
+def stat_fields(path: str) -> dict | None:
+    """One /proc/<pid>/stat (or .../task/<tid>/stat): name, parent, session and CPU ticks."""
+    try:
+        text = Path(path).read_text()
+        rest = text[text.rindex(")") + 2:].split()
+        return {"name": text[text.index("(") + 1:text.rindex(")")], "parent": int(rest[1]), "session": int(rest[3]), "ticks": int(rest[11]) + int(rest[12])}
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def process_times(root_pid: int, proc: str = "/proc") -> dict | None:
+    """CPU seconds used so far by the server's processes (its session and its descendants)
+    and by each of their threads. None where /proc cannot be read."""
+    try:
+        ticks = os.sysconf("SC_CLK_TCK")
+        stats = {int(name): stat_fields(f"{proc}/{name}/stat") for name in os.listdir(proc) if name.isdigit()}
+    except (OSError, ValueError, AttributeError):
+        return None
+    stats = {pid: fields for pid, fields in stats.items() if fields}
+    members = {pid for pid, fields in stats.items() if pid == root_pid or fields["session"] == root_pid}
+    grown = True
+    while grown:
+        grown = False
+        for pid, fields in stats.items():
+            if pid not in members and fields["parent"] in members:
+                members.add(pid)
+                grown = True
+    threads: dict = {}
+    for pid in members:
+        try:
+            names = os.listdir(f"{proc}/{pid}/task")
+        except OSError:
+            continue
+        for name in names:
+            fields = stat_fields(f"{proc}/{pid}/task/{name}/stat")
+            if fields:
+                threads[f"{pid}/{name}"] = (fields["name"], fields["ticks"] / ticks)
+    return {"processes": len(members), "seconds": sum(stats[pid]["ticks"] for pid in members) / ticks, "threads": threads} if members else None
+
+
+def host_busy(proc: str = "/proc") -> tuple[float, float] | None:
+    """Busy and total CPU seconds of everything the container can see, from /proc/stat."""
+    try:
+        parts = [float(part) for part in Path(f"{proc}/stat").read_text().splitlines()[0].split()[1:]]
+        ticks = os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+    return (sum(parts) - parts[3] - (parts[4] if len(parts) > 4 else 0.0)) / ticks, sum(parts) / ticks
+
+
+class CpuSampler:
+    """CPU use of the server and of the load generator between the two edges of a window.
+
+    A busy GPU needs the server's threads to keep up. One thread near a whole core, or the
+    load generator near one (its Python runs one thread at a time), says the number next to
+    it may be held back by CPU, not by the GPU."""
+
+    def __init__(self, root_pid: int | None, proc: str = "/proc") -> None:
+        self.root_pid, self.proc, self.marks = root_pid, proc, {}
+
+    def mark(self, event: str) -> None:
+        self.marks[event] = (time.monotonic(), time.process_time(), process_times(self.root_pid, self.proc) if self.root_pid else None, host_busy(self.proc))
+
+    def result(self) -> dict:
+        if "start" not in self.marks or "end" not in self.marks:
+            return {}
+        (t0, own0, server0, host0), (t1, own1, server1, host1) = self.marks["start"], self.marks["end"]
+        seconds = t1 - t0
+        if seconds <= 0:
+            return {}
+        reading: dict = {"seconds": round(seconds, 2), "cores_visible": os.cpu_count(), "load_generator_cores_mean": round((own1 - own0) / seconds, 3)}
+        if server0 and server1:
+            shares = sorted(((used - server0["threads"].get(key, (name, 0.0))[1]) / seconds, name) for key, (name, used) in server1["threads"].items())
+            reading.update(server_cores_mean=round((server1["seconds"] - server0["seconds"]) / seconds, 3), server_processes=server1["processes"],
+                           server_threads=len(server1["threads"]),
+                           busiest_threads=[{"name": name, "share_of_one_core": round(share, 3)} for share, name in reversed(shares[-3:])],
+                           threads_above_90_percent=sum(1 for share, _ in shares if share > 0.9))
+        if host0 and host1 and host1[1] > host0[1]:
+            reading["container_busy_cores_mean"] = round((host1[0] - host0[0]) / seconds, 3)
+        return reading
+
+
 def engine_executable(setup: setups.Setup) -> list[str]:
     """The image's own way to start its engine, never the Modal function's Python."""
     if setup.engine == "vllm":
@@ -104,6 +190,11 @@ def engine_executable(setup: setups.Setup) -> list[str]:
         if found:
             return [found]
         raise RuntimeError("the image has no `vllm` executable")
+    if setup.launcher == "serve":
+        found = shutil.which("sglang", path="/opt/sglang/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:/bin")
+        if found:
+            return [found, "serve"]
+        raise RuntimeError("the image has no `sglang` executable")
     for python in ("/opt/sglang/bin/python", "/opt/venv/bin/python", "/usr/bin/python3"):
         if Path(python).exists() and subprocess.run([python, "-c", "import sglang"], capture_output=True, env=engine_env({})).returncode == 0:
             return [python, "-m", "sglang.launch_server"]
@@ -153,34 +244,91 @@ def weights_facts() -> dict:
     return facts
 
 
-def synthetic_prompts() -> dict:
-    """Stand-in prompts for a dry run before the real set exists."""
+def synthetic_files() -> dict:
+    """Stand-in prompt files for a dry run where the real ones are missing."""
     def slice_(tag: str, count: int, words: int) -> list[dict]:
         return [{"id": f"dry:{tag}:{index}", "content": " ".join(f"{tag}{index}w{word}" for word in range(words))} for index in range(count)]
 
-    return {"schema": "dry", "shapes": {shape: {"answers": slice_(shape + "a", 4, words), "check": slice_(shape + "c", 64, words),
-                                                "levels": {str(level): slice_(f"{shape}{level}", 400, words) for level in setups.LEVELS}}
-                                        for shape, words in (("short", 12), ("long", 600))}}
+    def sessions(tag: str, count: int) -> list[dict]:
+        return [{"id": f"dry:{tag}:{index}", "context": " ".join(f"{tag}{index}c{word}" for word in range(300)),
+                 "questions": [{"text": f"question {number} about {tag}{index}", "tokens": 5, "max_tokens": 40 + number} for number in range(8)]}
+                for index in range(count)]
+
+    def outputs(tag: str, count: int) -> list[dict]:
+        return [dict(prompt, max_tokens=48 + index % 9) for index, prompt in enumerate(slice_(tag, count, 80))]
+
+    v1 = {"schema": "dry", "shapes": {shape: {"answers": slice_(shape + "a", 4, words), "check": slice_(shape + "c", 64, words),
+                                              "levels": {str(level): slice_(f"{shape}{level}", 400, words) for level in setups.LEVELS}}
+                                      for shape, words in (("short", 12), ("long", 600))}}
+    v2 = {"schema": "dry", "kinds": {"prefix": {"check": sessions("pc", 16), "levels": {str(level): sessions(f"p{level}", 80) for level in setups.MAP_LEVELS}},
+                                     "output": {"check": outputs("oc", 32), "levels": {str(level): outputs(f"o{level}", 300) for level in setups.MAP_LEVELS}},
+                                     "short": {"levels": {"128": slice_("s128", 800, 12)}}}}
+    tasks = {"schema": "dry", "items": [{"id": f"dry:task:{index}", "source": "dry", "kind": "number", "gold": str(index), "max_tokens": 48,
+                                        "prompt": f"What is {index} plus zero?"} for index in range(40)]}
+    return {"v1": v1, "v2": v2, "quality": tasks}
+
+
+def load_files(plan: setups.Plan, expected: dict, dry: bool) -> tuple[dict, dict]:
+    """The plan's prompt files, each checked against its manifest's sha256."""
+    files, facts = {}, {}
+    for key in plan.files:
+        path = Path(setups.PROMPT_FILES[key]["path"])
+        if not path.exists():
+            if dry:
+                files[key], facts[key] = synthetic_files()[key], {"source": "synthetic stand-in (dry run without the prompt file)"}
+                continue
+            raise RuntimeError(f"{path} is missing; run the build-prompts actions first")
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if expected.get(key) and digest != expected[key]:
+            raise RuntimeError(f"{path} has sha256 {digest}, its manifest says {expected[key]}")
+        if not expected.get(key) and not dry:
+            raise RuntimeError(f"no manifest digest was given for {path}")
+        files[key], facts[key] = json.loads(data), {"source": str(path), "sha256": digest, "bytes": len(data)}
+    return files, facts
 
 
 def load_prompts(expected_sha256: str, dry: bool) -> tuple[dict, dict]:
-    path = Path(PROMPTS_PATH)
-    if not path.exists():
-        if dry:
-            return synthetic_prompts(), {"source": "synthetic stand-in (dry run without the prompt file)"}
-        raise RuntimeError(f"{PROMPTS_PATH} is missing; run the build-prompts action first")
-    data = path.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
-    if expected_sha256 and digest != expected_sha256:
-        raise RuntimeError(f"prompt file sha256 {digest} differs from the manifest's {expected_sha256}")
-    if not expected_sha256 and not dry:
-        raise RuntimeError("no prompt manifest digest was given")
-    return json.loads(data), {"source": PROMPTS_PATH, "sha256": digest, "bytes": len(data)}
+    """Prompt set v1 alone, as the H200 run read it."""
+    files, facts = load_files(setups.H200_PLAN, {"v1": expected_sha256}, dry)
+    return files["v1"], facts["v1"]
+
+
+def dig(document: dict, path: tuple) -> list:
+    for step in path:
+        document = document[step]
+    return document
 
 
 def contents(prompts: dict, shape: str, part: str, level: int | None = None) -> list[dict]:
     block = prompts["shapes"][shape]
     return block["levels"][str(level)] if part == "levels" else block[part]
+
+
+def chains(entries: list[dict], max_tokens: int = 0) -> list[list[tuple[str, str, int]]]:
+    """Entries of a prompt file as the load generator takes them. A session becomes its
+    requests in order: the context once per request, then one question."""
+    built = []
+    for entry in entries:
+        if "context" in entry:
+            prefix = entry["context"] + "\n\n"
+            built.append([(prefix, question["text"], question.get("max_tokens") or max_tokens) for question in entry["questions"]])
+        else:
+            built.append([("", entry["content"], max_tokens or entry["max_tokens"])])
+    return built
+
+
+def shares(plan: setups.Plan, key: str, workers: int) -> list[float] | None:
+    return setups.stagger_shares(workers, f"{plan.stagger_seed}:{key}") if plan.stagger_seed else None
+
+
+def check_slice(files: dict, kind: str) -> list[dict]:
+    file, path = setups.CHECK_SLICES[kind]
+    return dig(files[file], path)
+
+
+def kinds(plan: setups.Plan) -> list[str]:
+    return list(dict.fromkeys(cell.kind for cell in plan.cells))
 
 
 def log_highlights(text: str, lines: int = 80) -> list[str]:
@@ -219,17 +367,19 @@ def wait_ready(process: subprocess.Popen, target: loadgen.Target, log_path: Path
     return round(time.monotonic() - started, 1)
 
 
-def answer(target: loadgen.Target, prompt: dict, max_tokens: int) -> dict:
-    record = loadgen.stream_request(target, loadgen.chat_body(target, prompt["content"], max_tokens))
+def answer(target: loadgen.Target, prompt: dict, max_tokens: int, thinking: bool = False) -> dict:
+    record = loadgen.stream_request(target, loadgen.chat_body(target, prompt["content"], max_tokens, thinking=thinking))
     row = loadgen.parse(record, record["sent"], keep_text=True)
     return {"id": prompt["id"], "ok": row["ok"], "error": row["error"], "text": row.get("text", ""), "sha256": row["sha256"],
             "prompt_tokens": row["prompt_tokens"], "completion_tokens": row["completion_tokens"], "finish": row["finish"],
             "seconds": round(row["end"], 3)}
 
 
-def serving_check(target: loadgen.Target, prompts: dict, sampler_enabled: bool, warmup: float = 4.0, window: float = 12.0) -> dict:
-    """Start-to-serve checks plus a few seconds of the real load path. Every step runs even
-    when an earlier one fails, so one paid start reports everything it can."""
+def serving_check(target: loadgen.Target, plan: setups.Plan, files: dict, sampler_enabled: bool, server_pid: int | None = None,
+                  warmup: float = 4.0, window: float = 12.0) -> dict:
+    """Start-to-serve checks plus a few seconds of the real load path, for every kind of
+    traffic the plan measures. Every step runs even when an earlier one fails, so one paid
+    start reports everything it can."""
     steps: dict = {}
     failures: list[str] = []
 
@@ -254,13 +404,16 @@ def serving_check(target: loadgen.Target, prompts: dict, sampler_enabled: bool, 
         return {"passed": status == 200 and bool(message.get("content")), "status": status, "content": str(message.get("content"))[:300],
                 "usage": json.loads(text).get("usage") if status == 200 else None, "body": text[:300] if status != 200 else None}
 
-    def stream() -> dict:
-        record = loadgen.stream_request(target, loadgen.chat_body(target, "Explain in a paragraph why the sky is blue.", 96))
-        row = loadgen.parse(record, record["sent"], keep_text=True)
-        return {"passed": row["ok"], "error": row["error"], "ttft_ms": None if row["first"] is None else round(row["first"] * 1000, 1),
-                "completion_tokens": row["completion_tokens"], "prompt_tokens": row["prompt_tokens"], "chunks": row["chunks"], "finish": row["finish"],
-                "text": row.get("text", "")[:300], "first_lines": [line.decode(errors="replace")[:240] for _, line in record["lines"][:3]],
-                "last_lines": [line.decode(errors="replace")[:240] for _, line in record["lines"][-3:]]}
+    def stream(thinking: bool = False):
+        def run() -> dict:
+            record = loadgen.stream_request(target, loadgen.chat_body(target, "Explain in a paragraph why the sky is blue.", 96, thinking=thinking))
+            row = loadgen.parse(record, record["sent"], keep_text=True)
+            return {"passed": row["ok"], "error": row["error"], "ttft_ms": None if row["first"] is None else round(row["first"] * 1000, 1),
+                    "completion_tokens": row["completion_tokens"], "prompt_tokens": row["prompt_tokens"], "chunks": row["chunks"], "finish": row["finish"],
+                    "reasoning_chunks": row["reasoning_chunks"], "text": row.get("text", "")[:300],
+                    "first_lines": [line.decode(errors="replace")[:240] for _, line in record["lines"][:3]],
+                    "last_lines": [line.decode(errors="replace")[:240] for _, line in record["lines"][-3:]]}
+        return run
 
     def tool_call() -> dict:
         body = loadgen.chat_body(target, "What is the weather in Paris?", 128, stream=False)
@@ -275,14 +428,16 @@ def serving_check(target: loadgen.Target, prompts: dict, sampler_enabled: bool, 
         families = loadgen.metric_families(target)
         samples = loadgen.scrape(target)
         return {"passed": bool(families), "families": families, "speculation_samples": sorted(key for key in samples if "spec" in key.lower()),
+                "cache_samples": sorted(key for key in samples if "cache" in key.lower())[:40],
                 "has_generation_token_counter": any(key.split("{", 1)[0].endswith("generation_tokens_total") for key in samples)}
 
-    def load(shape: str):
+    def load(kind: str, level: int = 4, cooldown: float = 30.0):
         def run() -> dict:
-            sampler = GpuSampler(sampler_enabled)
-            sampler.start()
-            level = loadgen.run_level(target, [prompt["content"] for prompt in contents(prompts, shape, "check")], 4, warmup, window, setups.MAX_TOKENS, 30.0)
-            summary = dict(level["summary"], gpu=sampler.stop())
+            gpu, cpu = GpuSampler(sampler_enabled), CpuSampler(server_pid)
+            gpu.start()
+            ran = loadgen.run_level(target, chains(check_slice(files, kind), 0 if kind in ("prefix", "output") else setups.MAX_TOKENS), level,
+                                    warmup, window, setups.MAX_TOKENS, cooldown, on_window=cpu.mark, first_shares=shares(plan, f"check/{kind}/{level}", level))
+            summary = dict(ran["summary"], gpu=gpu.stop(), cpu=cpu.result())
             summary["passed"] = summary["errors"] == 0 and summary["errors_outside_window"] == 0 and summary["output_tokens_per_second"] > 0
             return summary
         return run
@@ -290,61 +445,107 @@ def serving_check(target: loadgen.Target, prompts: dict, sampler_enabled: bool, 
     def repeat() -> dict:
         # The same prompt twice on one server: does temperature 0 repeat itself here?
         pairs = []
-        for prompt in contents(prompts, "short", "answers")[:3]:
+        for prompt in check_slice(files, "short")[:3]:
             one, two = answer(target, prompt, setups.MAX_TOKENS), answer(target, prompt, setups.MAX_TOKENS)
             pairs.append({"id": prompt["id"], "same": one["sha256"] == two["sha256"], "ok": one["ok"] and two["ok"],
                           "completion_tokens": [one["completion_tokens"], two["completion_tokens"]], "text": one["text"][:200]})
         return {"passed": all(pair["ok"] for pair in pairs), "identical": sum(pair["same"] for pair in pairs), "of": len(pairs), "pairs": pairs}
 
+    def output_lengths() -> dict:
+        # Long answers run to their end: do they reach the limit each prompt carries?
+        prompts = check_slice(files, "output")[:8]
+        ran = loadgen.run_once(target, [(prompt["content"], prompt["max_tokens"]) for prompt in prompts], 8)
+        rows = ran["rows"]
+        return {"passed": all(row["ok"] for row in rows), "seconds": ran["seconds"], "limits": [prompt["max_tokens"] for prompt in prompts],
+                "completion_tokens": [row["completion_tokens"] for row in rows], "finish": [row["finish"] for row in rows],
+                "errors": [row["error"] for row in rows if not row["ok"]][:3], "text": (rows[0].get("text") or "")[:300]}
+
+    def task_sample() -> dict:
+        items = files["quality"]["items"][:32]
+        ran = loadgen.run_once(target, [(item["prompt"], item["max_tokens"]) for item in items], 16)
+        marks = [quality.score(item, row.get("text") or "") for item, row in zip(items, ran["rows"])]
+        return {"passed": all(row["ok"] for row in ran["rows"]), "seconds": ran["seconds"], "items": len(items), "correct": sum(mark["correct"] for mark in marks),
+                "with_an_answer_line": sum(mark["answer_line"] for mark in marks), "completion_tokens": [row["completion_tokens"] for row in ran["rows"]],
+                "finish": sorted({str(row["finish"]) for row in ran["rows"]}), "example": (ran["rows"][0].get("text") or "")[-300:]}
+
     step("models", models)
     step("chat", chat)
-    step("stream", stream)
+    step("stream", stream())
     step("tool_call", tool_call)
     step("metrics", metrics)
-    step("load_short", load("short"))
-    step("load_long", load("long"))
+    for level in plan.check_levels:
+        for kind in kinds(plan):
+            step(f"load_{kind}" if level == 4 else f"load_{kind}_{level}", load(kind, level, 30.0 if level == 4 else 20.0))
     step("repeat", repeat)
+    if any(cell.thinking for cell in plan.cells):
+        step("stream_reasoning_on", stream(thinking=True))
+    if "output" in kinds(plan):
+        step("output_lengths", output_lengths)
+    if plan.quality_at_once:
+        step("task_sample", task_sample)
     return {"passed": not failures, "failed_steps": failures, "steps": steps}
 
 
-def measure(target: loadgen.Target, prompts: dict, result: dict, deadline: float, sampler_enabled: bool, tag: str, save,
-            warmup: float = setups.WARMUP_SECONDS, window: float = setups.WINDOW_SECONDS) -> None:
-    """The run the rules describe: answers, then every shape at every level."""
-    for prompt in contents(prompts, "short", "check")[:2] + contents(prompts, "long", "check")[:2]:
-        answer(target, prompt, 32)  # first requests of a new server, not measured
+def measure(target: loadgen.Target, plan: setups.Plan, setup_id: str, files: dict, result: dict, deadline: float, sampler_enabled: bool, tag: str, save,
+            server_pid: int | None = None, warmup: float | None = None, window: float | None = None, tasks: int | None = None) -> None:
+    """The run the rules describe: answers one at a time, then every cell of the plan, then
+    the task set. `tasks` cuts the task set short (dry run)."""
+    warmup = plan.warmup_seconds if warmup is None else warmup
+    window = plan.window_seconds if window is None else window
+    for kind in kinds(plan):  # first requests of a new server, not measured
+        for prefix, ending, _ in [chain[0] for chain in chains(check_slice(files, kind)[:2], 32)]:
+            answer(target, {"id": "first", "content": prefix + ending}, 32)
     result["answers"] = {}
-    for shape in setups.SHAPES:
-        result["answers"][shape] = [answer(target, prompt, setups.MAX_TOKENS) for prompt in contents(prompts, shape, "answers")[:setups.ANSWER_PROMPTS]]
-        bad = sum(1 for item in result["answers"][shape] if not item["ok"])
-        print(f"{tag}: answers {shape}: {len(result['answers'][shape])} saved, {bad} failed", flush=True)
+    for kind, file, path, count, max_tokens in plan.answers:
+        result["answers"][kind] = [answer(target, prompt, max_tokens) for prompt in dig(files[file], path)[:count]]
+        bad = sum(1 for item in result["answers"][kind] if not item["ok"])
+        print(f"{tag}: answers {kind}: {len(result['answers'][kind])} saved, {bad} failed", flush=True)
     save()
     result["cells"] = []
-    need = warmup + window + setups.COOLDOWN_MAX_SECONDS / 2 + 15
-    for shape in setups.SHAPES:
-        for level in setups.LEVELS:
-            if time.monotonic() + need > deadline:
-                result["stopped_early"] = f"{len(result['cells'])} of {len(setups.SHAPES) * len(setups.LEVELS)} cells fit in the container's time limit"
-                return
-            sampler = GpuSampler(sampler_enabled)
-            sampler.start()
-            ran = loadgen.run_level(target, [prompt["content"] for prompt in contents(prompts, shape, "levels", level)], level,
-                                    warmup, window, setups.MAX_TOKENS, setups.COOLDOWN_MAX_SECONDS)
-            summary = ran["summary"]
-            result["cells"].append({"shape": shape, "level": level, "summary": summary, "gpu": sampler.stop(),
-                                    "rows": loadgen.pack(ran["rows"]), "metric_delta": ran["metric_delta"]})
-            print(f"{tag}: {shape} x{level}: {summary['output_tokens_per_second']:.0f} output tok/s, per request p50 {summary['request_speed_p50_tokens_per_second']} tok/s, "
-                  f"TTFT p50 {summary['ttft_p50_ms']} ms p95 {summary['ttft_p95_ms']} ms, errors {summary['errors']}", flush=True)
-            save()
-            time.sleep(3)  # let requests the level abandoned leave the server
+    cells = plan.cells_for(setup_id)
+    for cell in cells:
+        if time.monotonic() + warmup + window + cell.cooldown_max_seconds / 2 + 15 > deadline:
+            result["stopped_early"] = f"{len(result['cells'])} of {len(cells)} cells fit in the container's time limit"
+            return
+        gpu, cpu = GpuSampler(sampler_enabled), CpuSampler(server_pid)
+        gpu.start()
+        entries = [entry for path in cell.paths for entry in dig(files[cell.file], path)]
+        ran = loadgen.run_level(target, chains(entries, cell.max_tokens), cell.level, warmup, window, cell.max_tokens,
+                                cell.cooldown_max_seconds, on_window=cpu.mark, thinking=cell.thinking, first_shares=shares(plan, cell.key, cell.level))
+        summary = ran["summary"]
+        result["cells"].append({"key": cell.key, "shape": cell.kind, "level": cell.level, "thinking": cell.thinking, "summary": summary, "gpu": gpu.stop(),
+                                "cpu": cpu.result(), "rows": loadgen.pack(ran["rows"]), "metric_delta": ran["metric_delta"]})
+        print(f"{tag}: {cell.key}: {summary['output_tokens_per_second']:.0f} output tok/s, per request p50 {summary['request_speed_p50_tokens_per_second']} tok/s, "
+              f"TTFT p50 {summary['ttft_p50_ms']} ms p95 {summary['ttft_p95_ms']} ms, errors {summary['errors']}, "
+              f"server CPU {result['cells'][-1]['cpu'].get('server_cores_mean')} cores", flush=True)
+        save()
+        time.sleep(3)  # let requests the level abandoned leave the server
+    if not plan.quality_at_once:
+        return
+    if tasks is None and time.monotonic() + QUALITY_SECONDS > deadline:
+        result["stopped_early"] = "the task set did not fit in the container's time limit"
+        return
+    items = files["quality"]["items"][:tasks]
+    ran = loadgen.run_once(target, [(item["prompt"], item["max_tokens"]) for item in items], plan.quality_at_once)
+    result["quality"] = {"at_once": plan.quality_at_once, "seconds": ran["seconds"], "output_tokens_per_second": ran["output_tokens_per_second"],
+                         "speculation": ran["speculation"],
+                         "items": [{"id": item["id"], "ok": row["ok"], "error": row["error"], "text": row.get("text") or "", "sha256": row["sha256"],
+                                    "prompt_tokens": row["prompt_tokens"], "completion_tokens": row["completion_tokens"], "finish": row["finish"]}
+                                   for item, row in zip(items, ran["rows"])]}
+    bad = sum(1 for item in result["quality"]["items"] if not item["ok"])
+    print(f"{tag}: task set: {len(items)} answers in {ran['seconds']:.0f} s, {bad} failed", flush=True)
+    save()
 
 
-def run_job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: str = "", dry: bool = False, expect_gpu: str = "H200",
-            commit=None, on_start=None) -> dict:
-    """One container's whole life. Never raises: a failure is part of the result."""
-    setup = setups.SETUPS[setup_id]
+def run_job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sha256: str | dict = "", dry: bool = False, expect_gpu: str = "H200",
+            commit=None, on_start=None, plan_id: str = DEFAULT_PLAN) -> dict:
+    """One container's whole life. Never raises: a failure is part of the result.
+    `prompts_sha256` is the manifest digest of each prompt file by key (or v1's alone)."""
+    setup, plan = setups.SETUPS[setup_id], setups.PLANS[plan_id]
+    expected = prompts_sha256 if isinstance(prompts_sha256, dict) else {"v1": prompts_sha256}
     started = time.monotonic()
     tag = f"{setup_id}#{server_index}"
-    result: dict = {"schema": SCHEMA, "run_id": run_id, "mode": mode, "dry": dry, "server_index": server_index, "setup": setup.describe(),
+    result: dict = {"schema": SCHEMA, "run_id": run_id, "plan": plan.id, "mode": mode, "dry": dry, "server_index": server_index, "setup": setup.describe(),
                     "model": {"id": setups.MODEL_ID, "revision": setups.MODEL_REVISION},
                     "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "started_epoch": time.time()}
     if on_start:
@@ -365,31 +566,32 @@ def run_job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sh
             print(f"{tag}: could not save to the volume: {failure}", flush=True)
 
     try:
-        deadline = started + LIMIT_SECONDS[mode] - 30
+        deadline = started + plan.limit_seconds[mode] - 30
         result["facts"] = {} if dry else host_facts()
         print(f"{tag}: {json.dumps(result['facts'])}", flush=True)
         if not dry and (result["facts"].get("gpu_count") != 1 or expect_gpu not in str(result["facts"].get("name"))):
             raise RuntimeError(f"this run needs exactly one {expect_gpu}, the host has {result['facts'].get('gpu_count')} x {result['facts'].get('name')}")
-        prompts, result["prompts"] = load_prompts(prompts_sha256, dry)
+        files, result["prompt_files"] = load_files(plan, expected, dry)
+        result["prompts"] = result["prompt_files"].get("v1")
         if not dry:
             result["weights"] = weights_facts()
             if result["weights"]["revision_marker"] != setups.MODEL_REVISION:
                 raise RuntimeError(f"the volume does not hold {setups.MODEL_ID} at {setups.MODEL_REVISION}: {result['weights']}")
-            if setup.engine == "sglang":
+            if setup.gdn_patch:
                 result["gdn_precision_patch"] = apply_gdn_patch(setup)
         command = server_command(setup, dry)
         result["executed"] = command
         target = loadgen.Target("127.0.0.1", setup.port, setups.MODEL_ID)
         with log_path.open("w") as log:
             process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=engine_env(setup.env), start_new_session=True)
-        result["startup_seconds"] = wait_ready(process, target, log_path, min(STARTUP_SECONDS[mode], deadline - time.monotonic()), tag)
+        result["startup_seconds"] = wait_ready(process, target, log_path, min(plan.startup_seconds[mode], deadline - time.monotonic()), tag)
         print(f"{tag}: ready after {result['startup_seconds']} s", flush=True)
         if mode == "check":
-            result["check"] = serving_check(target, prompts, not dry)
+            # A dry run keeps the path and shortens the clock; its numbers mean nothing.
+            result["check"] = serving_check(target, plan, files, not dry, process.pid, *((1.0, 3.0) if dry else ()))
             print(f"{tag}: check {'passed' if result['check']['passed'] else 'FAILED ' + str(result['check']['failed_steps'])}", flush=True)
         else:
-            # A dry run keeps the path and shortens the clock; its numbers mean nothing.
-            measure(target, prompts, result, deadline, not dry, tag, save, *((2.0, 6.0) if dry else ()))
+            measure(target, plan, setup_id, files, result, deadline, not dry, tag, save, process.pid, *((2.0, 6.0, 40) if dry else ()))
         if process.poll() is not None:
             raise RuntimeError(f"server exited with {process.returncode} while serving")
     except Exception as failure:  # noqa: BLE001 - recorded in the result, never retried

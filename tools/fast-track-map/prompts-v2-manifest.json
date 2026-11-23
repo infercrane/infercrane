@@ -1,0 +1,228 @@
+{
+ "schema": "infercrane.fast-track-prompts-manifest/v2",
+ "prompts": {
+  "file": "/fasttrack/prompts/prompts-v2.json",
+  "sha256": "2f6b05635659520db775d85d218d0b2ded0104cecc634183e318fe87d4fac984",
+  "bytes": 27134236
+ },
+ "quality": {
+  "file": "/fasttrack/prompts/quality-v1.json",
+  "sha256": "c151e12c7e07eb94421424590607beeb696c8161d8314ec9646ec5159d8a46a0",
+  "bytes": 619555
+ },
+ "seed": 20261125,
+ "sources": {
+  "articles": {
+   "dataset": "abisee/cnn_dailymail",
+   "revision": "96df5e686bee6baa90b8bee7c28b81fa3fa6223d",
+   "file": "3.0.0/train-00001-of-00003.parquet",
+   "licence": "Apache-2.0",
+   "url": "https://huggingface.co/datasets/abisee/cnn_dailymail",
+   "note": "prompt set v1 took its articles from train-00000-of-00003, so no article is in both sets",
+   "file_sha256": "7549c4f8f43c15750f4103aa3ec2966be1f3a51a990e60d97e3a1bac79f8802e",
+   "file_bytes": 256588241
+  },
+  "gsm8k": {
+   "dataset": "openai/gsm8k",
+   "revision": "740312add88f781978c0658806c59bc2815b9866",
+   "file": "main/test-00000-of-00001.parquet",
+   "licence": "MIT",
+   "url": "https://huggingface.co/datasets/openai/gsm8k",
+   "file_sha256": "ee7b8da9e381df27b9e3f7758a159ab2bdaa4dbaa910546cbbc47e0cb44e4f59",
+   "file_bytes": 419088
+  },
+  "mmlu": {
+   "dataset": "cais/mmlu",
+   "revision": "c30699e8356da336a370243923dbaf21066bb9fe",
+   "file": "all/test-00000-of-00001.parquet",
+   "licence": "MIT",
+   "url": "https://huggingface.co/datasets/cais/mmlu",
+   "file_sha256": "74a41822ce7d3def56e1682f958469c04642a5336a5ce912fa375fdb90fb25d7",
+   "file_bytes": 3504718
+  },
+  "oasst1": {
+   "dataset": "OpenAssistant/oasst1",
+   "revision": "fdf72ae0827c1cda404aff25b6603abec9e3399b",
+   "file": "data/train-00000-of-00001-b42a775f407cee45.parquet",
+   "licence": "Apache-2.0",
+   "url": "https://huggingface.co/datasets/OpenAssistant/oasst1",
+   "file_sha256": "bbfadf5ed1278ba2208c837fdcad865adf65f5df55d80abadab2745db13fcb5e",
+   "file_bytes": 39516251
+  },
+  "oasst2": {
+   "dataset": "OpenAssistant/oasst2",
+   "revision": "179dd21fc55192153d94adb0e0ce8f69e222bf75",
+   "file": "data/train-00000-of-00001-88ba0162028a73fc.parquet",
+   "licence": "Apache-2.0",
+   "url": "https://huggingface.co/datasets/OpenAssistant/oasst2",
+   "file_sha256": "9638227b41b0a4fb69afa5d5c4b52e3fb6abfd56c9870d81bae32c9981e769b1",
+   "file_bytes": 63494018
+  }
+ },
+ "slices": {
+  "prefix": {
+   "check": 16,
+   "levels": {
+    "4": 80,
+    "32": 300,
+    "128": 560
+   }
+  },
+  "output": {
+   "check": 32,
+   "levels": {
+    "4": 160,
+    "32": 600,
+    "128": 1500
+   }
+  },
+  "short": {
+   "levels": {
+    "128": 5000
+   }
+  }
+ },
+ "builds_on": {
+  "file": "/fasttrack/prompts/prompts-v1.json",
+  "sha256": "c3c912dfb64e963fdae49f175bc2e400feef6a73a1210a70f5fe7d9f6d84c989"
+ },
+ "prefix": {
+  "context_tokens": 3840,
+  "questions_per_session": 8,
+  "answer_limits": [
+   177,
+   236,
+   295,
+   354,
+   413
+  ],
+  "questions": [
+   "Summarise article {n} in three sentences.",
+   "List every person named in article {n} and say in one line who each of them is.",
+   "What are the most important figures and dates in article {n}? Explain what each one refers to.",
+   "Write a headline and a two-sentence teaser for article {n}.",
+   "Which of the articles above would still matter to a reader in ten years, and why?",
+   "Explain the background a reader needs in order to understand article {n}.",
+   "What questions does article {n} leave open? List them and say why each one matters.",
+   "Rewrite the opening of article {n} for a ten-year-old reader.",
+   "Compare article {a} with article {b}: what do they have in common and where do they differ?",
+   "Write a short briefing on all the articles above for someone who has not read them.",
+   "Who is affected by the events in article {n}, and how?",
+   "Give a timeline of the events described in article {n}.",
+   "Quote the three sentences of article {n} that carry the most information, and explain your choice.",
+   "What would be a fair objection to the way article {n} presents its subject?",
+   "Describe the tone of article {n} and give two examples from the text.",
+   "Draft three follow-up questions a reporter should ask about article {n}."
+  ]
+ },
+ "output": {
+  "article_tokens_at_most": 900,
+  "answer_limits": [
+   826,
+   964,
+   1102,
+   1239,
+   1377,
+   1515,
+   1652,
+   1790,
+   1928
+  ],
+  "task": "Write a long feature article based on the news story above, for a general reader. Give the background, explain what led to the events, describe who is affected and how, and say what could happen next. Write at least 2,000 words."
+ },
+ "quality_items": {
+  "gsm8k": 500,
+  "mmlu": 500,
+  "max_tokens": {
+   "gsm8k": 512,
+   "mmlu": 384
+  }
+ },
+ "tokenizer": {
+  "model": "Qwen/Qwen3.8-27B-FP8",
+  "revision": "c3a462cc3d38cf351f3b26cbd763469eeb74ef81",
+  "tokenizer_json_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+  "tokenizers_version": "0.23.3"
+ },
+ "facts": {
+  "prefix": {
+   "sessions": 956,
+   "requests": 7648,
+   "context_tokens": {
+    "min": 3720,
+    "p50": 3840,
+    "max": 3840,
+    "mean": 3831.8
+   },
+   "request_tokens_about": {
+    "min": 3734,
+    "p50": 3857,
+    "max": 3863,
+    "mean": 3849.9
+   },
+   "articles_per_session": {
+    "min": 2,
+    "p50": 5,
+    "max": 7,
+    "mean": 4.6
+   },
+   "answer_limit": {
+    "min": 177,
+    "p50": 295,
+    "max": 413,
+    "mean": 296.4
+   }
+  },
+  "output": {
+   "prompts": 2292,
+   "content_tokens": {
+    "min": 310,
+    "p50": 870,
+    "max": 954,
+    "mean": 798.1
+   },
+   "answer_limit": {
+    "min": 826,
+    "p50": 1377,
+    "max": 1928,
+    "mean": 1372.7
+   }
+  },
+  "short": {
+   "candidates_not_in_v1": 5343,
+   "used": 5000,
+   "content_tokens": {
+    "min": 4,
+    "p50": 18,
+    "max": 400,
+    "mean": 28.8
+   },
+   "from": {
+    "oasst1": 2320,
+    "oasst2": 2680
+   },
+   "languages": {
+    "en": 2585,
+    "es": 1550,
+    "ru": 632,
+    "fr": 161,
+    "it": 72
+   }
+  },
+  "quality": {
+   "items": 1000,
+   "by_source": {
+    "gsm8k": 500,
+    "mmlu": 500
+   },
+   "mmlu_subjects": 56,
+   "gold_letters": {
+    "A": 106,
+    "B": 129,
+    "C": 132,
+    "D": 133
+   }
+  }
+ },
+ "built_at": "2026-11-23T09:36:04Z"
+}

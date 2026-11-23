@@ -1,7 +1,14 @@
-"""The model, the engine images and the four serving setups of the fast-track map.
+"""The model, the engine images, the serving setups and the two measurement plans.
 
 No Modal import: the offline tests, the report and the GPU side all read this table.
-Every value here is pinned. rules-2026-11-23.md states where each one comes from.
+Every value here is pinned. Two plans use it:
+
+- `h200-fast-track`: four setups on one H200, two kinds of traffic, loads 4, 12 and 32
+  (rules-2026-11-23.md; measured on 2026-11-23).
+- `h100-map`: the map on one H100, three kinds of traffic, loads 4, 32 and 128, plus a
+  task set scored against the publisher's command (rules-h100-map-2026-11-23.md).
+
+    python3 tools/fast-track-map/setups.py --cells h100-map    # the cell definitions as JSON
 """
 
 from __future__ import annotations
@@ -26,6 +33,12 @@ VLLM_FALLBACK_VERSION = "0.30.0"
 VLLM_FALLBACK_IMAGE = "vllm/vllm-openai@sha256:5f5e535216848d0c52159c8c13a0af04be5f6fe1a84e79914300610796f76d40"
 SGLANG_VERSION = "0.5.20"
 SGLANG_IMAGE = "lmsysorg/sglang@sha256:06e4f2ed21afde4ff513cda65070124e727ba23ccaeff7712b8c40e1097d611f"
+
+# SGLang 0.5.23, the newest release on 2026-11-23 (published 2026-11-02). linux/amd64
+# manifest of lmsysorg/sglang:v0.5.23, which is also `latest`, the image SGLang's page for
+# this model names for H200.
+SGLANG_CURRENT_VERSION = "0.5.23"
+SGLANG_CURRENT_IMAGE = "lmsysorg/sglang@sha256:f7876bef696ccf9cf75a2bf7ccb82970f5fac577f082fb8ca95c9a59d2160eb5"
 
 VLLM_PORT = 8000  # vLLM's default, which the publisher's command uses
 SGLANG_PORT = 30000  # September's port
@@ -52,6 +65,36 @@ SGLANG_CHOSEN_ARGS = ("--speculative-algorithm", "NEXTN", "--speculative-num-ste
                       "--cuda-graph-bs-decode", "1", "2", "4", "8", "12", "16", "24", "32", "33",
                       "--cuda-graph-bs-prefill", "256", "512", "1024", "2048", "4096", "8192")
 
+# On one H100 the publisher's command does not start: it asks for 1,024 requests at once
+# and the model's recurrent-state layers leave room for 904 (product path's serving check,
+# 2026-11-23). 512 is the largest power of two that fits.
+H100_ADDED_ARGS = ("--max-num-seqs", "512")
+H100_ADDED_BECAUSE = ("on one H100 the command as published stops at startup: it asks for 1,024 requests at once and the "
+                      "recurrent-state cache holds 904 blocks; with 512 it serves")
+
+# SGLang's own page for this model (docs/cookbook/autoregressive/Qwen/Qwen3.8-27B.mdx and
+# docs/src/snippets/configs/Qwen/qwen3.8-27b.jsx at sgl-project/sglang 2be81e0d, read
+# 2026-11-23): the H200 FP8 cell, the page's card of the same GPU generation as an H100
+# (the page has no H100 cell), with "EAGLE" speculation (the checkpoint's own MTP head),
+# the High-Throughput serving strategy and the default state precision.
+SGLANG_DOCS_ARGS = ("--trust-remote-code", "--kv-cache-dtype", "fp8_e4m3", "--mem-fraction-static", "0.85", "--attention-backend", "flashinfer",
+                    "--chunked-prefill-size", "32768", "--max-prefill-tokens", "32768", "--reasoning-parser", "qwen3", "--tool-call-parser", "qwen3_coder",
+                    "--host", "127.0.0.1")
+SGLANG_DOCS_TIER_ARGS = ("--mamba-radix-cache-strategy", "extra_buffer_lazy", "--mamba-ssm-dtype", "float32")
+SGLANG_DOCS_SPECULATION_ARGS = ("--speculative-algorithm", "EAGLE", "--speculative-num-steps", "3", "--speculative-eagle-topk", "1",
+                                "--speculative-num-draft-tokens", "4")
+# The page says to set this flag from its calculator and leaves the request length to the
+# operator. sglang_memory_ratio() is the calculator's formula.
+SGLANG_STATE_SLOT_BYTES = 48 * (48 * 128 * 128 * 4 + 10240 * 3 * 2)  # one float32 state slot
+SGLANG_KV_BYTES_PER_TOKEN = 16 * 4 * 256 * 2 * 1  # FP8 cache
+SGLANG_SIZED_FOR_TOKENS = 3900 + 295  # the longest kind of traffic in the map: its prompt and its answer
+
+
+def sglang_memory_ratio(slots_per_request: int, draft_tokens: int, request_tokens: int) -> str:
+    """--mamba-full-memory-ratio as SGLang's calculator computes it, rounded as it rounds."""
+    ratio = (slots_per_request + draft_tokens) * SGLANG_STATE_SLOT_BYTES / (SGLANG_KV_BYTES_PER_TOKEN * request_tokens)
+    return str(round(ratio * 100) / 100)
+
 
 @dataclass(frozen=True)
 class Setup:
@@ -71,6 +114,12 @@ class Setup:
     # without them, and why. Empty unless a serving check forced a change.
     added_args: tuple = ()
     added_because: str = ""
+    # "serve": start SGLang as `sglang serve`, the form its documentation uses today;
+    # otherwise `python -m sglang.launch_server`, September's form.
+    launcher: str = ""
+    # September's SGLang setups carried three one-line fixes from two upstream pull
+    # requests that are in no release (runner.apply_gdn_patch).
+    gdn_patch: bool = False
 
     @property
     def command(self) -> list[str]:
@@ -86,7 +135,8 @@ class Setup:
     def describe(self) -> dict:
         return {"id": self.id, "number": self.number, "engine": self.engine, "engine_version": self.engine_version, "label": self.label,
                 "image": self.image, "command": self.command, "env": dict(self.env), "speculation": self.speculation,
-                "answers_must_match": self.answers_must_match, "added_args": list(self.added_args), "added_because": self.added_because}
+                "answers_must_match": self.answers_must_match, "added_args": list(self.added_args), "added_because": self.added_because,
+                "launcher": self.launcher, "gdn_patch": self.gdn_patch}
 
 
 SETUPS = {setup.id: setup for setup in (
@@ -95,11 +145,44 @@ SETUPS = {setup.id: setup for setup in (
     Setup("vllm-publisher-mtp", 2, "vllm", "Publisher's command plus its documented speculation option", VLLM_IMAGE, VLLM_VERSION, VLLM_PORT,
           (*PUBLISHER_ARGS, *PUBLISHER_SPECULATION_ARGS), PUBLISHER_ENV, speculation=True, answers_must_match="vllm-publisher"),
     Setup("sglang-fp8", 3, "sglang", "SGLang 0.5.20, FP8, no speculation (September's control)", SGLANG_IMAGE, SGLANG_VERSION, SGLANG_PORT,
-          SGLANG_BASE_ARGS),
+          SGLANG_BASE_ARGS, gdn_patch=True),
     Setup("sglang-mtp-bounded-graphs", 4, "sglang", "September's chosen setup: SGLang, multi-token prediction, bounded CUDA graphs",
-          SGLANG_IMAGE, SGLANG_VERSION, SGLANG_PORT, (*SGLANG_BASE_ARGS, *SGLANG_CHOSEN_ARGS), speculation=True, answers_must_match="sglang-fp8"),
+          SGLANG_IMAGE, SGLANG_VERSION, SGLANG_PORT, (*SGLANG_BASE_ARGS, *SGLANG_CHOSEN_ARGS), speculation=True, answers_must_match="sglang-fp8",
+          gdn_patch=True),
+    # The map on one H100.
+    Setup("h100-vllm-publisher", 1, "vllm", "Publisher's command, vLLM 0.34.0", VLLM_IMAGE, VLLM_VERSION, VLLM_PORT,
+          PUBLISHER_ARGS, PUBLISHER_ENV, added_args=H100_ADDED_ARGS, added_because=H100_ADDED_BECAUSE),
+    Setup("h100-vllm-publisher-mtp3", 2, "vllm", "Publisher's command plus its documented speculation option (3 draft tokens)", VLLM_IMAGE, VLLM_VERSION,
+          VLLM_PORT, (*PUBLISHER_ARGS, *PUBLISHER_SPECULATION_ARGS), PUBLISHER_ENV, speculation=True, answers_must_match="h100-vllm-publisher",
+          added_args=H100_ADDED_ARGS, added_because=H100_ADDED_BECAUSE),
+    Setup("h100-vllm-publisher-mtp1", 3, "vllm", "Publisher's command plus the same option with 1 draft token", VLLM_IMAGE, VLLM_VERSION, VLLM_PORT,
+          (*PUBLISHER_ARGS, "--speculative-config", '{"method":"mtp","num_speculative_tokens":1}'), PUBLISHER_ENV, speculation=True,
+          answers_must_match="h100-vllm-publisher", added_args=H100_ADDED_ARGS, added_because=H100_ADDED_BECAUSE),
+    Setup("h100-sglang-docs-mtp", 4, "sglang", "SGLang 0.5.23 with speculation as its documentation recommends", SGLANG_CURRENT_IMAGE,
+          SGLANG_CURRENT_VERSION, SGLANG_PORT,
+          (*SGLANG_DOCS_ARGS, *SGLANG_DOCS_TIER_ARGS, *SGLANG_DOCS_SPECULATION_ARGS,
+           "--mamba-full-memory-ratio", sglang_memory_ratio(4, 4, SGLANG_SIZED_FOR_TOKENS)),
+          speculation=True, added_args=("--enable-metrics",), added_because="the run reads the engine's own counters; the flag changes no serving path",
+          launcher="serve"),
 )}
-ORDER = list(SETUPS)
+# Setups 5 and 6 of the map are reserved for what the product's planner proposes under a
+# held load, where that differs from setups 1 to 4. planner_setups.py exists only once the
+# product path's planner-only records do; the rules file says how a record becomes a setup.
+try:
+    import planner_setups
+except ImportError:
+    planner_setups = None
+for _position, _proposal in enumerate((planner_setups.PROPOSALS if planner_setups else [])[:2]):
+    _vllm = _proposal["engine"] == "vllm"
+    SETUPS[f"h100-planner-{_position + 1}"] = Setup(
+        f"h100-planner-{_position + 1}", 5 + _position, _proposal["engine"], _proposal["label"],
+        VLLM_IMAGE if _vllm else SGLANG_CURRENT_IMAGE, VLLM_VERSION if _vllm else SGLANG_CURRENT_VERSION, VLLM_PORT if _vllm else SGLANG_PORT,
+        tuple(_proposal["args"]), dict(_proposal.get("env") or {}), speculation=bool(_proposal.get("speculation")),
+        answers_must_match="h100-vllm-publisher" if _vllm else "", added_args=tuple(_proposal.get("added_args") or ()),
+        added_because=_proposal.get("added_because", ""), launcher="" if _vllm else "serve")
+PLANNER_SETUPS = tuple(name for name in SETUPS if name.startswith("h100-planner-"))
+# The four setups of the H200 fast track; the report and the evidence of that run read it.
+ORDER = ["vllm-publisher", "vllm-publisher-mtp", "sglang-fp8", "sglang-mtp-bounded-graphs"]
 
 # Traffic. Both shapes cap the answer at the Chutes trace's median output length; the long
 # shape's input is sized to its median input length (tools/modal-kernel-poc/
@@ -116,8 +199,170 @@ SERVERS_PER_SETUP = 3
 BATCH_SIZE = 3
 
 
-def measure_schedule(servers: int = SERVERS_PER_SETUP, batch: int = BATCH_SIZE) -> list[list[tuple[str, int]]]:
+def measure_schedule(servers: int = SERVERS_PER_SETUP, batch: int = BATCH_SIZE, order: list[str] | tuple = ()) -> list[list[tuple[str, int]]]:
     """Server jobs in batches. Every batch holds different setups, and the setups rotate, so
-    no setup has all its servers at one time of day."""
-    jobs = [(setup, index) for index in range(1, servers + 1) for setup in ORDER]
+    no setup has all its servers at one time of day. With fewer setups than the batch size
+    a batch is one server of each, so a batch that cannot start leaves every setup with the
+    same number of servers."""
+    order = list(order or ORDER)
+    batch = min(batch, len(order))
+    jobs = [(setup, index) for index in range(1, servers + 1) for setup in order]
     return [jobs[start:start + batch] for start in range(0, len(jobs), batch)]
+
+
+@dataclass(frozen=True)
+class Cell:
+    """One kind of traffic at one load: which requests, how many at once."""
+    key: str
+    kind: str
+    level: int
+    file: str  # which prompt file (PROMPT_FILES)
+    path: tuple  # where the cell's own requests sit in that file
+    max_tokens: int = 0  # 0: every request carries its own limit, set in the prompt file
+    thinking: bool = False  # False: the request switches reasoning off, as on H200
+    cooldown_max_seconds: float = COOLDOWN_MAX_SECONDS
+    setups: tuple = ()  # empty: every setup of the plan
+    more_paths: tuple = ()  # further parts of the same file, read after `path`
+
+    @property
+    def paths(self) -> tuple:
+        return (self.path, *self.more_paths)
+
+    def describe(self) -> dict:
+        return {"key": self.key, "kind": self.kind, "requests_at_once": self.level, "file": self.file, "paths": [list(path) for path in self.paths],
+                "max_tokens": self.max_tokens or "per request, in the file", "reasoning": "on (the server's default)" if self.thinking else "off",
+                "setups": list(self.setups) or "all"}
+
+
+@dataclass(frozen=True)
+class Plan:
+    id: str
+    gpu: str
+    rules: str
+    setups: tuple
+    cells: tuple
+    files: tuple  # the prompt files a container must hold, by key
+    warmup_seconds: float
+    window_seconds: float
+    answers: tuple  # (kind, file, path, how many, max_tokens): asked one at a time, texts kept
+    limit_seconds: dict  # a container's own limit per mode; the caller cancels two minutes later
+    startup_seconds: dict
+    function_timeout_seconds: int
+    baseline: str  # the setup every other one is compared with
+    quality_at_once: int = 0  # 0: no task set
+    check_levels: tuple = (4,)  # the loads a serving check holds for a few seconds
+    # 0: every worker starts with a whole request, as on H200. Otherwise the seed that cuts
+    # each worker's first answer short by a different share (stagger_shares).
+    stagger_seed: int = 0
+
+    def cells_for(self, setup_id: str) -> list[Cell]:
+        return [cell for cell in self.cells if not cell.setups or setup_id in cell.setups]
+
+
+# Where each prompt file sits on the run's Modal volume, and the manifest that pins it.
+PROMPT_FILES = {"v1": {"path": "/fasttrack/prompts/prompts-v1.json", "manifest": "prompts-manifest.json", "manifest_key": ""},
+                "v2": {"path": "/fasttrack/prompts/prompts-v2.json", "manifest": "prompts-v2-manifest.json", "manifest_key": "prompts"},
+                "quality": {"path": "/fasttrack/prompts/quality-v1.json", "manifest": "prompts-v2-manifest.json", "manifest_key": "quality"}}
+
+# The few prompts of each kind that serving checks and a server's first, unmeasured
+# requests use; no measured level reads them.
+CHECK_SLICES = {"short": ("v1", ("shapes", "short", "check")), "long": ("v1", ("shapes", "long", "check")),
+                "prefix": ("v2", ("kinds", "prefix", "check")), "output": ("v2", ("kinds", "output", "check"))}
+
+H200_PLAN = Plan(
+    id="h200-fast-track", gpu="H200", rules="rules-2026-11-23.md", setups=tuple(ORDER),
+    cells=tuple(Cell(f"{shape}/{level}", shape, level, "v1", ("shapes", shape, "levels", str(level)), MAX_TOKENS) for shape in SHAPES for level in LEVELS),
+    files=("v1",), warmup_seconds=WARMUP_SECONDS, window_seconds=WINDOW_SECONDS,
+    answers=tuple((shape, "v1", ("shapes", shape, "answers"), ANSWER_PROMPTS, MAX_TOKENS) for shape in SHAPES),
+    limit_seconds={"check": 12 * 60, "measure": 33 * 60}, startup_seconds={"check": 9 * 60, "measure": 14 * 60}, function_timeout_seconds=35 * 60,
+    baseline="vllm-publisher")
+
+# The map on one H100. Short chat at 4 and 32 are the H200 run's own prompts. Long context
+# without a shared prefix is measured at 128 only, on the two slices of prompt set v1 the
+# map does not use elsewhere. The answer of a long-output request may be 1,377 tokens on
+# average, the public trace's p95; a request that sits behind 100 others can need minutes,
+# hence the longer wait after the window.
+MAP_LEVELS = (4, 32, 128)
+MAP_KINDS = ("short", "prefix", "long", "output")
+MAP_WINDOW_SECONDS = 90.0
+MAP_SETUPS = ("h100-vllm-publisher", "h100-vllm-publisher-mtp3", "h100-vllm-publisher-mtp1", "h100-sglang-docs-mtp")
+MAP_BRIDGE = Cell("short/32/reasoning", "short", 32, "v1", ("shapes", "short", "levels", "12"), MAX_TOKENS, thinking=True,
+                  setups=("h100-vllm-publisher", "h100-vllm-publisher-mtp3"))
+MAP_CELLS = (
+    Cell("short/4", "short", 4, "v1", ("shapes", "short", "levels", "4"), MAX_TOKENS),
+    Cell("short/32", "short", 32, "v1", ("shapes", "short", "levels", "32"), MAX_TOKENS),
+    Cell("short/128", "short", 128, "v2", ("kinds", "short", "levels", "128"), MAX_TOKENS),
+    *(Cell(f"prefix/{level}", "prefix", level, "v2", ("kinds", "prefix", "levels", str(level)), cooldown_max_seconds=90.0) for level in MAP_LEVELS),
+    Cell("long/128", "long", 128, "v1", ("shapes", "long", "levels", "4"), MAX_TOKENS, cooldown_max_seconds=120.0,
+         more_paths=(("shapes", "long", "levels", "12"),)),
+    *(Cell(f"output/{level}", "output", level, "v2", ("kinds", "output", "levels", str(level)), cooldown_max_seconds=150.0) for level in MAP_LEVELS),
+    MAP_BRIDGE,
+)
+H100_PLAN = Plan(
+    id="h100-map", gpu="H100", rules="rules-h100-map-2026-11-23.md", setups=MAP_SETUPS, cells=MAP_CELLS, files=("v1", "v2", "quality"),
+    warmup_seconds=WARMUP_SECONDS, window_seconds=MAP_WINDOW_SECONDS,
+    answers=(("short", "v1", ("shapes", "short", "answers"), ANSWER_PROMPTS, MAX_TOKENS),),
+    limit_seconds={"check": 15 * 60, "measure": 42 * 60}, startup_seconds={"check": 9 * 60, "measure": 14 * 60}, function_timeout_seconds=44 * 60,
+    baseline="h100-vllm-publisher", quality_at_once=32, check_levels=(128,), stagger_seed=20261123)
+PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN)}
+
+
+# How a cell's entry in its file becomes a request. Every request is one user message at
+# temperature 0, streamed; a session's requests go out one after another from one worker.
+REQUEST_RULES = {
+    "short": "one request per prompt: the prompt's `content`; max_tokens 295",
+    "long": "one request per prompt: the prompt's `content`; max_tokens 295",
+    "prefix": "a session is eight requests, sent in order, each `context` + two newlines + one question's `text`; max_tokens is that question's `max_tokens`",
+    "output": "one request per prompt: the prompt's `content`; max_tokens is the prompt's `max_tokens`",
+}
+
+
+def stagger_shares(workers: int, seed: str) -> list[float]:
+    """The share of its answer limit each worker's first request gets: evenly spaced between
+    0 and 1, in a seeded order. With a fixed limit and a closed loop, workers that start
+    together end together and move in waves, and a window then holds a whole number of
+    waves only by luck. Cut like this, the first answers end at evenly spread moments, and
+    the requests after them stay spread whatever a request's duration is."""
+    import random
+
+    shares = [(position + 0.5) / workers for position in range(workers)]
+    random.Random(seed).shuffle(shares)
+    return shares
+
+
+def cell_definitions(plan: Plan, folder: str = "") -> dict:
+    """The plan's cells for another harness to replay: which file, which part, which limits.
+    With `folder`, the manifests in it supply each file's sha256."""
+    import json
+    from pathlib import Path
+
+    files = {}
+    for key in plan.files:
+        entry = dict(PROMPT_FILES[key], volume="infercrane-fast-track-map")
+        manifest = Path(folder) / entry["manifest"] if folder else None
+        if manifest and manifest.exists():
+            pinned = json.loads(manifest.read_text())
+            pinned = pinned[entry["manifest_key"]] if entry["manifest_key"] else pinned
+            entry.update(sha256=pinned["sha256"], bytes=pinned["bytes"])
+        files[key] = entry
+    return {"schema": "infercrane.fast-track-map-cells/v1", "plan": plan.id, "gpu": plan.gpu, "model": {"id": MODEL_ID, "revision": MODEL_REVISION},
+            "warmup_seconds": plan.warmup_seconds, "window_seconds": plan.window_seconds, "temperature": 0, "streamed": True,
+            "closed_loop": "a fixed number of workers; each sends its next request when its last answer ends, so `requests_at_once` are in flight",
+            "sessions_start_staggered": "worker number n starts its first session at question n modulo 8",
+            "first_requests_cut": ("the first request of worker n gets max_tokens times stagger_shares(workers, '<seed>:<cell key>')[n], at least 1"
+                                   if plan.stagger_seed else "no"), "stagger_seed": plan.stagger_seed or None,
+            "files": files, "request": {kind: REQUEST_RULES[kind] for kind in sorted({cell.kind for cell in plan.cells})},
+            "cells": [cell.describe() for cell in plan.cells],
+            "task_set": {"file": "quality", "requests_at_once": plan.quality_at_once, "request": "the item's `prompt`; max_tokens is the item's `max_tokens`; reasoning off"}
+            if plan.quality_at_once else None}
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+    from pathlib import Path
+
+    if len(sys.argv) == 3 and sys.argv[1] == "--cells" and sys.argv[2] in PLANS:
+        print(json.dumps(cell_definitions(PLANS[sys.argv[2]], str(Path(__file__).resolve().parent)), indent=1))
+    else:
+        raise SystemExit(f"usage: setups.py --cells {{{','.join(PLANS)}}}")

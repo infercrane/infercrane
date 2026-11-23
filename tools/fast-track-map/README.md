@@ -1,19 +1,35 @@
 # Fast-track map (development only)
 
-Measures four ways to serve `Qwen/Qwen3.8-27B-FP8` on one NVIDIA H200, on Modal, with real-text
-prompts at three load levels. It is the first slice of a map of which setup wins on which
-traffic. Modal is not an InferCrane provider and nothing here is a way to run one: this is a
-measurement harness, and the product's planner is not involved.
+Measures ways to serve `Qwen/Qwen3.8-27B-FP8` on one GPU, on Modal, with real-text prompts at
+several loads: a map of which setup wins on which traffic. Modal is not an InferCrane provider
+and nothing here is a way to run one: this is a measurement harness, and the product's planner
+is not involved.
 
-The protocol is [rules-2026-11-23.md](rules-2026-11-23.md). It is committed before the measured
-run and fixes the setups, the traffic, the metrics and the two questions the run answers.
+A plan fixes the GPU, the setups and the traffic. Each has its protocol, committed before its
+measured run:
 
-| Setup | What it is |
+| Plan | GPU | Protocol | Traffic |
+|---|---|---|---|
+| `h200-fast-track` (default) | H200 | [rules-2026-11-23.md](rules-2026-11-23.md), measured 2026-11-23 | short chat and long context at 4, 12 and 32 at once |
+| `h100-map` | H100 | [rules-h100-map-2026-11-23.md](rules-h100-map-2026-11-23.md) | short chat, sessions with a shared prefix, long context, long output at 4, 32 and 128 at once; 1,000 scored task items |
+
+`FAST_TRACK_PLAN=h100-map` in front of a command picks the map; without it every command below
+runs the H200 plan.
+
+| Setup (H200 plan) | What it is |
 |---|---|
 | 1. `vllm-publisher` | The publisher's command: vLLM's recipe for this checkpoint, on vLLM 0.34.0 |
 | 2. `vllm-publisher-mtp` | The same command plus the speculation option the recipe page documents |
 | 3. `sglang-fp8` | SGLang 0.5.20, FP8, no speculation (September's control) |
 | 4. `sglang-mtp-bounded-graphs` | September's chosen setup: SGLang with multi-token prediction and bounded CUDA graphs |
+
+| Setup (H100 plan) | What it is |
+|---|---|
+| 1. `h100-vllm-publisher` | The publisher's command with `--max-num-seqs 512`, without which it does not start on one H100 |
+| 2. `h100-vllm-publisher-mtp3` | Setup 1 plus the documented speculation option, 3 draft tokens |
+| 3. `h100-vllm-publisher-mtp1` | The same option with 1 draft token |
+| 4. `h100-sglang-docs-mtp` | SGLang 0.5.23 with speculation as its own page for this model recommends |
+| 5, 6. `h100-planner-1`, `-2` | What the product's planner proposed under load (`planner_setups.py`); measured only as the rules say |
 
 ## How it works
 
@@ -27,9 +43,17 @@ Modal container (one H200):  engine server  <--127.0.0.1-->  loadgen.py (same co
 laptop: report.py  ->  tables per shape and load, the two answers, the answer comparison
 ```
 
-- `setups.py`: the model, the engine images by digest, and each setup's command.
+- `setups.py`: the model, the engine images by digest, each setup's command, and the plans
+  with their cells. `python3 tools/fast-track-map/setups.py --cells h100-map` prints the map's
+  cells for another harness.
 - `prompts.py`: builds the prompt set from two open-licence datasets with a fixed seed.
   `prompts-manifest.json` holds the built file's sha256.
+- `prompts_v2.py`: builds what the map adds (sessions with a shared prefix, long-output prompts,
+  more short prompts) and the task set. `prompts-v2-manifest.json` holds both files' sha256.
+- `quality.py`: scores the task set and compares a setup with the publisher's command, item by
+  item.
+- `planner_setups.py`: the planner's proposals for the map's setups 5 and 6, each with the
+  record it comes from.
 - `loadgen.py`: closed-loop load generator, standard library only. The Modal function runs on
   its own Python and starts the engine with the image's own executable, so the measuring code
   never imports the engine's packages.
@@ -62,6 +86,22 @@ uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_trac
 
 ```bash
 uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action dry
+```
+
+`build-prompts-v2` and the map's other steps take the same commands with `FAST_TRACK_PLAN=h100-map`
+in front. The map's measured run starts twelve servers of about 34 minutes; its serving check
+also holds 128 requests at once of each kind for a few seconds, about ten minutes a setup:
+
+```bash
+FAST_TRACK_PLAN=h100-map uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action build-prompts-v2
+```
+
+```bash
+FAST_TRACK_PLAN=h100-map uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action check --setups-csv h100-vllm-publisher,h100-vllm-publisher-mtp1,h100-sglang-docs-mtp,h100-planner-1 --budget-usd 5.40 --track-cap-usd 53 --already-billed-usd <billed>
+```
+
+```bash
+FAST_TRACK_PLAN=h100-map uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action measure --budget-usd 41.50 --track-cap-usd 53 --already-billed-usd <billed>
 ```
 
 A serving check starts one setup on a real H200, sends a chat request, a streamed request and a
@@ -101,7 +141,7 @@ server; its numbers mean nothing.
 ## Spend
 
 - Every GPU function has a pinned GPU type, `retries=0`, one call per container, and a
-  35-minute timeout.
+  timeout (35 minutes on the H200 plan, 44 on the map).
 - A run refuses to start when its containers, at their time limit and Modal's list prices, could
   cost more than `--budget-usd`.
 - The caller cancels a call that has no GPU after 15 minutes (30 for the measured run), a call
@@ -109,7 +149,8 @@ server; its numbers mean nothing.
   fails while it starts is otherwise retried without end.
 - With `--track-cap-usd` and `--already-billed-usd`, a batch does not start when it could take
   the track's total past the cap.
-- A container that does not see exactly one H200 stops before it loads the model.
+- A container that does not see exactly one GPU of the plan's type stops before it loads the
+  model.
 - Do not run with `--detach`: the cancel lives in the calling process.
 
 The estimate a run prints is container seconds at list prices. Modal's billing report is the
