@@ -28,7 +28,7 @@ GDN_PATCH = "/opt/infercrane/patch_gdn_precision.py"
 GDN_RECEIPT = "/opt/infercrane/gdn-precision-patch.json"
 # How long a server may take to answer /health, and the whole container's limit, per mode.
 STARTUP_SECONDS = {"check": 9 * 60, "measure": 14 * 60}
-LIMIT_SECONDS = {"check": 12 * 60, "measure": 35 * 60}
+LIMIT_SECONDS = {"check": 12 * 60, "measure": 33 * 60}
 WEATHER_TOOL = {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city",
                                                  "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
 LOG_WORDS = ("kv cache", "maximum concurrency", "deepgemm", "deep_gemm", "loading weights took", "model loading took", "error", "panic",

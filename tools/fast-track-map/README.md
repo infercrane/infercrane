@@ -92,12 +92,14 @@ server; its numbers mean nothing.
 ## Spend
 
 - Every GPU function has a pinned GPU type, `retries=0`, one call per container, and a
-  37-minute timeout.
+  35-minute timeout.
 - A run refuses to start when its containers, at their time limit and Modal's list prices, could
   cost more than `--budget-usd`.
 - The caller cancels a call that has no GPU after 15 minutes (30 for the measured run), a call
   that outlives its limit, and every call still open when the caller exits. A container that
   fails while it starts is otherwise retried without end.
+- With `--track-cap-usd` and `--already-billed-usd`, a batch does not start when it could take
+  the track's total past the cap.
 - A container that does not see exactly one H200 stops before it loads the model.
 - Do not run with `--detach`: the cancel lives in the calling process.
 

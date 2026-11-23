@@ -44,7 +44,7 @@ GPU_CPU, GPU_MEMORY_MIB = 8.0, 49152
 # memory as in tools/poc-modal/broker.py).
 GPU_PER_SECOND = {"H200": 4.5396 / 3600, "H100": 3.9492 / 3600}
 CORE_PER_SECOND, GIB_PER_SECOND = 0.0000131, 0.00000222
-GPU_TIMEOUT_SECONDS = 37 * 60  # hard cap per container
+GPU_TIMEOUT_SECONDS = 35 * 60  # hard cap per container
 CANCEL_MARGIN_SECONDS = 120  # the caller cancels this long after a mode's own limit
 QUEUE_SECONDS = {"check": 15 * 60, "measure": 30 * 60}  # waiting for a GPU is not billed
 MANIFEST = HERE / "prompts-manifest.json"
@@ -259,9 +259,12 @@ def _manifest_sha256(required: bool) -> str:
 
 
 @app.local_entrypoint()
-def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str = "", only: str = "", out: str = ".infercrane/fast-track-map") -> None:
+def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str = "", only: str = "", out: str = ".infercrane/fast-track-map",
+         already_billed_usd: float = 0.0, track_cap_usd: float = 0.0) -> None:
     """--setups-csv picks setups for dry and check; --only "setup:index,..." reruns single
-    servers of a measured run."""
+    servers of a measured run. With --track-cap-usd, a batch does not start when what was
+    billed before this run (--already-billed-usd), this run's estimate so far and the
+    batch at its time limit would together pass the cap."""
     chosen = [name for name in setups_csv.split(",") if name] or list(setups.ORDER)
     unknown = [name for name in chosen if name not in setups.SETUPS]
     if unknown:
@@ -324,12 +327,19 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
     if cap > budget_usd:
         raise SystemExit(f"{jobs} {GPU} containers of at most {limit // 60} min can cost up to ${cap:.2f} at ${rate_per_second() * 3600:.2f}/h; pass --budget-usd {cap:.2f} or fewer jobs")
     print(f"{action} {run_id}: {jobs} {GPU} containers, at most {setups.BATCH_SIZE} at once, {limit // 60} min each: cap ${cap:.2f} at list prices", flush=True)
-    results = []
+    results, skipped = [], []
     for batch in batches:
+        # Billing has run about 3% above the estimate (the seconds before a container's own clock starts).
+        worst = already_billed_usd + 1.03 * (_spend(results) + len(batch) * limit * rate_per_second())
+        if track_cap_usd and worst > track_cap_usd:
+            skipped += batch
+            print(f"NOT STARTED, the track cap would be passed: {batch} (billed before ${already_billed_usd:.2f}, this run so far ${_spend(results):.2f}, "
+                  f"this batch at its limit ${len(batch) * limit * rate_per_second():.2f}, cap ${track_cap_usd:.2f})", flush=True)
+            continue
         results += run_batch(batch, action, run_id, sha256, False, out_dir)
         print(f"estimated so far: ${_spend(results):.2f} (container seconds x list price; the billing report is the authority)", flush=True)
     summary = {"run_id": run_id, "action": action, "gpu": GPU, "rate_usd_per_hour": round(rate_per_second() * 3600, 4), "cap_usd": round(cap, 2),
-               "estimated_usd": _spend(results), "prompts_sha256": sha256,
+               "estimated_usd": _spend(results), "prompts_sha256": sha256, "not_started_for_the_track_cap": skipped,
                "jobs": [{"setup": result["setup"]["id"], "server_index": result.get("server_index"), "error": result.get("error"),
                          "container_seconds": result.get("container_seconds"), "startup_seconds": result.get("startup_seconds"),
                          "queue_seconds": result["call"]["queue_seconds"], "check_passed": (result.get("check") or {}).get("passed"),
