@@ -275,9 +275,12 @@ class Plan:
     # each worker's first answer short by a different share (stagger_shares).
     stagger_seed: int = 0
     # The NVIDIA driver every server must run on, and how often a server that lands on a
-    # host with another one is started again before it is taken as it is. Empty: any.
+    # host with another one is started again. Empty: any. When the restarts are used up the
+    # server is taken on whatever host it gets (`driver_take_any`, part A of the map) or is
+    # left unmeasured and named.
     driver: str = ""
     driver_restarts: int = 0
+    driver_take_any: bool = False
 
     def cells_for(self, setup_id: str) -> list[Cell]:
         return [cell for cell in self.cells if not cell.setups or setup_id in cell.setups]
@@ -330,8 +333,10 @@ H100_PLAN = Plan(
     answers=(("short", "v1", ("shapes", "short", "answers"), ANSWER_PROMPTS, MAX_TOKENS),),
     limit_seconds={"check": 15 * 60, "measure": 47 * 60}, startup_seconds={"check": 9 * 60, "measure": 14 * 60}, function_timeout_seconds=49 * 60,
     baseline="h100-vllm-publisher", quality_at_once=32, check_levels=(128,), stagger_seed=20261123,
-    # The driver of all twelve H200 servers and of three of the four H100 serving checks.
-    driver="620.70.06", driver_restarts=3)
+    # The driver of all twelve H200 servers and of three of the four H100 serving checks. Part
+    # A ran with three restarts and a fourth start taken as it is (never needed). From part
+    # B on: eight restarts, and no start on another driver is measured.
+    driver="620.70.06", driver_restarts=8)
 PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN)}
 
 
@@ -349,6 +354,13 @@ def limit_seconds(plan: Plan, setup_id: str, mode: str) -> int:
     """A container's own time limit: the plan's, or a setup's longer one for a serving check
     that may have to start without its kernel cache."""
     return max(plan.limit_seconds[mode], SETUPS[setup_id].check_limit_seconds if mode == "check" else 0)
+
+
+def driver_wait_seconds(refusals: int) -> int:
+    """How long the caller waits before it starts a server again after its nth refused
+    host: 15 seconds more each time, a minute at most. A start made at once can land in
+    the same place."""
+    return min(60, 15 * refusals)
 
 
 def stagger_shares(workers: int, seed: str) -> list[float]:

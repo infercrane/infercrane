@@ -245,11 +245,20 @@ def run_batch(jobs: list[tuple[str, int]], mode: str, run_id: str, prompts_sha25
         for setup_id, index in jobs:
             tag = f"{run_id}:{setup_id}:{index}"
             call = spawn(setup_id, index, tag)
-            pending[tag] = {"call": call, "setup": setup_id, "index": index, "spawned": time.time(), "started": None, "refused": []}
+            pending[tag] = {"call": call, "setup": setup_id, "index": index, "spawned": time.time(), "started": None, "refused": [], "respawn_at": None}
             print(f"spawned {tag} ({call.object_id})", flush=True)
             time.sleep(3)
         while pending:
             for tag, job in list(pending.items()):
+                if job.get("respawn_at"):
+                    # Waiting to start again after a host with another driver.
+                    if time.time() < job["respawn_at"]:
+                        time.sleep(1)
+                        continue
+                    take_any = PLAN.driver_take_any and len(job["refused"]) >= PLAN.driver_restarts
+                    job.update(call=spawn(job["setup"], job["index"], tag, any_driver=take_any), spawned=time.time(), started=None, respawn_at=None)
+                    print(f"spawned {tag} ({job['call'].object_id})", flush=True)
+                    continue
                 outcome = None
                 try:
                     outcome = job["call"].get(timeout=5)
@@ -269,21 +278,22 @@ def run_batch(jobs: list[tuple[str, int]], mode: str, run_id: str, prompts_sha25
                 if outcome is None:
                     continue
                 job["call"].cancel(terminate_containers=True)
-                if outcome.get("refused") and len(job["refused"]) < PLAN.driver_restarts:
-                    # A host with another NVIDIA driver: the container stopped before the model
-                    # loaded. Start the server again; a start made at once can land on the same host.
+                if outcome.get("refused"):
+                    # A host with another NVIDIA driver: the container stopped before the model loaded.
                     job["refused"].append({"driver": outcome["refused"].get("driver"), "container_seconds": outcome.get("container_seconds"),
                                            "call": job["call"].object_id, "region": (outcome.get("facts") or {}).get("modal_region")})
-                    print(f"{tag}: host refused for NVIDIA driver {outcome['refused'].get('driver')} after {outcome.get('container_seconds')} s; "
-                          f"start {len(job['refused']) + 1} follows", flush=True)
-                    try:
-                        status.pop(tag)
-                    except Exception:  # noqa: BLE001 - a missing key is fine
-                        pass
-                    time.sleep(15)
-                    job.update(call=spawn(job["setup"], job["index"], tag, any_driver=len(job["refused"]) >= PLAN.driver_restarts), spawned=time.time(), started=None)
-                    print(f"spawned {tag} ({job['call'].object_id})", flush=True)
-                    continue
+                    if len(job["refused"]) <= PLAN.driver_restarts:
+                        wait = setups.driver_wait_seconds(len(job["refused"]))
+                        print(f"{tag}: host refused for NVIDIA driver {outcome['refused'].get('driver')} after {outcome.get('container_seconds')} s; "
+                              f"start {len(job['refused']) + 1} follows in {wait} s", flush=True)
+                        try:
+                            status.pop(tag)
+                        except Exception:  # noqa: BLE001 - a missing key is fine
+                            pass
+                        job["respawn_at"] = time.time() + wait
+                        continue
+                    outcome["error"] = (f"not measured: {len(job['refused'])} starts in a row landed on hosts with another NVIDIA driver "
+                                        f"({', '.join(sorted({str(host['driver']) for host in job['refused']}))}); the run wants {PLAN.driver}")
                 outcome["refused_hosts"] = job["refused"]
                 outcome.setdefault("setup", setups.SETUPS[job["setup"]].describe())
                 outcome.setdefault("server_index", job["index"])

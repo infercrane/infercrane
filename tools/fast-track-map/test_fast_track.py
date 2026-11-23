@@ -441,7 +441,8 @@ class DriverTest(unittest.TestCase):
 
     def test_the_h200_plan_takes_any_driver(self):
         self.assertEqual((setups.H200_PLAN.driver, setups.H200_PLAN.driver_restarts), ("", 0))
-        self.assertEqual((setups.H100_PLAN.driver, setups.H100_PLAN.driver_restarts), ("620.70.06", 3))
+        self.assertEqual((setups.H100_PLAN.driver, setups.H100_PLAN.driver_restarts, setups.H100_PLAN.driver_take_any), ("620.70.06", 8, False))
+        self.assertEqual([setups.driver_wait_seconds(refusals) for refusals in (1, 2, 3, 4, 5, 8)], [15, 30, 45, 60, 60, 60])
         with mock.patch.object(runner, "host_facts", return_value=dict(self.HOST, name="NVIDIA H200")), mock.patch.object(runner, "RESULTS_DIR", tempfile.mkdtemp()):
             result = runner.run_job("vllm-publisher", "measure", 1, "t", {"v1": "x"}, expect_gpu="H200")
         self.assertNotIn("refused", result)
