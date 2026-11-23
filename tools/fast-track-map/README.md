@@ -12,8 +12,9 @@ measured run:
 |---|---|---|---|
 | `h200-fast-track` (default) | H200 | [rules-2026-11-23.md](rules-2026-11-23.md), measured 2026-11-23 | short chat and long context at 4, 12 and 32 at once |
 | `h100-map` | H100 | [rules-h100-map-2026-11-23.md](rules-h100-map-2026-11-23.md) | short chat, sessions with a shared prefix, long context, long output at 4, 32 and 128 at once; 1,000 scored task items |
+| `h100-crossover` | H100 | [rules-h100-crossover-2026-11-23.md](rules-h100-crossover-2026-11-23.md) | short chat at 48, 64 and 96 at once, the map's three vLLM setups: where the documented option stops paying off |
 
-`FAST_TRACK_PLAN=h100-map` in front of a command picks the map; without it every command below
+`FAST_TRACK_PLAN=h100-map` in front of a command picks the map (`h100-crossover` its three extra loads); without it every command below
 runs the H200 plan.
 
 | Setup (H200 plan) | What it is |

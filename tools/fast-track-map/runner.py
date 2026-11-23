@@ -557,6 +557,8 @@ def measure(target: loadgen.Target, plan: setups.Plan, setup_id: str, files: dic
         gpu, cpu = GpuSampler(sampler_enabled), CpuSampler(server_pid)
         gpu.start()
         entries = [entry for path in cell.paths for entry in dig(files[cell.file], path)]
+        if cell.slice:
+            entries = entries[cell.slice[0]:cell.slice[1]]
         ran = loadgen.run_level(target, chains(entries, cell.max_tokens), cell.level, warm, window, cell.max_tokens,
                                 cell.cooldown_max_seconds, on_window=cpu.mark, thinking=cell.thinking, first_shares=shares(plan, cell.key, cell.level))
         summary = ran["summary"]

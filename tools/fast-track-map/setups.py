@@ -243,6 +243,7 @@ class Cell:
     setups: tuple = ()  # empty: every setup of the plan
     more_paths: tuple = ()  # further parts of the same file, read after `path`
     warmup_seconds: float = 0.0  # 0: the plan's
+    slice: tuple = ()  # (first, end) within the requests the paths hold; empty: all of them
 
     @property
     def paths(self) -> tuple:
@@ -251,7 +252,8 @@ class Cell:
     def describe(self) -> dict:
         return {"key": self.key, "kind": self.kind, "requests_at_once": self.level, "file": self.file, "paths": [list(path) for path in self.paths],
                 "max_tokens": self.max_tokens or "per request, in the file", "reasoning": "on (the server's default)" if self.thinking else "off",
-                "setups": list(self.setups) or "all", **({"warmup_seconds": self.warmup_seconds} if self.warmup_seconds else {})}
+                "setups": list(self.setups) or "all", **({"warmup_seconds": self.warmup_seconds} if self.warmup_seconds else {}),
+                **({"slice": list(self.slice)} if self.slice else {})}
 
 
 @dataclass(frozen=True)
@@ -337,7 +339,20 @@ H100_PLAN = Plan(
     # A ran with three restarts and a fourth start taken as it is (never needed). From part
     # B on: eight restarts, and no start on another driver is measured.
     driver="620.70.06", driver_restarts=8)
-PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN)}
+# Where between 32 and 128 short requests at once the documented speculation option stops
+# paying off: the map's three vLLM setups at 48, 64 and 96, on fresh servers. Decided after
+# part A of the map (rules-h100-crossover-2026-11-23.md). Its prompts are parts of the
+# files the map's own short cells use: nothing is sent twice to a server.
+CROSSOVER_PLAN = Plan(
+    id="h100-crossover", gpu="H100", rules="rules-h100-crossover-2026-11-23.md", setups=MAP_SETUPS[:3],
+    cells=(Cell("short/48", "short", 48, "v1", ("shapes", "short", "levels", "32"), MAX_TOKENS),
+           Cell("short/64", "short", 64, "v2", ("kinds", "short", "levels", "128"), MAX_TOKENS, slice=(0, 2500)),
+           Cell("short/96", "short", 96, "v2", ("kinds", "short", "levels", "128"), MAX_TOKENS, slice=(2500, 5000))),
+    files=("v1", "v2"), warmup_seconds=WARMUP_SECONDS, window_seconds=MAP_WINDOW_SECONDS, answers=(),
+    limit_seconds={"check": 15 * 60, "measure": 18 * 60}, startup_seconds={"check": 9 * 60, "measure": 10 * 60}, function_timeout_seconds=20 * 60,
+    baseline="h100-vllm-publisher", check_levels=(128,), stagger_seed=H100_PLAN.stagger_seed, driver=H100_PLAN.driver,
+    driver_restarts=H100_PLAN.driver_restarts)
+PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN, CROSSOVER_PLAN)}
 
 
 # How a cell's entry in its file becomes a request. Every request is one user message at

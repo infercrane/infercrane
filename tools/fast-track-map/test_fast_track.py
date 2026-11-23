@@ -168,6 +168,23 @@ class SetupsTest(unittest.TestCase):
         self.assertEqual(len(definitions["cells"]), 12)
         self.assertEqual(definitions["files"]["v1"]["sha256"], json.loads(Path(__file__).with_name("prompts-manifest.json").read_text())["sha256"])
 
+    def test_the_crossover_plan_sends_nothing_twice_to_a_server(self):
+        plan = setups.PLANS["h100-crossover"]
+        self.assertEqual([(cell.key, cell.level) for cell in plan.cells], [("short/48", 48), ("short/64", 64), ("short/96", 96)])
+        self.assertEqual(plan.setups, setups.MAP_SETUPS[:3])
+        self.assertEqual((plan.answers, plan.quality_at_once, plan.files), ((), 0, ("v1", "v2")))
+        parts = [(cell.file, cell.path, cell.slice or (0, None)) for cell in plan.cells]
+        for index, (file, path, (first, end)) in enumerate(parts):
+            for other_file, other_path, (other_first, other_end) in parts[index + 1:]:
+                self.assertFalse(file == other_file and path == other_path and first < (other_end or 10 ** 9) and other_first < (end or 10 ** 9))
+        self.assertEqual((plan.driver, plan.driver_restarts, plan.driver_take_any, plan.stagger_seed), ("620.70.06", 8, False, setups.H100_PLAN.stagger_seed))
+        self.assertEqual(plan.limit_seconds["measure"] + 120, plan.function_timeout_seconds)
+        definitions = setups.cell_definitions(plan, str(Path(__file__).parent))
+        self.assertEqual([cell.get("slice") for cell in definitions["cells"]], [None, [0, 2500], [2500, 5000]])
+        self.assertIsNone(definitions["task_set"])
+        # The map's own cell file is what it was.
+        self.assertNotIn("slice", json.dumps(setups.cell_definitions(setups.H100_PLAN, str(Path(__file__).parent))))
+
     def test_stagger_shares_are_evenly_spread_and_repeatable(self):
         shares = setups.stagger_shares(32, "20261123:long/128")
         self.assertEqual(shares, setups.stagger_shares(32, "20261123:long/128"))
@@ -405,6 +422,19 @@ class FakeServerTest(unittest.TestCase):
         # long/128 reads two slices of prompt set v1; none of its prompts is sent twice.
         self.assertFalse(cells["long/128"]["summary"]["prompts_wrapped"])
         self.assertEqual(cells["long/128"]["summary"]["prompts_available"], 800)
+
+    def test_the_crossover_plan_runs_its_three_cells_on_the_fake(self):
+        files = runner.synthetic_files()
+        files["v2"]["kinds"]["short"]["levels"]["128"] = [{"id": f"dry:x:{index}", "content": f"crossover prompt {index}"} for index in range(5000)]
+        plan = self.small(setups.PLANS["h100-crossover"])
+        result: dict = {}
+        runner.measure(self.target, plan, "h100-vllm-publisher-mtp3", files, result, time.monotonic() + 120, False, "test", lambda: None, None, 0.2, 0.6)
+        self.assertEqual([cell["key"] for cell in result["cells"]], ["short/48", "short/64", "short/96"])
+        self.assertEqual([cell["summary"]["prompts_available"] for cell in result["cells"]], [400, 2500, 2500])
+        self.assertEqual(result["answers"], {})
+        self.assertNotIn("quality", result)
+        self.assertNotIn("stopped_early", result)
+        self.assertTrue(all(cell["summary"]["errors"] == 0 and cell["summary"]["first_requests_cut"] for cell in result["cells"]))
 
     def test_measured_run_stops_before_a_cell_that_cannot_fit(self):
         result: dict = {}
