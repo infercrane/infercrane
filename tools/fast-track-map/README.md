@@ -152,6 +152,46 @@ and the manifest into this folder; with the same dataset revisions, tokenizer an
 produces the same sha256. `dry` runs the same images and code path on CPU against the stand-in
 server; its numbers mean nothing.
 
+## Screen: several setups on one machine
+
+A measured run starts one server per setup and container, so two servers of one setup differ
+by their machines as well as by chance (3% to 15% on short chat at high load on H100). A
+screen runs every setup in turn on one machine instead (`runner.run_screen`):
+
+- one container, one GPU; each setup's server starts, takes its first unmeasured requests,
+  runs every cell of the plan for the screen window (60 s) and the task set, and stops;
+- the first setup named is the current setup. It runs first and again last, cells only, so
+  the screen measures what the machine and the time change by themselves;
+- `screen.py` ranks the others per cell against the mean of the current setup's two runs:
+  a setup is ahead only by more than those two runs differ, in all output and in output of
+  requests whose first token came within one second. With `--tasks` it scores each setup's
+  answers against the current setup's item by item (`quality.py`).
+
+A setup ahead in a cell is a finalist, not a result: one machine, one window per cell. The
+proof on fresh servers decides.
+
+```bash
+FAST_TRACK_PLAN=l4-qwen3-8b uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action dry-screen
+FAST_TRACK_PLAN=l4-qwen3-8b uv run --no-project --with modal==1.6.4 modal run tools/fast-track-map/fast_track.py --action screen --budget-usd 3.20
+python3 tools/fast-track-map/screen.py .infercrane/fast-track-map/<run id>/screen.json --tasks reports/real-results/corpus/fast-track-quality-v1.json
+```
+
+`dry-screen` runs the same screen on a CPU container with stand-in servers and short windows:
+the path, no numbers. The offline test `test_screen.py` runs it on this machine.
+
+### Plan `l4-qwen3-8b`
+
+`Qwen/Qwen3-8B` in BF16 on one L4 (24 GB), vLLM 0.34.0: an ordinary transformer, no recurrent
+state, no draft head, which none of the planner's rules was written from. Five setups: vLLM's
+defaults (the current setup), FP8 weights, an FP8 KV cache, both, and prompt-lookup
+speculation. Every setup adds `--max-model-len 8192`: the model's own 40,960-token context
+needs more cache than one L4 holds next to the weights. Cells: short chat at 16 and 64, long
+context at 4 and 16, long output at 16, and the 1,000-item task set. `--action
+download-weights` stages the weights at the pinned commit on the weights volume (CPU only).
+The prompt files were sized with the 27B model's tokenizer; token counts for this model differ
+a little, and every request's own counts are what the run records. Rules:
+`rules-l4-qwen3-8b-2026-11-25.md`.
+
 ## Spend
 
 - Every GPU function has a pinned GPU type, `retries=0`, one call per container, and a

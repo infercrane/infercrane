@@ -220,7 +220,7 @@ def engine_env(extra: dict) -> dict:
 
 def server_command(setup: setups.Setup, dry: bool) -> list[str]:
     if dry:
-        return [sys.executable, str(Path(__file__).with_name("fake_server.py")), str(setup.port), setups.MODEL_ID]
+        return [sys.executable, str(Path(__file__).with_name("fake_server.py")), str(setup.port), setup.model.id, *dry_pace(setup)]
     return [*engine_executable(setup), *setup.command]
 
 
@@ -276,11 +276,11 @@ def folder_sizes(folders: tuple) -> dict:
     return sizes
 
 
-def weights_facts() -> dict:
-    root = Path(setups.MODEL_DIR)
+def weights_facts(model: setups.Model = setups.QWEN38_27B) -> dict:
+    root = Path(model.dir)
     marker = root / ".complete"
     files = [path for path in root.rglob("*") if path.is_file() and ".cache" not in path.parts] if root.is_dir() else []
-    facts = {"dir": setups.MODEL_DIR, "revision_marker": marker.read_text().strip() if marker.exists() else None,
+    facts = {"dir": model.dir, "revision_marker": marker.read_text().strip() if marker.exists() else None,
              "files": len(files), "bytes": sum(path.stat().st_size for path in files)}
     for name in ("config.json", "chat_template.jinja", "tokenizer.json"):
         path = root / name
@@ -597,7 +597,7 @@ def run_job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sh
     started = time.monotonic()
     tag = f"{setup_id}#{server_index}"
     result: dict = {"schema": SCHEMA, "run_id": run_id, "plan": plan.id, "mode": mode, "dry": dry, "server_index": server_index, "setup": setup.describe(),
-                    "model": {"id": setups.MODEL_ID, "revision": setups.MODEL_REVISION},
+                    "model": {"id": setup.model.id, "revision": setup.model.revision},
                     "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "started_epoch": time.time()}
     if on_start:
         on_start(result["started_epoch"])
@@ -634,14 +634,14 @@ def run_job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sh
         files, result["prompt_files"] = load_files(plan, expected, dry)
         result["prompts"] = result["prompt_files"].get("v1")
         if not dry:
-            result["weights"] = weights_facts()
-            if result["weights"]["revision_marker"] != setups.MODEL_REVISION:
-                raise RuntimeError(f"the volume does not hold {setups.MODEL_ID} at {setups.MODEL_REVISION}: {result['weights']}")
+            result["weights"] = weights_facts(setup.model)
+            if result["weights"]["revision_marker"] != setup.model.revision:
+                raise RuntimeError(f"the volume does not hold {setup.model.id} at {setup.model.revision}: {result['weights']}")
             if setup.gdn_patch:
                 result["gdn_precision_patch"] = apply_gdn_patch(setup)
         command = server_command(setup, dry)
         result["executed"] = command
-        target = loadgen.Target("127.0.0.1", setup.port, setups.MODEL_ID)
+        target = loadgen.Target("127.0.0.1", setup.port, setup.model.id)
         log_path.write_text("")
         allowed = plan.startup_seconds[mode]
         if setup.kernel_cache and not dry:
@@ -688,3 +688,145 @@ def run_job(setup_id: str, mode: str, server_index: int, run_id: str, prompts_sh
     result["container_seconds"] = round(time.monotonic() - started, 1)
     save()
     return result
+
+
+def dry_pace(setup: setups.Setup) -> list[str]:
+    """A stand-in server's pace in a dry screen: each setup of a plan writes at its own
+    speed, so the ranking has something to rank. Every other dry run keeps the default."""
+    plan = next((plan for plan in setups.PLANS.values() if setup.id in plan.setups and plan.screen_window_seconds and plan.gpu not in ("H100", "H200")), None)
+    if plan is None:
+        return []
+    return [str(round(0.008 - 0.001 * plan.setups.index(setup.id), 4))]
+
+
+SCREEN_SCHEMA = "infercrane.fast-track-screen/v1"
+
+
+def screen_order(plan: setups.Plan, setup_ids: list[str]) -> list[str]:
+    """The setups of a screen in the order they run: the first (the current setup), each
+    other once, and the first again at the end. The two runs of the first setup on one
+    machine bound what the machine and the time between them change by themselves."""
+    if len(setup_ids) < 2 or len(set(setup_ids)) != len(setup_ids):
+        raise ValueError("a screen needs at least two different setups")
+    unknown = [name for name in setup_ids if name not in plan.setups]
+    if unknown:
+        raise ValueError(f"{unknown} are not setups of plan {plan.id}")
+    return [*setup_ids, setup_ids[0]]
+
+
+def run_screen(setup_ids: list[str], run_id: str, prompts_sha256: dict, plan_id: str, dry: bool = False, expect_gpu: str = "L4", commit=None,
+               on_start=None, results_dir: str = RESULTS_DIR, window: float | None = None, warmup: float | None = None, tasks: int | None = None) -> dict:
+    """One container's screen: every setup's server in turn on one machine, each measured on
+    the plan's cells for the screen window and on the task set, then stopped. The current
+    setup runs first and last; its second run measures the cells only. Never raises: a
+    failure is part of the result, and a setup that fails does not stop the next."""
+    plan = setups.PLANS[plan_id]
+    order = screen_order(plan, setup_ids)
+    started = time.monotonic()
+    result: dict = {"schema": SCREEN_SCHEMA, "run_id": run_id, "plan": plan.id, "dry": dry, "order": order, "model": {"id": plan.model.id, "revision": plan.model.revision},
+                    "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "runs": []}
+    if on_start:
+        on_start(time.time())
+    out_dir = Path(results_dir) / run_id
+    deadline = started + plan.limit_seconds["screen"] - 60
+    window = plan.screen_window_seconds if window is None else window
+    log_path = Path(results_dir) / run_id / "server.log" if dry else Path("/tmp/server.log")
+
+    def save() -> None:
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "screen.json").write_text(json.dumps(result) + "\n")
+            if commit:
+                commit()
+        except Exception as failure:  # noqa: BLE001 - the result still returns to the caller
+            print(f"screen: could not save to the volume: {failure}", flush=True)
+
+    try:
+        result["facts"] = {} if dry else host_facts()
+        if not dry and (result["facts"].get("gpu_count") != 1 or expect_gpu not in str(result["facts"].get("name"))):
+            raise RuntimeError(f"this screen needs exactly one {expect_gpu}, the host has {result['facts'].get('gpu_count')} x {result['facts'].get('name')}")
+        files, result["prompt_files"] = load_files(plan, prompts_sha256, dry)
+        if not dry:
+            result["weights"] = weights_facts(plan.model)
+            if result["weights"]["revision_marker"] != plan.model.revision:
+                raise RuntimeError(f"the volume does not hold {plan.model.id} at {plan.model.revision}: {result['weights']}")
+    except Exception as failure:  # noqa: BLE001 - nothing can run without the machine and the files
+        result["error"] = f"{type(failure).__name__}: {str(failure)[-2000:]}"
+        save()
+        return result
+    for position, setup_id in enumerate(order):
+        setup = setups.SETUPS[setup_id]
+        tag = f"{setup_id}@{position}"
+        run: dict = {"setup": setup.describe(), "position": position, "repeat": position == len(order) - 1}
+        result["runs"].append(run)
+        process = None
+        try:
+            if time.monotonic() + plan.startup_seconds["screen"] + len(plan.cells) * (window + 60) > deadline:
+                raise RuntimeError("the screen's time limit leaves no room for this setup")
+            command = server_command(setup, dry)
+            run["executed"] = command
+            target = loadgen.Target("127.0.0.1", setup.port, setup.model.id)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text("")
+            with log_path.open("a") as log:
+                process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=engine_env(setup.env), start_new_session=True)
+            run["startup_seconds"] = wait_ready(process, target, log_path, min(plan.startup_seconds["screen"], deadline - time.monotonic()), tag)
+            print(f"{tag}: ready after {run['startup_seconds']} s", flush=True)
+            measure_screen(target, plan, files, run, deadline, not dry, tag, save, process.pid, window, warmup, None if run["repeat"] else tasks, run["repeat"])
+            if process.poll() is not None:
+                raise RuntimeError(f"server exited with {process.returncode} while serving")
+        except Exception as failure:  # noqa: BLE001 - recorded; the next setup still runs
+            run["error"] = f"{type(failure).__name__}: {str(failure)[-2000:]}"
+            print(f"{tag}: {run['error'][:400]}", flush=True)
+        finally:
+            if process is not None:
+                stop_server(process)
+            server_log = log_path.read_text(errors="replace") if log_path.exists() else ""
+            run["log_lines"] = log_highlights(server_log)
+            if run.get("error"):
+                run["log_tail"] = [line[-300:] for line in server_log.splitlines() if not any(noise in line.lower() for noise in LOG_NOISE)][-60:]
+            save()
+    result["container_seconds"] = round(time.monotonic() - started, 1)
+    save()
+    return result
+
+
+def measure_screen(target: loadgen.Target, plan: setups.Plan, files: dict, run: dict, deadline: float, sampler_enabled: bool, tag: str, save,
+                   server_pid: int | None, window: float, warmup: float | None, tasks: int | None, skip_tasks: bool) -> None:
+    """A screen's measurement of one setup: first requests (not measured), every cell for the
+    screen window, then the task set unless this is the current setup's second run."""
+    warmup = plan.warmup_seconds if warmup is None else warmup
+    for kind in kinds(plan):
+        for prefix, ending, _ in [chain[0] for chain in chains(check_slice(files, kind)[:2], 32)]:
+            answer(target, {"id": "first", "content": prefix + ending}, 32)
+    run["cells"] = []
+    for cell in plan.cells:
+        warm = cell.warmup_seconds if cell.warmup_seconds and warmup == plan.warmup_seconds else warmup
+        if time.monotonic() + warm + window + cell.cooldown_max_seconds / 2 + 15 > deadline:
+            run["stopped_early"] = f"{len(run['cells'])} of {len(plan.cells)} cells fit in the screen's time limit"
+            return
+        gpu, cpu = GpuSampler(sampler_enabled), CpuSampler(server_pid)
+        gpu.start()
+        entries = [entry for path in cell.paths for entry in dig(files[cell.file], path)]
+        if cell.slice:
+            entries = entries[cell.slice[0]:cell.slice[1]]
+        ran = loadgen.run_level(target, chains(entries, cell.max_tokens), cell.level, warm, window, cell.max_tokens,
+                                cell.cooldown_max_seconds, on_window=cpu.mark, thinking=cell.thinking, first_shares=shares(plan, cell.key, cell.level))
+        summary = ran["summary"]
+        run["cells"].append({"key": cell.key, "shape": cell.kind, "level": cell.level, "thinking": cell.thinking, "summary": summary, "gpu": gpu.stop(),
+                             "cpu": cpu.result(), "rows": loadgen.pack(ran["rows"]), "metric_delta": ran["metric_delta"]})
+        print(f"{tag}: {cell.key}: {summary['output_tokens_per_second']:.0f} output tok/s, TTFT p95 {summary['ttft_p95_ms']} ms, errors {summary['errors']}", flush=True)
+        save()
+        time.sleep(3)
+    if skip_tasks or not plan.quality_at_once:
+        return
+    items = files["quality"]["items"][:tasks]
+    if tasks is None and time.monotonic() + QUALITY_SECONDS > deadline:
+        run["stopped_early"] = "the task set did not fit in the screen's time limit"
+        return
+    ran = loadgen.run_once(target, [(item["prompt"], item["max_tokens"]) for item in items], plan.quality_at_once)
+    run["quality"] = {"at_once": plan.quality_at_once, "seconds": ran["seconds"], "speculation": ran["speculation"],
+                      "items": [{"id": item["id"], "ok": row["ok"], "error": row["error"], "text": row.get("text") or "", "sha256": row["sha256"],
+                                 "completion_tokens": row["completion_tokens"], "finish": row["finish"]} for item, row in zip(items, ran["rows"])]}
+    print(f"{tag}: task set: {len(items)} answers in {ran['seconds']:.0f} s", flush=True)
+    save()

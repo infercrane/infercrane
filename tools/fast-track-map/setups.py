@@ -15,6 +15,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+@dataclass(frozen=True)
+class Model:
+    """A model by its Hugging Face id and the commit its weights were staged at."""
+    id: str
+    revision: str
+
+    @property
+    def dir(self) -> str:
+        """Where the weights sit on the weights volume."""
+        return f"/weights/{self.id.split('/', 1)[1].lower()}-{self.revision[:12]}"
+
+
 MODEL_ID = "Qwen/Qwen3.8-27B-FP8"
 # The revision staged on the Modal volume `infercrane-poc-modal-weights`. September's runs
 # pinned 017b9c7a; every weight file is byte-identical between the two (checked 2026-11-23
@@ -22,6 +34,11 @@ MODEL_ID = "Qwen/Qwen3.8-27B-FP8"
 # changed.
 MODEL_REVISION = "c3a462cc3d38cf351f3b26cbd763469eeb74ef81"
 MODEL_DIR = f"/weights/{MODEL_ID.split('/', 1)[1].lower()}-{MODEL_REVISION[:12]}"
+QWEN38_27B = Model(MODEL_ID, MODEL_REVISION)
+# Step 2 of the optimizer plan: an ordinary transformer (no recurrent state, no draft head)
+# that none of the planner's rules was written from. 5,977,222 downloads on 2026-11-25,
+# among the ten most downloaded Qwen models; revision as Hugging Face listed it that day.
+QWEN3_8B = Model("Qwen/Qwen3-8B", "b968826d9c46dd6066d109eabc6255188de91218")
 
 # vLLM 0.34.0, the newest release on 2026-11-23 (published 2026-11-16). linux/amd64 manifest
 # of vllm/vllm-openai:v0.34.0, which is also `latest`.
@@ -136,13 +153,14 @@ class Setup:
     # container's limit for it. 0: the plan's.
     cold_start_seconds: int = 0
     check_limit_seconds: int = 0
+    model: Model = QWEN38_27B
 
     @property
     def command(self) -> list[str]:
         """The server command after the engine's executable (see runner.server_command)."""
         if self.engine == "vllm":
-            return ["serve", MODEL_DIR, *self.args, *self.added_args, "--served-model-name", MODEL_ID, "--host", "127.0.0.1", "--port", str(self.port)]
-        return ["--model-path", MODEL_DIR, "--served-model-name", MODEL_ID, *self.args, *self.added_args, "--port", str(self.port)]
+            return ["serve", self.model.dir, *self.args, *self.added_args, "--served-model-name", self.model.id, "--host", "127.0.0.1", "--port", str(self.port)]
+        return ["--model-path", self.model.dir, "--served-model-name", self.model.id, *self.args, *self.added_args, "--port", str(self.port)]
 
     @property
     def flags(self) -> list[str]:
@@ -152,7 +170,7 @@ class Setup:
         return {"id": self.id, "number": self.number, "engine": self.engine, "engine_version": self.engine_version, "label": self.label,
                 "image": self.image, "command": self.command, "env": dict(self.env), "speculation": self.speculation,
                 "answers_must_match": self.answers_must_match, "added_args": list(self.added_args), "added_because": self.added_because,
-                "launcher": self.launcher, "gdn_patch": self.gdn_patch, "kernel_cache": self.kernel_cache}
+                "launcher": self.launcher, "gdn_patch": self.gdn_patch, "kernel_cache": self.kernel_cache, "model": {"id": self.model.id, "revision": self.model.revision}}
 
 
 SETUPS = {setup.id: setup for setup in (
@@ -283,6 +301,10 @@ class Plan:
     driver: str = ""
     driver_restarts: int = 0
     driver_take_any: bool = False
+    model: Model = QWEN38_27B
+    # A screen (runner.run_screen) measures each cell for this long, every setup in turn on
+    # one server, the first setup again at the end.
+    screen_window_seconds: float = 60.0
 
     def cells_for(self, setup_id: str) -> list[Cell]:
         return [cell for cell in self.cells if not cell.setups or setup_id in cell.setups]
@@ -352,7 +374,38 @@ CROSSOVER_PLAN = Plan(
     limit_seconds={"check": 15 * 60, "measure": 18 * 60}, startup_seconds={"check": 9 * 60, "measure": 10 * 60}, function_timeout_seconds=20 * 60,
     baseline="h100-vllm-publisher", check_levels=(128,), stagger_seed=H100_PLAN.stagger_seed, driver=H100_PLAN.driver,
     driver_restarts=H100_PLAN.driver_restarts)
-PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN, CROSSOVER_PLAN)}
+# Step 2 of the optimizer plan (rules-l4-qwen3-8b-2026-11-25.md): Qwen3-8B in BF16 on one L4
+# (24 GB, native FP8), vLLM 0.34.0. The weights leave about a fifth of the memory for the
+# cache, so cache room limits the server at a moderate load: the case where an FP8 KV cache
+# and FP8 weights should help, the opposite side of what the H100 map showed.
+L4_8B_ADDED_ARGS = ("--max-model-len", "8192")
+L4_8B_ADDED_BECAUSE = ("the model's own context (40,960 tokens) needs more KV cache than one L4 holds next to BF16 weights, and vLLM refuses to "
+                       "start then; the longest request of the plan is under 5,000 tokens")
+L4_8B_NGRAM = ("--speculative-config", '{"method":"ngram","num_speculative_tokens":3,"prompt_lookup_max":4,"prompt_lookup_min":2}')
+for _number, (_name, _label, _args) in enumerate((
+        ("l4-8b-defaults", "vLLM 0.34.0 defaults (the current setup)", ()),
+        ("l4-8b-fp8-weights", "FP8 weights", ("--quantization", "fp8")),
+        ("l4-8b-fp8-kv", "FP8 KV cache", ("--kv-cache-dtype", "fp8")),
+        ("l4-8b-fp8-both", "FP8 weights and an FP8 KV cache", ("--quantization", "fp8", "--kv-cache-dtype", "fp8")),
+        ("l4-8b-ngram", "Prompt-lookup speculation, 3 draft tokens", L4_8B_NGRAM)), start=1):
+    SETUPS[_name] = Setup(_name, _number, "vllm", _label, VLLM_IMAGE, VLLM_VERSION, VLLM_PORT, _args, speculation="ngram" in str(_args),
+                          answers_must_match="" if _number == 1 else "l4-8b-defaults", added_args=L4_8B_ADDED_ARGS, added_because=L4_8B_ADDED_BECAUSE,
+                          model=QWEN3_8B)
+L4_8B_PLAN = Plan(
+    id="l4-qwen3-8b", gpu="L4", rules="rules-l4-qwen3-8b-2026-11-25.md",
+    setups=("l4-8b-defaults", "l4-8b-fp8-weights", "l4-8b-fp8-kv", "l4-8b-fp8-both", "l4-8b-ngram"),
+    # Every cell reads requests no other cell of the plan reads, so a server never sees a
+    # prompt twice and its prefix cache does not carry one cell into the next.
+    cells=(Cell("short/16", "short", 16, "v1", ("shapes", "short", "levels", "32"), MAX_TOKENS),
+           Cell("short/64", "short", 64, "v2", ("kinds", "short", "levels", "128"), MAX_TOKENS, slice=(0, 2500)),
+           Cell("long/4", "long", 4, "v1", ("shapes", "long", "levels", "4"), MAX_TOKENS, cooldown_max_seconds=90.0),
+           Cell("long/16", "long", 16, "v1", ("shapes", "long", "levels", "12"), MAX_TOKENS, cooldown_max_seconds=120.0, warmup_seconds=45.0),
+           Cell("output/16", "output", 16, "v2", ("kinds", "output", "levels", "32"), cooldown_max_seconds=150.0)),
+    files=("v1", "v2", "quality"), warmup_seconds=WARMUP_SECONDS, window_seconds=MAP_WINDOW_SECONDS, answers=(),
+    limit_seconds={"check": 15 * 60, "measure": 40 * 60, "screen": 150 * 60}, startup_seconds={"check": 9 * 60, "measure": 9 * 60, "screen": 9 * 60},
+    function_timeout_seconds=152 * 60, baseline="l4-8b-defaults", quality_at_once=32, check_levels=(16,), stagger_seed=20261125,
+    model=QWEN3_8B, screen_window_seconds=60.0)
+PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN, CROSSOVER_PLAN, L4_8B_PLAN)}
 
 
 # How a cell's entry in its file becomes a request. Every request is one user message at
@@ -406,7 +459,7 @@ def cell_definitions(plan: Plan, folder: str = "") -> dict:
             pinned = pinned[entry["manifest_key"]] if entry["manifest_key"] else pinned
             entry.update(sha256=pinned["sha256"], bytes=pinned["bytes"])
         files[key] = entry
-    return {"schema": "infercrane.fast-track-map-cells/v1", "plan": plan.id, "gpu": plan.gpu, "model": {"id": MODEL_ID, "revision": MODEL_REVISION},
+    return {"schema": "infercrane.fast-track-map-cells/v1", "plan": plan.id, "gpu": plan.gpu, "model": {"id": plan.model.id, "revision": plan.model.revision},
             "warmup_seconds": plan.warmup_seconds, "window_seconds": plan.window_seconds, "temperature": 0, "streamed": True,
             "closed_loop": "a fixed number of workers; each sends its next request when its last answer ends, so `requests_at_once` are in flight",
             "sessions_start_staggered": "worker number n starts its first session at question n modulo 8",

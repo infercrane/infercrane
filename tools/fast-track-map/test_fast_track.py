@@ -61,9 +61,14 @@ class SetupsTest(unittest.TestCase):
         self.assertIn("--cuda-graph-bs-decode", extra)
         self.assertEqual(chosen.image, control.image)
 
-    def test_every_setup_serves_the_same_model_and_pins_its_image(self):
+    def test_every_setup_serves_its_plans_model_and_pins_its_image(self):
+        # Every plan's setups serve the plan's own model: the 27B for the H200 and H100
+        # plans, Qwen3-8B for the L4 plan.
+        for plan in setups.PLANS.values():
+            for name in plan.setups:
+                self.assertIn(plan.model.dir, setups.SETUPS[name].command, name)
         for setup in setups.SETUPS.values():
-            self.assertIn(setups.MODEL_DIR, setup.command)
+            self.assertIn(setup.model.dir, setup.command)
             self.assertRegex(setup.image, r"@sha256:[0-9a-f]{64}$")
         for name in setups.ORDER:
             self.assertEqual(setups.SETUPS[name].added_args, ())

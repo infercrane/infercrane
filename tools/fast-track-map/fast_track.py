@@ -41,13 +41,14 @@ PLAN = setups.PLANS[os.environ.get("FAST_TRACK_PLAN", setups.H200_PLAN.id)]
 # FAST_TRACK_GPU overrides the plan's GPU for serving checks only (the measured run
 # refuses it). "H100!" stops Modal from handing out a larger GPU for an H100 request.
 GPU = os.environ.get("FAST_TRACK_GPU", PLAN.gpu).strip().upper()
-if GPU not in ("H200", "H100"):
-    raise ValueError("FAST_TRACK_GPU must be H200 or H100")
+if GPU not in ("H200", "H100", "L4"):
+    raise ValueError("FAST_TRACK_GPU must be H200, H100 or L4")
 GPU_REQUEST = "H100!" if GPU == "H100" else GPU
-GPU_CPU, GPU_MEMORY_MIB = 8.0, 49152
+# An L4 server runs an 8B model: half the cores and two thirds of the memory are enough.
+GPU_CPU, GPU_MEMORY_MIB = (4.0, 32768) if GPU == "L4" else (8.0, 49152)
 # Modal list prices per second (GPU rates as in tools/modal-openrouter-qwen38, CPU and
-# memory as in tools/poc-modal/broker.py).
-GPU_PER_SECOND = {"H200": 4.5396 / 3600, "H100": 3.9492 / 3600}
+# memory as in tools/poc-modal/broker.py; L4 read from modal.com/pricing on 2026-11-25).
+GPU_PER_SECOND = {"H200": 4.5396 / 3600, "H100": 3.9492 / 3600, "L4": 0.000222}
 CORE_PER_SECOND, GIB_PER_SECOND = 0.0000131, 0.00000222
 GPU_TIMEOUT_SECONDS = PLAN.function_timeout_seconds  # hard cap per container
 CANCEL_MARGIN_SECONDS = 120  # the caller cancels this long after a mode's own limit
@@ -134,6 +135,34 @@ def cpu_sglang(action: str, setup_id: str = "", mode: str = "check", run_id: str
 def cpu_sglang_current(action: str, setup_id: str = "", mode: str = "check", run_id: str = "", prompts_sha256: dict | None = None, tag: str = "",
                        plan_id: str = runner.DEFAULT_PLAN) -> dict:
     return _cpu("sglang-current", action, setup_id, mode, run_id, prompts_sha256, tag, plan_id)
+
+
+@app.function(image=vllm_image, **dict(GPU_OPTIONS, max_containers=1))
+def gpu_vllm_screen(setup_ids: list, run_id: str, prompts_sha256: dict, tag: str, expect_gpu: str, plan_id: str) -> dict:
+    """A screen: every setup in turn on this one machine (runner.run_screen)."""
+    return runner.run_screen(list(setup_ids), run_id, prompts_sha256, plan_id, dry=False, expect_gpu=expect_gpu, commit=data.commit,
+                             on_start=lambda epoch: status.put(tag, epoch))
+
+
+@app.function(image=vllm_image, **CPU_OPTIONS)
+def cpu_vllm_screen(setup_ids: list, run_id: str, tag: str, plan_id: str) -> dict:
+    """The same screen on CPU with stand-in servers and short windows: the path, no numbers."""
+    return runner.run_screen(list(setup_ids), run_id, {}, plan_id, dry=True, commit=data.commit, on_start=lambda epoch: status.put(tag, epoch),
+                             window=4.0, warmup=1.0, tasks=12)
+
+
+@app.function(image=builder_image, cpu=2.0, memory=8192, volumes=VOLUMES, timeout=40 * 60, retries=0)
+def download_weights(model_id: str, revision: str, folder: str) -> dict:
+    """Stages a public model's weights at one commit on the weights volume, with the marker
+    the runner checks. Safetensors, config and tokenizer files only."""
+    from huggingface_hub import snapshot_download
+
+    path = snapshot_download(model_id, revision=revision, local_dir=folder,
+                             allow_patterns=["*.safetensors", "*.json", "*.txt", "*.jinja", "tokenizer*", "*.model"])
+    files = [item for item in Path(path).rglob("*") if item.is_file() and ".cache" not in item.parts]
+    (Path(folder) / ".complete").write_text(revision)
+    weights.commit()
+    return {"model": model_id, "revision": revision, "folder": folder, "files": len(files), "bytes": sum(item.stat().st_size for item in files)}
 
 
 IMAGES = {"vllm": setups.VLLM_IMAGE, "sglang": setups.SGLANG_IMAGE, "sglang-current": setups.SGLANG_CURRENT_IMAGE}
@@ -391,6 +420,18 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
         MANIFEST_V2.write_text(json.dumps(manifest, indent=1) + "\n")
         print(json.dumps(manifest, indent=1))
         return
+    if action == "download-weights":
+        call = download_weights.spawn(PLAN.model.id, PLAN.model.revision, PLAN.model.dir)
+        try:
+            facts = call.get(timeout=40 * 60)
+        finally:
+            call.cancel(terminate_containers=True)
+        (out_dir / "weights.json").write_text(json.dumps(facts, indent=1) + "\n")
+        print(json.dumps(facts, indent=1))
+        return
+    if action in ("screen", "dry-screen"):
+        _screen(chosen, run_id, out_dir, budget_usd, dry=action == "dry-screen")
+        return
     if action == "dry":
         # Same images and code path on CPU with a stand-in server: one job per chosen setup
         # in check mode, then one in measure mode.
@@ -404,7 +445,7 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
                               "cells": len(result.get("cells") or [])}), flush=True)
         return
     if action not in ("check", "measure"):
-        raise SystemExit("actions: preflight, build-prompts, dry, check, measure")
+        raise SystemExit("actions: preflight, build-prompts, download-weights, dry, dry-screen, check, measure, screen")
     sha256 = _manifest_sha256(True)
     if action == "check":
         batches = [[(name, 0) for name in chosen[start:start + setups.BATCH_SIZE]] for start in range(0, len(chosen), setups.BATCH_SIZE)]
@@ -451,3 +492,48 @@ def main(action: str, setups_csv: str = "", budget_usd: float = 0.0, run_id: str
                          "refused_hosts": result.get("refused_hosts") or [], "kernel_cache": result.get("kernel_cache")} for result in results]}
     (out_dir / "run.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps(summary, indent=1))
+
+
+def _screen(chosen: list[str], run_id: str, out_dir: Path, budget_usd: float, dry: bool) -> None:
+    """One container runs every chosen setup in turn (the first again at the end). The
+    budget must cover the container to its own limit; the caller cancels it at that limit
+    plus a margin, and when no GPU comes within the queue limit."""
+    import screen as ranking
+
+    limit = PLAN.limit_seconds["screen"] + CANCEL_MARGIN_SECONDS
+    cap = 0.0 if dry else limit * rate_per_second()
+    if cap > budget_usd:
+        raise SystemExit(f"a screen of {len(chosen)} setups on one {GPU} may run {limit // 60} min: up to ${cap:.2f} at ${rate_per_second() * 3600:.2f}/h; pass --budget-usd {cap:.2f}")
+    tag = f"{run_id}:screen"
+    sha256 = {} if dry else _manifest_sha256(True)
+    call = cpu_vllm_screen.spawn(chosen, run_id, tag, PLAN.id) if dry else gpu_vllm_screen.spawn(chosen, run_id, sha256, tag, GPU, PLAN.id)
+    print(f"{'dry ' if dry else ''}screen {run_id}, plan {PLAN.id}: {', '.join(runner.screen_order(PLAN, chosen))} on one {'CPU' if dry else GPU}; "
+          f"cap ${cap:.2f} at list prices ({call.object_id})", flush=True)
+    spawned, started, result = time.time(), None, None
+    try:
+        while result is None:
+            try:
+                result = call.get(timeout=10)
+            except Exception as failure:  # noqa: BLE001 - a lost call ends the screen with its reason
+                if not _still_running(failure):
+                    result = {"error": f"{type(failure).__name__}: {str(failure)[-800:]}", "runs": []}
+                    break
+            if result is None:
+                now = time.time()
+                started = started or status.get(tag, None)
+                if started is None and now - spawned > QUEUE_SECONDS["measure"]:
+                    result = {"error": f"no {GPU} was scheduled within {QUEUE_SECONDS['measure'] // 60} minutes; cancelled", "runs": []}
+                elif started is not None and now - started > limit:
+                    result = {"error": f"cancelled at the wall-clock limit of {limit} s after its start", "runs": []}
+    finally:
+        call.cancel(terminate_containers=True)
+        try:
+            status.pop(tag)
+        except Exception:  # noqa: BLE001 - a missing key is fine
+            pass
+    seconds = result.get("container_seconds") or (time.time() - (started or time.time()))
+    result["call"] = {"id": call.object_id, "spawned_epoch": spawned, "started_epoch": started,
+                      "estimated_usd": 0.0 if dry else round(seconds * rate_per_second(), 2), "rate_usd_per_hour": round(rate_per_second() * 3600, 4)}
+    (out_dir / "screen.json").write_text(json.dumps(result) + "\n")
+    print(ranking.table(ranking.rank(result)), flush=True)
+    print(f"estimated ${result['call']['estimated_usd']:.2f} (container seconds x list price; the billing report is the authority); wrote {out_dir / 'screen.json'}", flush=True)
