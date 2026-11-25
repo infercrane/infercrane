@@ -1,0 +1,242 @@
+{
+ "schema": "infercrane.planner-gym/v1",
+ "title": "Qwen/Qwen3-8B on one L4: the current setup's measured server, for predictions",
+ "model": {
+  "id": "Qwen/Qwen3-8B",
+  "revision": "b968826d9c46dd6066d109eabc6255188de91218",
+  "features": []
+ },
+ "gpu": "L4",
+ "engine": "vllm",
+ "engine_version": "0.34.0",
+ "max_num_seqs": 0,
+ "first_token_limit_ms": 1000.0,
+ "useful_output": "output tokens per second, counted inside the measured window, of requests whose first token came within the limit",
+ "setups": {
+  "l4-8b-defaults": {
+   "label": "vLLM 0.34.0 defaults",
+   "drafts": 0,
+   "kv_cache_dtype": "auto",
+   "blocks": 408,
+   "block_tokens": 64
+  },
+  "l4-8b-fp8-weights": {
+   "label": "FP8 weights",
+   "drafts": 0,
+   "kv_cache_dtype": "auto",
+   "quantization": "fp8"
+  },
+  "l4-8b-fp8-kv": {
+   "label": "FP8 KV cache",
+   "drafts": 0,
+   "kv_cache_dtype": "fp8"
+  },
+  "l4-8b-fp8-both": {
+   "label": "FP8 weights and an FP8 KV cache",
+   "drafts": 0,
+   "kv_cache_dtype": "fp8",
+   "quantization": "fp8"
+  },
+  "l4-8b-ngram": {
+   "label": "Prompt-lookup speculation",
+   "drafts": 0,
+   "kv_cache_dtype": "auto",
+   "ngram": true
+  }
+ },
+ "cells": [
+  {
+   "key": "short/16",
+   "kind": "short",
+   "requests_at_once": 16,
+   "reasoning": "off",
+   "run": "l4-8b-current-1",
+   "rules_built_from": "",
+   "measured": {
+    "l4-8b-defaults": {
+     "output": {
+      "median": 241.36,
+      "min": 241.36,
+      "max": 241.36,
+      "servers": 1
+     },
+     "useful_output": {
+      "median": 241.36,
+      "min": 241.36,
+      "max": 241.36,
+      "servers": 1
+     },
+     "ttft_p50_ms": 205.5,
+     "ttft_p95_ms": 215.66,
+     "window": {
+      "requests": 131,
+      "prompt_tokens_mean": 43.47,
+      "completion_tokens_mean": 265.04,
+      "latency_p95_ms": 19612.18,
+      "generation_p95_ms": 19403.98,
+      "prefix_cache_hit_rate": 0.0,
+      "running": 16.0,
+      "cache_use_max": 0.0983,
+      "requests_in_window": 85
+     }
+    }
+   }
+  },
+  {
+   "key": "short/64",
+   "kind": "short",
+   "requests_at_once": 64,
+   "reasoning": "off",
+   "run": "l4-8b-current-1",
+   "rules_built_from": "",
+   "measured": {
+    "l4-8b-defaults": {
+     "output": {
+      "median": 780.6,
+      "min": 780.6,
+      "max": 780.6,
+      "servers": 1
+     },
+     "useful_output": {
+      "median": 780.6,
+      "min": 780.6,
+      "max": 780.6,
+      "servers": 1
+     },
+     "ttft_p50_ms": 255.3,
+     "ttft_p95_ms": 305.04,
+     "window": {
+      "requests": 418,
+      "prompt_tokens_mean": 42.26,
+      "completion_tokens_mean": 269.23,
+      "latency_p95_ms": 24448.24,
+      "generation_p95_ms": 24149.255,
+      "prefix_cache_hit_rate": 0.0,
+      "running": 64.0,
+      "cache_use_max": 0.5209,
+      "requests_in_window": 258
+     }
+    }
+   }
+  },
+  {
+   "key": "long/4",
+   "kind": "long",
+   "requests_at_once": 4,
+   "reasoning": "off",
+   "run": "l4-8b-current-1",
+   "rules_built_from": "",
+   "measured": {
+    "l4-8b-defaults": {
+     "output": {
+      "median": 44.91,
+      "min": 44.91,
+      "max": 44.91,
+      "servers": 1
+     },
+     "useful_output": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "servers": 1
+     },
+     "ttft_p50_ms": 1471.0,
+     "ttft_p95_ms": 1488.47,
+     "window": {
+      "requests": 22,
+      "prompt_tokens_mean": 3897.64,
+      "completion_tokens_mean": 295.0,
+      "latency_p95_ms": 26351.69,
+      "generation_p95_ms": 24883.585,
+      "prefix_cache_hit_rate": 0.0,
+      "running": 4.0,
+      "cache_use_max": 0.5504,
+      "requests_in_window": 14
+     }
+    }
+   }
+  },
+  {
+   "key": "long/16",
+   "kind": "long",
+   "requests_at_once": 16,
+   "reasoning": "off",
+   "run": "l4-8b-current-1",
+   "rules_built_from": "",
+   "measured": {
+    "l4-8b-defaults": {
+     "output": {
+      "median": 58.49,
+      "min": 58.49,
+      "max": 58.49,
+      "servers": 1
+     },
+     "useful_output": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "servers": 1
+     },
+     "ttft_p50_ms": 52196.85,
+     "ttft_p95_ms": 54031.7,
+     "window": {
+      "requests": 45,
+      "prompt_tokens_mean": 3913.44,
+      "completion_tokens_mean": 295.0,
+      "latency_p95_ms": 82734.22,
+      "generation_p95_ms": 28725.12,
+      "prefix_cache_hit_rate": 0.0,
+      "running": 6.0,
+      "waiting": 10.0,
+      "cache_use_max": 0.9435,
+      "requests_in_window": 18
+     }
+    }
+   }
+  },
+  {
+   "key": "output/16",
+   "kind": "output",
+   "requests_at_once": 16,
+   "reasoning": "off",
+   "run": "l4-8b-current-1",
+   "rules_built_from": "",
+   "measured": {
+    "l4-8b-defaults": {
+     "output": {
+      "median": 200.65,
+      "min": 200.65,
+      "max": 200.65,
+      "servers": 1
+     },
+     "useful_output": {
+      "median": 164.1,
+      "min": 164.1,
+      "max": 164.1,
+      "servers": 1
+     },
+     "ttft_p50_ms": 437.7,
+     "ttft_p95_ms": 510.82,
+     "window": {
+      "requests": 36,
+      "prompt_tokens_mean": 765.38,
+      "completion_tokens_mean": 1355.85,
+      "latency_p95_ms": 155092.68,
+      "generation_p95_ms": 154655.82,
+      "prefix_cache_hit_rate": 0.0,
+      "running": 16.0,
+      "cache_use_max": 0.9975,
+      "requests_in_window": 13
+     }
+    }
+   }
+  }
+ ],
+ "product_cases": [],
+ "built_from": [
+  {
+   "file": "l4-8b-defaults-s1.json",
+   "sha256": "f897b8bedcdae0482a0de2bed2750d25d3ff0df3627f8d68606222ac8aa840f3"
+  }
+ ]
+}

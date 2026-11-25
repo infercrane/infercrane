@@ -1,0 +1,579 @@
+{
+ "cells": [
+  {
+   "key": "short/16",
+   "current": "l4-8b-defaults",
+   "answers": [
+    {
+     "objective": "throughput",
+     "primary_bottleneck": "decode-and-generation",
+     "summary": "The diagnosis points at writing answers. Trying, in order: FP8 weights.",
+     "proposals": [
+      {
+       "technique": "fp8-weights",
+       "label": "FP8 weights",
+       "priority": 60,
+       "args": [
+        "--quantization",
+        "fp8"
+       ],
+       "setup": "l4-8b-fp8-weights",
+       "reason": "Writing answers takes 99% of p95 request time with 16 requests running per server, so smaller weights move fewer bytes per step."
+      }
+     ],
+     "skipped": {
+      "speculative-mtp": "The model's pinned config was not read or declares no native prediction head, which this technique needs."
+     },
+     "cache_room": {
+      "load": 16,
+      "running": 16,
+      "cache_use_percent": 9.8,
+      "blocks": 408,
+      "current_drafts": 0,
+      "draft_lengths": [
+       {
+        "drafts": 0,
+        "blocks_per_request": 2.51,
+        "room": 162,
+        "basis": "measured",
+        "fits": true
+       }
+      ]
+     },
+     "readings": {
+      "error_rate": 0,
+      "mean_input_tokens": 43.47328244274809,
+      "mean_output_tokens": 265.0381679389313,
+      "p95_generation": 19403.98,
+      "p95_latency": 19612.18,
+      "p95_ttft": 215.66,
+      "runtime_kv_cache_block_tokens": 64,
+      "runtime_kv_cache_blocks_per_replica": 408,
+      "runtime_kv_cache_timeseries": 9.83,
+      "runtime_prefix_cache_hit_rate": 0,
+      "runtime_requests_running_per_replica": 16,
+      "runtime_requests_waiting_per_replica": 0,
+      "runtime_state_cache_page_bytes": 0,
+      "runtime_ttft_p95": 215.66
+     }
+    },
+    {
+     "objective": "useful-output",
+     "primary_bottleneck": "decode-and-generation",
+     "summary": "The diagnosis points at writing answers. Trying, in order: FP8 weights.",
+     "proposals": [
+      {
+       "technique": "fp8-weights",
+       "label": "FP8 weights",
+       "priority": 60,
+       "args": [
+        "--quantization",
+        "fp8"
+       ],
+       "setup": "l4-8b-fp8-weights",
+       "reason": "Writing answers takes 99% of p95 request time with 16 requests running per server, so smaller weights move fewer bytes per step."
+      }
+     ],
+     "skipped": {
+      "speculative-mtp": "The model's pinned config was not read or declares no native prediction head, which this technique needs."
+     },
+     "cache_room": {
+      "load": 16,
+      "running": 16,
+      "cache_use_percent": 9.8,
+      "blocks": 408,
+      "current_drafts": 0,
+      "draft_lengths": [
+       {
+        "drafts": 0,
+        "blocks_per_request": 2.51,
+        "room": 162,
+        "basis": "measured",
+        "fits": true
+       }
+      ]
+     },
+     "readings": {
+      "error_rate": 0,
+      "mean_input_tokens": 43.47328244274809,
+      "mean_output_tokens": 265.0381679389313,
+      "p95_generation": 19403.98,
+      "p95_latency": 19612.18,
+      "p95_ttft": 215.66,
+      "runtime_kv_cache_block_tokens": 64,
+      "runtime_kv_cache_blocks_per_replica": 408,
+      "runtime_kv_cache_timeseries": 9.83,
+      "runtime_prefix_cache_hit_rate": 0,
+      "runtime_requests_running_per_replica": 16,
+      "runtime_requests_waiting_per_replica": 0,
+      "runtime_state_cache_page_bytes": 0,
+      "runtime_ttft_p95": 215.66
+     }
+    }
+   ]
+  },
+  {
+   "key": "short/64",
+   "current": "l4-8b-defaults",
+   "answers": [
+    {
+     "objective": "throughput",
+     "primary_bottleneck": "decode-and-generation",
+     "summary": "The diagnosis points at writing answers. Trying, in order: FP8 weights.",
+     "proposals": [
+      {
+       "technique": "fp8-weights",
+       "label": "FP8 weights",
+       "priority": 60,
+       "args": [
+        "--quantization",
+        "fp8"
+       ],
+       "setup": "l4-8b-fp8-weights",
+       "reason": "Writing answers takes 99% of p95 request time with 64 requests running per server, so smaller weights move fewer bytes per step."
+      }
+     ],
+     "skipped": {
+      "speculative-mtp": "The model's pinned config was not read or declares no native prediction head, which this technique needs."
+     },
+     "cache_room": {
+      "load": 64,
+      "running": 64,
+      "cache_use_percent": 52.1,
+      "blocks": 408,
+      "current_drafts": 0,
+      "draft_lengths": [
+       {
+        "drafts": 0,
+        "blocks_per_request": 3.32,
+        "room": 122,
+        "basis": "measured",
+        "fits": true
+       }
+      ]
+     },
+     "readings": {
+      "error_rate": 0,
+      "mean_input_tokens": 42.260765550239235,
+      "mean_output_tokens": 269.22966507177034,
+      "p95_generation": 24149.255,
+      "p95_latency": 24448.24,
+      "p95_ttft": 305.04,
+      "runtime_kv_cache_block_tokens": 64,
+      "runtime_kv_cache_blocks_per_replica": 408,
+      "runtime_kv_cache_timeseries": 52.09,
+      "runtime_prefix_cache_hit_rate": 0,
+      "runtime_requests_running_per_replica": 64,
+      "runtime_requests_waiting_per_replica": 0,
+      "runtime_state_cache_page_bytes": 0,
+      "runtime_ttft_p95": 305.04
+     }
+    },
+    {
+     "objective": "useful-output",
+     "primary_bottleneck": "decode-and-generation",
+     "summary": "The diagnosis points at writing answers. Trying, in order: FP8 weights.",
+     "proposals": [
+      {
+       "technique": "fp8-weights",
+       "label": "FP8 weights",
+       "priority": 60,
+       "args": [
+        "--quantization",
+        "fp8"
+       ],
+       "setup": "l4-8b-fp8-weights",
+       "reason": "Writing answers takes 99% of p95 request time with 64 requests running per server, so smaller weights move fewer bytes per step."
+      }
+     ],
+     "skipped": {
+      "speculative-mtp": "The model's pinned config was not read or declares no native prediction head, which this technique needs."
+     },
+     "cache_room": {
+      "load": 64,
+      "running": 64,
+      "cache_use_percent": 52.1,
+      "blocks": 408,
+      "current_drafts": 0,
+      "draft_lengths": [
+       {
+        "drafts": 0,
+        "blocks_per_request": 3.32,
+        "room": 122,
+        "basis": "measured",
+        "fits": true
+       }
+      ]
+     },
+     "readings": {
+      "error_rate": 0,
+      "mean_input_tokens": 42.260765550239235,
+      "mean_output_tokens": 269.22966507177034,
+      "p95_generation": 24149.255,
+      "p95_latency": 24448.24,
+      "p95_ttft": 305.04,
+      "runtime_kv_cache_block_tokens": 64,
+      "runtime_kv_cache_blocks_per_replica": 408,
+      "runtime_kv_cache_timeseries": 52.09,
+      "runtime_prefix_cache_hit_rate": 0,
+      "runtime_requests_running_per_replica": 64,
+      "runtime_requests_waiting_per_replica": 0,
+      "runtime_state_cache_page_bytes": 0,
+      "runtime_ttft_p95": 305.04
+     }
+    }
+   ]
+  },
+  {
+   "key": "long/4",
+   "current": "l4-8b-defaults",
+   "answers": [
+    {
+     "objective": "throughput",
+     "primary_bottleneck": "decode-and-generation",
+     "summary": "The diagnosis points at writing answers. Trying, in order: FP8 weights.",
+     "proposals": [
+      {
+       "technique": "fp8-weights",
+       "label": "FP8 weights",
+       "priority": 85,
+       "args": [
+        "--quantization",
+        "fp8"
+       ],
+       "setup": "l4-8b-fp8-weights",
+       "reason": "Only 4 requests ran at once per server (threshold 4), so writing each token waits on reading the model from memory; smaller weights mean fewer bytes read per token."
+      }
+     ],
+     "skipped": {
+      "int4-weights": "4-bit weights come only from reviewed publisher checkpoints, which serve different model files; a campaign cannot rank those against the starting setup yet.",
+      "right-sizing": "Few requests run at once, so this GPU may be larger than the traffic needs. Comparing GPUs needs capacity measured at your SLO, which is planned as a separate run.",
+      "speculative-draft-model": "InferCrane has no reviewed draft model paired with this model yet, so no setup was added.",
+      "speculative-mtp": "The model's pinned config was not read or declares no native prediction head, which this technique needs."
+     },
+     "cache_room": {
+      "load": 4,
+      "running": 4,
+      "cache_use_percent": 55,
+      "blocks": 408,
+      "current_drafts": 0,
+      "draft_lengths": [
+       {
+        "drafts": 0,
+        "blocks_per_request": 56.14,
+        "room": 7,
+        "basis": "measured",
+        "fits": true
+       }
+      ]
+     },
+     "readings": {
+      "error_rate": 0,
+      "mean_input_tokens": 3897.6363636363635,
+      "mean_output_tokens": 295,
+      "p95_generation": 24883.585,
+      "p95_latency": 26351.69,
+      "p95_ttft": 1488.47,
+      "runtime_kv_cache_block_tokens": 64,
+      "runtime_kv_cache_blocks_per_replica": 408,
+      "runtime_kv_cache_timeseries": 55.04,
+      "runtime_prefix_cache_hit_rate": 0,
+      "runtime_requests_running_per_replica": 4,
+      "runtime_requests_waiting_per_replica": 0,
+      "runtime_state_cache_page_bytes": 0,
+      "runtime_ttft_p95": 1488.47
+     }
+    },
+    {
+     "objective": "useful-output",
+     "primary_bottleneck": "decode-and-generation",
+     "summary": "The diagnosis points at writing answers. Trying, in order: FP8 weights.",
+     "proposals": [
+      {
+       "technique": "fp8-weights",
+       "label": "FP8 weights",
+       "priority": 85,
+       "args": [
+        "--quantization",
+        "fp8"
+       ],
+       "setup": "l4-8b-fp8-weights",
+       "reason": "Only 4 requests ran at once per server (threshold 4), so writing each token waits on reading the model from memory; smaller weights mean fewer bytes read per token."
+      }
+     ],
+     "skipped": {
+      "int4-weights": "4-bit weights come only from reviewed publisher checkpoints, which serve different model files; a campaign cannot rank those against the starting setup yet.",
+      "right-sizing": "Few requests run at once, so this GPU may be larger than the traffic needs. Comparing GPUs needs capacity measured at your SLO, which is planned as a separate run.",
+      "speculative-draft-model": "InferCrane has no reviewed draft model paired with this model yet, so no setup was added.",
+      "speculative-mtp": "The model's pinned config was not read or declares no native prediction head, which this technique needs."
+     },
+     "cache_room": {
+      "load": 4,
+      "running": 4,
+      "cache_use_percent": 55,
+      "blocks": 408,
+      "current_drafts": 0,
+      "draft_lengths": [
+       {
+        "drafts": 0,
+        "blocks_per_request": 56.14,
+        "room": 7,
+        "basis": "measured",
+        "fits": true
+       }
+      ]
+     },
+     "readings": {
+      "error_rate": 0,
+      "mean_input_tokens": 3897.6363636363635,
+      "mean_output_tokens": 295,
+      "p95_generation": 24883.585,
+      "p95_latency": 26351.69,
+      "p95_ttft": 1488.47,
+      "runtime_kv_cache_block_tokens": 64,
+      "runtime_kv_cache_blocks_per_replica": 408,
+      "runtime_kv_cache_timeseries": 55.04,
+      "runtime_prefix_cache_hit_rate": 0,
+      "runtime_requests_running_per_replica": 4,
+      "runtime_requests_waiting_per_replica": 0,
+      "runtime_state_cache_page_bytes": 0,
+      "runtime_ttft_p95": 1488.47
+     }
+    }
+   ]
+  },
+  {
+   "key": "long/16",
+   "current": "l4-8b-defaults",
+   "answers": [
+    {
+     "objective": "throughput",
+     "primary_bottleneck": "kv-cache-pressure",
+     "summary": "The diagnosis points at a full KV cache. Trying, in order: FP8 KV cache.",
+     "proposals": [
+      {
+       "technique": "fp8-kv-cache",
+       "label": "FP8 KV cache",
+       "priority": 95,
+       "args": [
+        "--kv-cache-dtype",
+        "fp8"
+       ],
+       "setup": "l4-8b-fp8-kv",
+       "reason": "The KV cache was 94% full (limit 90%) while requests waited, so an FP8 KV cache, which holds about twice the tokens in the same memory, comes first."
+      }
+     ],
+     "skipped": {
+      "kv-sequence-cap": "Too few requests ran at once for a lower cap to change anything."
+     },
+     "cache_room": {
+      "load": 16,
+      "running": 6,
+      "cache_use_percent": 94.4,
+      "blocks": 408,
+      "current_drafts": 0,
+      "draft_lengths": [
+       {
+        "drafts": 0,
+        "blocks_per_request": 64.16,
+        "room": 6,
+        "basis": "measured",
+        "fits": false
+       }
+      ]
+     },
+     "readings": {
+      "error_rate": 0,
+      "mean_input_tokens": 3913.4444444444443,
+      "mean_output_tokens": 295,
+      "p95_generation": 28725.12,
+      "p95_latency": 82734.22,
+      "p95_ttft": 54031.7,
+      "runtime_kv_cache_block_tokens": 64,
+      "runtime_kv_cache_blocks_per_replica": 408,
+      "runtime_kv_cache_timeseries": 94.35,
+      "runtime_prefix_cache_hit_rate": 0,
+      "runtime_requests_running_per_replica": 6,
+      "runtime_requests_waiting_per_replica": 10,
+      "runtime_state_cache_page_bytes": 0,
+      "runtime_ttft_p95": 54031.7
+     }
+    },
+    {
+     "objective": "useful-output",
+     "primary_bottleneck": "kv-cache-pressure",
+     "summary": "The diagnosis points at a full KV cache. Trying, in order: FP8 KV cache.",
+     "proposals": [
+      {
+       "technique": "fp8-kv-cache",
+       "label": "FP8 KV cache",
+       "priority": 95,
+       "args": [
+        "--kv-cache-dtype",
+        "fp8"
+       ],
+       "setup": "l4-8b-fp8-kv",
+       "reason": "The KV cache was 94% full (limit 90%) while requests waited, so an FP8 KV cache, which holds about twice the tokens in the same memory, comes first."
+      }
+     ],
+     "skipped": {
+      "kv-sequence-cap": "Too few requests ran at once for a lower cap to change anything."
+     },
+     "cache_room": {
+      "load": 16,
+      "running": 6,
+      "cache_use_percent": 94.4,
+      "blocks": 408,
+      "current_drafts": 0,
+      "draft_lengths": [
+       {
+        "drafts": 0,
+        "blocks_per_request": 64.16,
+        "room": 6,
+        "basis": "measured",
+        "fits": false
+       }
+      ]
+     },
+     "readings": {
+      "error_rate": 0,
+      "mean_input_tokens": 3913.4444444444443,
+      "mean_output_tokens": 295,
+      "p95_generation": 28725.12,
+      "p95_latency": 82734.22,
+      "p95_ttft": 54031.7,
+      "runtime_kv_cache_block_tokens": 64,
+      "runtime_kv_cache_blocks_per_replica": 408,
+      "runtime_kv_cache_timeseries": 94.35,
+      "runtime_prefix_cache_hit_rate": 0,
+      "runtime_requests_running_per_replica": 6,
+      "runtime_requests_waiting_per_replica": 10,
+      "runtime_state_cache_page_bytes": 0,
+      "runtime_ttft_p95": 54031.7
+     }
+    }
+   ]
+  },
+  {
+   "key": "output/16",
+   "current": "l4-8b-defaults",
+   "answers": [
+    {
+     "objective": "throughput",
+     "primary_bottleneck": "decode-and-generation",
+     "summary": "The diagnosis points at writing answers. Trying, in order: FP8 weights.",
+     "proposals": [
+      {
+       "technique": "fp8-weights",
+       "label": "FP8 weights",
+       "priority": 60,
+       "args": [
+        "--quantization",
+        "fp8"
+       ],
+       "setup": "l4-8b-fp8-weights",
+       "reason": "Writing answers takes 100% of p95 request time with 16 requests running per server, so smaller weights move fewer bytes per step."
+      }
+     ],
+     "skipped": {
+      "speculative-mtp": "The model's pinned config was not read or declares no native prediction head, which this technique needs."
+     },
+     "cache_room": {
+      "load": 16,
+      "running": 16,
+      "cache_use_percent": 99.8,
+      "blocks": 408,
+      "current_drafts": 0,
+      "draft_lengths": [
+       {
+        "drafts": 0,
+        "blocks_per_request": 25.44,
+        "room": 16,
+        "basis": "measured",
+        "fits": true
+       }
+      ]
+     },
+     "readings": {
+      "error_rate": 0,
+      "mean_input_tokens": 765.3888888888889,
+      "mean_output_tokens": 1355.861111111111,
+      "p95_generation": 154655.82,
+      "p95_latency": 155092.68,
+      "p95_ttft": 510.82,
+      "runtime_kv_cache_block_tokens": 64,
+      "runtime_kv_cache_blocks_per_replica": 408,
+      "runtime_kv_cache_timeseries": 99.75,
+      "runtime_prefix_cache_hit_rate": 0,
+      "runtime_requests_running_per_replica": 16,
+      "runtime_requests_waiting_per_replica": 0,
+      "runtime_state_cache_page_bytes": 0,
+      "runtime_ttft_p95": 510.82
+     }
+    },
+    {
+     "objective": "useful-output",
+     "primary_bottleneck": "decode-and-generation",
+     "summary": "The diagnosis points at writing answers. Trying, in order: FP8 weights.",
+     "proposals": [
+      {
+       "technique": "fp8-weights",
+       "label": "FP8 weights",
+       "priority": 60,
+       "args": [
+        "--quantization",
+        "fp8"
+       ],
+       "setup": "l4-8b-fp8-weights",
+       "reason": "Writing answers takes 100% of p95 request time with 16 requests running per server, so smaller weights move fewer bytes per step."
+      }
+     ],
+     "skipped": {
+      "speculative-mtp": "The model's pinned config was not read or declares no native prediction head, which this technique needs."
+     },
+     "cache_room": {
+      "load": 16,
+      "running": 16,
+      "cache_use_percent": 99.8,
+      "blocks": 408,
+      "current_drafts": 0,
+      "draft_lengths": [
+       {
+        "drafts": 0,
+        "blocks_per_request": 25.44,
+        "room": 16,
+        "basis": "measured",
+        "fits": true
+       }
+      ]
+     },
+     "readings": {
+      "error_rate": 0,
+      "mean_input_tokens": 765.3888888888889,
+      "mean_output_tokens": 1355.861111111111,
+      "p95_generation": 154655.82,
+      "p95_latency": 155092.68,
+      "p95_ttft": 510.82,
+      "runtime_kv_cache_block_tokens": 64,
+      "runtime_kv_cache_blocks_per_replica": 408,
+      "runtime_kv_cache_timeseries": 99.75,
+      "runtime_prefix_cache_hit_rate": 0,
+      "runtime_requests_running_per_replica": 16,
+      "runtime_requests_waiting_per_replica": 0,
+      "runtime_state_cache_page_bytes": 0,
+      "runtime_ttft_p95": 510.82
+     }
+    }
+   ]
+  }
+ ],
+ "gpu": "L4",
+ "model": {
+  "id": "Qwen/Qwen3-8B",
+  "revision": "b968826d9c46dd6066d109eabc6255188de91218",
+  "features": []
+ },
+ "note": "Written from the current setup's measured server before any other setup was measured. A proposal is what the planner would measure; it is not a result.",
+ "rules_version": "diagnosis-technique-rules-v8",
+ "schema": "infercrane.planner-predictions/v1"
+}
