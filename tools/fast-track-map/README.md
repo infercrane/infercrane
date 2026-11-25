@@ -192,6 +192,16 @@ The prompt files were sized with the 27B model's tokenizer; token counts for thi
 a little, and every request's own counts are what the run records. Rules:
 `rules-l4-qwen3-8b-2026-11-25.md`.
 
+### Plan `l4-qwen3-8b-confirm`
+
+The confirmation of the screen's finalists: the current setup, FP8 weights and both, each on
+three fresh L4s (`--action measure`), with the screen's cells and the task set on every server.
+The long cells measure for 180 seconds (a cell's own `window_seconds`), so the current setup
+sends 20 or more requests inside each window. `confirm_report.py` gives each cell's verdict by
+non-overlapping server ranges and scores the task set over each setup's three servers. The
+offline test `test_confirm_report.py` covers the plan and the report. Rules:
+`rules-l4-qwen3-8b-confirm-2026-11-25.md`.
+
 ## Spend
 
 - Every GPU function has a pinned GPU type, `retries=0`, one call per container, and a

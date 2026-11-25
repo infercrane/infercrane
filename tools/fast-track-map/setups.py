@@ -13,7 +13,7 @@ Every value here is pinned. Two plans use it:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 @dataclass(frozen=True)
 class Model:
@@ -262,6 +262,7 @@ class Cell:
     more_paths: tuple = ()  # further parts of the same file, read after `path`
     warmup_seconds: float = 0.0  # 0: the plan's
     slice: tuple = ()  # (first, end) within the requests the paths hold; empty: all of them
+    window_seconds: float = 0.0  # 0: the plan's
 
     @property
     def paths(self) -> tuple:
@@ -271,7 +272,7 @@ class Cell:
         return {"key": self.key, "kind": self.kind, "requests_at_once": self.level, "file": self.file, "paths": [list(path) for path in self.paths],
                 "max_tokens": self.max_tokens or "per request, in the file", "reasoning": "on (the server's default)" if self.thinking else "off",
                 "setups": list(self.setups) or "all", **({"warmup_seconds": self.warmup_seconds} if self.warmup_seconds else {}),
-                **({"slice": list(self.slice)} if self.slice else {})}
+                **({"slice": list(self.slice)} if self.slice else {}), **({"window_seconds": self.window_seconds} if self.window_seconds else {})}
 
 
 @dataclass(frozen=True)
@@ -405,7 +406,21 @@ L4_8B_PLAN = Plan(
     limit_seconds={"check": 15 * 60, "measure": 40 * 60, "screen": 150 * 60}, startup_seconds={"check": 9 * 60, "measure": 9 * 60, "screen": 9 * 60},
     function_timeout_seconds=152 * 60, baseline="l4-8b-defaults", quality_at_once=32, check_levels=(16,), stagger_seed=20261125,
     model=QWEN3_8B, screen_window_seconds=60.0)
-PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN, CROSSOVER_PLAN, L4_8B_PLAN)}
+# The confirmation of step 2's finalists (rules-l4-qwen3-8b-confirm-2026-11-25.md): the
+# current setup and the two setups the screen put ahead in every cell, each on three fresh
+# L4s, the cells and the task set of the screen. The long cells measure for 180 s, so the
+# current setup sends 20 or more requests inside each window (the screen's 60 s and phase
+# B's 90 s held 9 to 18 there, under the 20 the product's readiness check needs).
+L4_8B_LONG_WINDOW_SECONDS = 180.0
+L4_8B_CONFIRM_PLAN = Plan(
+    id="l4-qwen3-8b-confirm", gpu="L4", rules="rules-l4-qwen3-8b-confirm-2026-11-25.md",
+    setups=("l4-8b-defaults", "l4-8b-fp8-weights", "l4-8b-fp8-both"),
+    cells=tuple(replace(cell, window_seconds=L4_8B_LONG_WINDOW_SECONDS) if cell.kind in ("long", "output") else cell for cell in L4_8B_PLAN.cells),
+    files=L4_8B_PLAN.files, warmup_seconds=WARMUP_SECONDS, window_seconds=MAP_WINDOW_SECONDS, answers=(),
+    limit_seconds={"check": 15 * 60, "measure": 40 * 60}, startup_seconds={"check": 9 * 60, "measure": 9 * 60},
+    function_timeout_seconds=42 * 60, baseline="l4-8b-defaults", quality_at_once=32, check_levels=(16,), stagger_seed=20261125,
+    driver="610.57.04", driver_restarts=2, driver_take_any=True, model=QWEN3_8B, screen_window_seconds=0.0)
+PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN, CROSSOVER_PLAN, L4_8B_PLAN, L4_8B_CONFIRM_PLAN)}
 
 
 # How a cell's entry in its file becomes a request. Every request is one user message at

@@ -531,6 +531,14 @@ def serving_check(target: loadgen.Target, plan: setups.Plan, files: dict, sample
     return {"passed": not failures, "failed_steps": failures, "steps": steps}
 
 
+def cell_clock(plan: setups.Plan, cell: setups.Cell, warmup: float, window: float) -> tuple[float, float]:
+    """A cell's warm-up and window: its own where it sets them, at full length only; a dry run
+    keeps its short clock."""
+    warm = cell.warmup_seconds if cell.warmup_seconds and warmup == plan.warmup_seconds else warmup
+    span = cell.window_seconds if cell.window_seconds and window == plan.window_seconds else window
+    return warm, span
+
+
 def measure(target: loadgen.Target, plan: setups.Plan, setup_id: str, files: dict, result: dict, deadline: float, sampler_enabled: bool, tag: str, save,
             server_pid: int | None = None, warmup: float | None = None, window: float | None = None, tasks: int | None = None) -> None:
     """The run the rules describe: answers one at a time, then every cell of the plan, then
@@ -549,9 +557,8 @@ def measure(target: loadgen.Target, plan: setups.Plan, setup_id: str, files: dic
     result["cells"] = []
     cells = plan.cells_for(setup_id)
     for cell in cells:
-        # A cell's own warm-up applies only at full length; a dry run keeps its short clock.
-        warm = cell.warmup_seconds if cell.warmup_seconds and warmup == plan.warmup_seconds else warmup
-        if time.monotonic() + warm + window + cell.cooldown_max_seconds / 2 + 15 > deadline:
+        warm, span = cell_clock(plan, cell, warmup, window)
+        if time.monotonic() + warm + span + cell.cooldown_max_seconds / 2 + 15 > deadline:
             result["stopped_early"] = f"{len(result['cells'])} of {len(cells)} cells fit in the container's time limit"
             return
         gpu, cpu = GpuSampler(sampler_enabled), CpuSampler(server_pid)
@@ -559,7 +566,7 @@ def measure(target: loadgen.Target, plan: setups.Plan, setup_id: str, files: dic
         entries = [entry for path in cell.paths for entry in dig(files[cell.file], path)]
         if cell.slice:
             entries = entries[cell.slice[0]:cell.slice[1]]
-        ran = loadgen.run_level(target, chains(entries, cell.max_tokens), cell.level, warm, window, cell.max_tokens,
+        ran = loadgen.run_level(target, chains(entries, cell.max_tokens), cell.level, warm, span, cell.max_tokens,
                                 cell.cooldown_max_seconds, on_window=cpu.mark, thinking=cell.thinking, first_shares=shares(plan, cell.key, cell.level))
         summary = ran["summary"]
         result["cells"].append({"key": cell.key, "shape": cell.kind, "level": cell.level, "thinking": cell.thinking, "summary": summary, "gpu": gpu.stop(),
