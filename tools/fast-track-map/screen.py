@@ -93,6 +93,12 @@ def rank(screen: dict, items: list[dict] | None = None, limit_ms: float = LIMIT_
             for run in others:
                 if run.get("quality"):
                     out["tasks"][run["setup"]["id"]] = quality.paired([base], [quality.marks(items, run["quality"]["items"])])
+        # A setup worse on the task set, or not settled there, is no finalist whatever its speed.
+        out["held_back"] = {}
+        for setup, score in out["tasks"].items():
+            if score["verdict"] in ("worse", "not settled") and setup in out["finalists"]:
+                out["held_back"][setup] = f"task set {score['verdict']}"
+                del out["finalists"][setup]
     return out
 
 
@@ -113,6 +119,8 @@ def table(ranking: dict) -> str:
         lines.append(f"Task set, {setup} against the current setup: {score['setup_score']:.1%} against {score['baseline_score']:.1%}, "
                      f"difference {score['difference'] * 100:+.2f} points ({score['low'] * 100:+.2f} to {score['high'] * 100:+.2f}): {score['verdict']}")
     lines.append("Finalists: " + ("; ".join(f"{setup} in {', '.join(cells)}" for setup, cells in ranking["finalists"].items()) or "none"))
+    for setup, why in (ranking.get("held_back") or {}).items():
+        lines.append(f"Held back: {setup}, {why}")
     for name, error in ranking.get("errors", {}).items():
         lines.append(f"Error, {name}: {error}")
     return "\n".join(lines)

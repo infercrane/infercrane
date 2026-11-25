@@ -83,6 +83,12 @@ class RankTest(unittest.TestCase):
         self.assertEqual(list(ranking["finalists"]), ["large"])
         # Without the second run of the current setup the noise is unknown, and nothing is ahead.
         self.assertEqual(screen.rank({"runs": runs[:3]})["finalists"], {})
+        # A finalist that is worse on the task set is held back.
+        items = [{"id": f"t{index}", "kind": "number", "gold": "1"} for index in range(40)]
+        answers = lambda right: [{"id": f"t{index}", "ok": True, "text": f"Answer: {1 if index < right else 2}"} for index in range(40)]  # noqa: E731
+        runs[0]["quality"], runs[2]["quality"] = {"items": answers(40)}, {"items": answers(20)}
+        ranking = screen.rank({"runs": runs}, items)
+        self.assertEqual((ranking["finalists"], ranking["held_back"]), ({}, {"large": "task set worse"}))
 
 
 if __name__ == "__main__":
