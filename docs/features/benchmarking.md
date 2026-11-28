@@ -112,7 +112,7 @@ Inference Lab (which then neither ranks on nor limits with that price), recommen
 fallback. A row recorded before `price_origin` counts as `tenant_recorded` when its evidence class is
 `measured`, and as `operator_catalog` otherwise. Your own prices, and every price on a self-hosted
 control plane, are served as recorded. Optimization run reports follow the same rule
-([Runs on InferCrane's managed compute](/features/optimization#runs-on-infercranes-managed-compute)).
+([Runs on InferCrane's managed compute](/features/optimization#runs-on-infercrane%E2%80%99s-managed-compute)).
 
 ## What “fast” means
 
