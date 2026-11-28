@@ -218,8 +218,7 @@ var commandExamples = map[string]string{
   infercrane migrate verdicts RUN_ID
   infercrane migrate canary support-bot --verdict VERDICT_ID
   infercrane migrate primary support-bot
-  infercrane migrate rollback support-bot    # while the baseline still serves
-  infercrane migrate finish support-bot      # your deployment alone; rollback ends`,
+  infercrane migrate rollback support-bot`,
 	"optimize": `  # One command: use pinned AIConfigurator when available, otherwise safe reviewed setups
   infercrane optimize propose Qwen/Qwen3-8B --provider aws --region eu-central-1 --gpu L40S --objective interactive
 

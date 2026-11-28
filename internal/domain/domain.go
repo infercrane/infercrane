@@ -1045,6 +1045,19 @@ type RouterGeneration struct {
 	CreatedAt                                                                    time.Time
 }
 
+// ErrMigrationBaselineNotRouted: a migration's canary was refused because
+// its open-model baseline is not yet routed and ready on the endpoint. It is
+// transient; the canary can be taken once the baseline serves.
+var ErrMigrationBaselineNotRouted = errors.New("the migration's baseline is not routed and ready on the endpoint yet")
+
+// ReplicaAnswers reports whether a replica can answer requests to a revision
+// directly: ready or active, healthy, with an address and a provider. The
+// graded check of a migration asks such a replica, and a migration whose
+// baseline has none is refused before it starts.
+func ReplicaAnswers(replica Replica, revisionID string) bool {
+	return revisionID != "" && replica.RevisionID == revisionID && replica.Endpoint != "" && replica.Provider != "" && replica.Health == "healthy" && (replica.LifecycleState == "ready" || replica.LifecycleState == "active")
+}
+
 type Replica struct {
 	ID, TenantID, DeploymentID, RevisionID, ExternalKey, LifecycleState string
 	Provider, ProviderRequestID, ProviderResourceID                     string

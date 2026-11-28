@@ -139,7 +139,7 @@ func (f *fakeMigrationStore) MigrationVerdictsForCampaign(context.Context, strin
 	return []domain.MigrationQualityVerdict{{ID: "verdict-1", CandidateRunID: "fast", Verdict: "PASS", PayloadJSON: `{"candidate_score":0.95}`}}, nil
 }
 
-func (f *fakeMigrationStore) MigrationBindingReady(_ context.Context, tenant string, binding domain.BackendBinding) (bool, error) {
+func (f *fakeMigrationStore) MigrationBaselineAnswers(_ context.Context, tenant, deployment, revision string) (bool, error) {
 	if tenant != "tenant-a" {
 		return false, nil
 	}
@@ -312,7 +312,14 @@ func TestMigrationCampaignChecksItsBaselineBeforeItIsStored(t *testing.T) {
 		"agent-managed binding": {func(s *fakeMigrationStore, r *optimizer.Request) {
 			r.Migration.Binding, s.trace.BindingID, s.deploymentOwnership = "qwen-32b", "binding-2", "agent-managed"
 		}, "migration_baseline_agent_served"},
-		"customer-cloud endpoint": {func(s *fakeMigrationStore, _ *optimizer.Request) { s.residency = "customer-cloud" }, "migration_baseline_agent_served"},
+		"open model, customer-cloud endpoint": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.residency = "qwen-32b", "binding-2", "customer-cloud"
+		}, "migration_baseline_agent_served"},
+		// A closed API is checked exactly as before an open model could be
+		// a baseline: a customer-cloud endpoint is not refused here, and an
+		// agent-managed binding is not traffic-managed.
+		"closed API, customer-cloud endpoint": {func(s *fakeMigrationStore, _ *optimizer.Request) { s.residency = "customer-cloud" }, ""},
+		"closed API, agent-managed":           {func(s *fakeMigrationStore, _ *optimizer.Request) { s.ownership = "agent-managed" }, "migration_baseline_observe_only"},
 	} {
 		proofStore, _ := migrationAPI(t)
 		proofStore.evalSet = graded(30)
@@ -347,5 +354,23 @@ func TestBaselineEvidenceCanBeReadForAnOpenModelBaseline(t *testing.T) {
 	}
 	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/bindings/qwen-32b/quality-evidence", "token", `{}`); response.Code < 400 || response.Code >= 500 {
 		t.Fatalf("attaching evidence to a deployment binding must stay refused: %d", response.Code)
+	}
+}
+
+// A migration state that cannot be read is a server error on the guard's own
+// route too, and its text stays out of the response.
+func TestTheGuardRouteAnswersAnUnreadableMigrationWith500(t *testing.T) {
+	base := &fakeStore{
+		principal: domain.Principal{ID: "operator-1", TenantID: "global", Name: "operator", Role: "operator", Scopes: []string{"read", "deploy"}},
+		err:       fmt.Errorf("%w: read the migration verdict: connection reset by peer", store.ErrMigrationRead),
+	}
+	endpoints := &fakeEndpointStore{fakeStore: base, resolvedEndpoint: domain.ResolvedEndpoint{Endpoint: domain.Endpoint{ID: "endpoint", TenantID: "global", Name: "support-bot"}}}
+	handler := (API{Store: endpoints, Authenticator: base}).Handler()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/endpoints/support-bot/release-guard/evaluate", strings.NewReader(`{}`))
+	request.Header.Set("Authorization", "Bearer token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "connection reset") {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 }

@@ -315,7 +315,7 @@ func liveReplica(ctx context.Context, store replicaLister, backends map[string]B
 	var selected domain.Replica
 	ordinal := int(^uint(0) >> 1)
 	for _, replica := range replicas {
-		if replica.RevisionID == revisionID && replica.Endpoint != "" && replica.Health == "healthy" && (replica.LifecycleState == "ready" || replica.LifecycleState == "active") && replica.Ordinal < ordinal {
+		if domain.ReplicaAnswers(replica, revisionID) && replica.Ordinal < ordinal {
 			selected, ordinal = replica, replica.Ordinal
 		}
 	}

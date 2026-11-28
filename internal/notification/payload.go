@@ -32,6 +32,9 @@ type Body struct {
 	WorkspaceID   string    `json:"workspace_id"`
 	Summary       string    `json:"summary"`
 	Campaign      *Campaign `json:"campaign,omitempty"`
+	// Deployment is set for deployment_held: the deployment kept running
+	// and the endpoint whose migration needs it.
+	Deployment *HeldDeployment `json:"deployment,omitempty"`
 	// Proposal is set on a run Stay optimized proposed: why, what it may
 	// change, and what it is estimated to cost.
 	Proposal *Proposal `json:"proposal,omitempty"`
@@ -194,6 +197,18 @@ func decisionSummary(model string, outcome Outcome) string {
 	return summary
 }
 
+// HeldDeployment is a managed deployment kept past its prepaid time.
+type HeldDeployment struct {
+	Name     string `json:"name"`
+	Endpoint string `json:"endpoint"`
+}
+
+// DeploymentHeldBody is the body of deployment_held.
+func DeploymentHeldBody(workspace, id string, at time.Time, deployment, endpoint string) Body {
+	summary := "Prepaid time for deployment " + deployment + " has ended, but it keeps running, and billing, because endpoint " + endpoint + "'s migration can still roll back to it. Finish or roll back that migration to release it."
+	return Body{SchemaVersion: SchemaVersion, ID: id, Event: EventName(EventDeploymentHeld), OccurredAt: at.UTC(), WorkspaceID: workspace, Summary: summary, Deployment: &HeldDeployment{Name: deployment, Endpoint: endpoint}}
+}
+
 // TestBody is the body of a test event.
 func TestBody(workspace, id string, at time.Time, links Links) Body {
 	return Body{SchemaVersion: SchemaVersion, ID: id, Event: EventName(EventTest), OccurredAt: at.UTC(), WorkspaceID: workspace, Summary: "Test notification from InferCrane. This destination receives optimization run events.", Links: links}
@@ -208,6 +223,8 @@ func Encode(destination string, body Body) ([]byte, error) {
 			text += " <" + body.Links.Dashboard + "|Open the run>"
 		case body.Campaign != nil:
 			text += " Run `infercrane optimize inspect " + slackEscape(body.Campaign.ID) + "`"
+		case body.Deployment != nil:
+			text += " Run `infercrane migrate finish " + slackEscape(body.Deployment.Endpoint) + "` or `infercrane migrate rollback " + slackEscape(body.Deployment.Endpoint) + "`"
 		}
 		return json.Marshal(map[string]any{"text": text})
 	}

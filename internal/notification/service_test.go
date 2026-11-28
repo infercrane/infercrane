@@ -133,3 +133,39 @@ type privateRejecting struct{}
 func (privateRejecting) Post(context.Context, string, string, string, []byte) (alert.Attempt, error) {
 	return alert.Attempt{}, errors.New("webhook destination resolves to a private or local address")
 }
+
+// deployment_held is queued for the destinations that want it, once per
+// deployment and endpoint, and the background sender delivers it.
+func TestDeploymentHeldIsQueuedOncePerDeploymentAndEndpoint(t *testing.T) {
+	ctx := context.Background()
+	clk := &fakeClock{now: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}
+	store := newMemoryStore(clk.Now)
+	hook := newReceiver(t)
+	service := testService(t, store, hook.poster(), clk.Now)
+	wanting, _, err := service.Create(ctx, "tenant", "owner", CreateRequest{Destination: "webhook", URL: "https://hooks.example.test/held", Events: []string{EventDeploymentHeld}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = service.Create(ctx, "tenant", "owner", CreateRequest{Destination: "webhook", URL: "https://hooks.example.test/runs", Events: []string{EventDecided}}); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := service.RaiseDeploymentHeld(ctx, "tenant", "dep-big", "qwen-32b", "support-bot")
+	if err != nil || queued != 1 {
+		t.Fatalf("queued=%d err=%v", queued, err)
+	}
+	if again, err := service.RaiseDeploymentHeld(ctx, "tenant", "dep-big", "qwen-32b", "support-bot"); err != nil || again != 0 {
+		t.Fatalf("a second raise queued %d err=%v", again, err)
+	}
+	claimed, err := store.ClaimNotificationDeliveries(ctx, time.Minute, 10)
+	if err != nil || len(claimed) != 1 || claimed[0].SubscriptionID != wanting.ID || claimed[0].EventType != EventDeploymentHeld || claimed[0].EventID != "deployment_held:dep-big:support-bot" {
+		t.Fatalf("claimed=%+v err=%v", claimed, err)
+	}
+	var body Body
+	if err = json.Unmarshal([]byte(claimed[0].Body), &body); err != nil || body.Event != "infercrane.optimization.deployment_held" || body.Deployment == nil || body.Deployment.Name != "qwen-32b" || body.Deployment.Endpoint != "support-bot" || !strings.Contains(body.Summary, "Finish or roll back") {
+		t.Fatalf("body=%s err=%v", claimed[0].Body, err)
+	}
+	slack, err := Encode(DestinationSlack, DeploymentHeldBody("tenant", "x", clk.Now(), "qwen-32b", "support-bot"))
+	if err != nil || !strings.Contains(string(slack), "infercrane migrate finish support-bot") {
+		t.Fatalf("slack=%s err=%v", slack, err)
+	}
+}

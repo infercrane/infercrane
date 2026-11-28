@@ -345,3 +345,126 @@ func (f migrationFixture) recordVerdictAs(t *testing.T, ctx context.Context, s *
 	t.Helper()
 	return s.RecordMigrationVerdict(ctx, tenant, f.deployment.Name, domain.MigrationQualityVerdict{CampaignID: f.campaign.ID, CandidateRunID: f.campaign.Candidates[0].ID, EndpointID: f.endpoint.ID, BindingID: baseline.ID, RevisionID: f.deployment.ActiveRevisionID, Verdict: releaseguard.QualityPass, Code: "fixture", MarginPercent: 5, PayloadJSON: "{}", PayloadDigest: "sha256:" + strings.Repeat("e", 64), Signature: "s", PublicKey: "p", Algorithm: "ed25519", KeyID: "k", EvaluatedAt: time.Now().UTC()})
 }
+
+// A closed API's migration behaves as it did before an open model could be a
+// baseline: its canary is not held back by the endpoint's state, rollback to
+// it is always allowed, and it has no finish or abandon step.
+func TestClosedAPIMigrationBehavesAsBefore(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	f := newMigrationFixture(t, ctx, s)
+	pass := f.verdict(t, ctx, s, releaseguard.QualityPass, f.deployment.ActiveRevisionID)
+	if err := s.SetEndpointState(ctx, "global", f.endpoint.ID, "degraded"); err != nil {
+		t.Fatal(err)
+	}
+	canary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour)
+	if err != nil || !canary.Activated || !strings.Contains(canary.Evaluation.MetricsJSON, `"closed_api_binding":"primary"`) {
+		t.Fatalf("a closed API's canary on a degraded endpoint: %+v %v", canary.Evaluation, err)
+	}
+	for _, step := range []string{MigrationStepFinish, MigrationStepAbandon} {
+		if _, err = s.StageMigration(ctx, "global", f.endpoint.Name, step, "", 0, time.Hour); !errors.Is(err, ErrConflict) {
+			t.Fatalf("%s for a closed API: %v", step, err)
+		}
+	}
+	if _, err = s.ExecContext(ctx, `UPDATE targets SET health='unhealthy' WHERE id=?`, f.closedAPI.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour)
+	if err != nil || !rollback.Activated || !strings.Contains(rollback.Evaluation.ReasonCodesJSON, "migration_rollback_to_closed_api") {
+		t.Fatalf("rollback to a closed API whose health check failed: %+v %v", rollback.Evaluation, err)
+	}
+}
+
+// A canary stuck because the large model went down can be abandoned: to the
+// large model alone when it is ready again, otherwise to the small model alone
+// on its PASS verdict. Finish and abandon check the small model still serves
+// the revision the verdict judged.
+func TestOpenModelMigrationCanBeAbandoned(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	m := newOpenModelMigration(t, ctx, s)
+	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+		t.Fatalf("canary: %+v %v", stage.Evaluation, err)
+	}
+	// The large model is ready: abandoning is a rollback to it.
+	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour)
+	if err != nil || !stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_rollback_to_baseline") {
+		t.Fatalf("abandon with the large model ready: %+v %v", stage.Evaluation, err)
+	}
+	if plan := activePlan(t, ctx, s, m.endpoint.Name); len(plan.Bindings) != 1 || plan.Bindings[0].BindingID != m.big.ID {
+		t.Fatalf("after abandoning to the large model: %+v", plan)
+	}
+
+	// Canary again; then the large model goes down, rollback is refused, and
+	// abandon leaves the small model alone.
+	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+		t.Fatalf("second canary: %+v %v", stage.Evaluation, err)
+	}
+	if err = s.SetTargetHealth(ctx, m.bigTarget.ID, "unhealthy"); err != nil {
+		t.Fatal(err)
+	}
+	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour); err != nil || stage.Activated || !strings.Contains(stage.Evaluation.MetricsJSON, "wake it") {
+		t.Fatalf("rollback with the large model down: %+v %v", stage.Evaluation, err)
+	}
+	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour); err != nil || !stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_abandoned_to_owned") {
+		t.Fatalf("abandon with the large model down: %+v %v", stage.Evaluation, err)
+	}
+	if plan := activePlan(t, ctx, s, m.endpoint.Name); plan.MigrationVerdictID != "" || len(plan.Bindings) != 1 || plan.Bindings[0].BindingID != m.small.ID {
+		t.Fatalf("after abandoning to the small model: %+v", plan)
+	}
+}
+
+// Finish and abandon refuse when the small model now serves a revision the verdict did
+// not judge, and the canary entry point says when the baseline is not routed.
+func TestOpenModelMigrationFinishAndAbandonCheckTheJudgedRevision(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	m := newOpenModelMigration(t, ctx, s)
+	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
+	if err := s.SetEndpointState(ctx, "global", m.endpoint.ID, "degraded"); err != nil {
+		t.Fatal(err)
+	}
+	if activated, _, err := s.StartMigrationCanary(ctx, "global", m.endpoint.Name, pass.ID); activated || !errors.Is(err, domain.ErrMigrationBaselineNotRouted) {
+		t.Fatalf("a canary on an endpoint not routed on its baseline: %v %v", activated, err)
+	}
+	if err := s.SetEndpointState(ctx, "global", m.endpoint.ID, "serving"); err != nil {
+		t.Fatal(err)
+	}
+	if activated, _, err := s.StartMigrationCanary(ctx, "global", m.endpoint.Name, pass.ID); !activated || err != nil {
+		t.Fatalf("canary: %v %v", activated, err)
+	}
+	// The small model's revision is no longer the one judged (rolled out
+	// during the canary), so it cannot be left serving alone.
+	if _, err := s.ExecContext(ctx, `UPDATE deployments SET active_revision_id=NULL WHERE id=?`, m.deployment.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTargetHealth(ctx, m.bigTarget.ID, "unhealthy"); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour)
+	if err != nil || stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_abandon_revision_not_judged") || !strings.Contains(stage.Evaluation.MetricsJSON, "run a new Proof") {
+		t.Fatalf("abandon to a revision the verdict did not judge: %+v %v", stage.Evaluation, err)
+	}
+}
+
+// The cleanup sweep audits a held deployment once by looking up the event.
+func TestAuditEventRecordedFindsOnlyTheSameEvent(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	if err := s.Audit(ctx, domain.AuditEvent{TenantID: "global", Actor: "managed-budget-guard", Action: "deployment.cleanup_held", ResourceType: "deployment", ResourceName: "qwen-big", Outcome: "held_for_migration:support-bot"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		tenant, outcome string
+		want            bool
+	}{
+		"the same event":   {"global", "held_for_migration:support-bot", true},
+		"another endpoint": {"global", "held_for_migration:other", false},
+		"another tenant":   {"other-tenant", "held_for_migration:support-bot", false},
+	} {
+		if found, err := s.AuditEventRecorded(ctx, test.tenant, "deployment.cleanup_held", "deployment", "qwen-big", test.outcome); err != nil || found != test.want {
+			t.Errorf("%s: found=%v err=%v", name, found, err)
+		}
+	}
+}

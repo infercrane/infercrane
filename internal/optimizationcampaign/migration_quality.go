@@ -145,8 +145,11 @@ func (c MigrationQualityCheck) recordedVerdict(ctx context.Context, campaign dom
 func (c MigrationQualityCheck) baselineReference(ctx context.Context, campaign domain.OptimizationCampaign, migration optimizer.MigrationBaseline, baseline domain.MigrationBaseline) (qualitycheck.Target, error) {
 	binding := baseline.Binding
 	// The control plane never dials a server only an agent reaches.
-	if baseline.Endpoint.Endpoint.Residency == "customer-cloud" || binding.OwnershipMode == "agent-managed" || baseline.Target.AgentID != "" {
+	if binding.Kind == "deployment" && (baseline.Endpoint.Endpoint.Residency == "customer-cloud" || binding.OwnershipMode == "agent-managed") {
 		return qualitycheck.Target{}, fmt.Errorf("%w: the baseline is reached through an agent", ErrQualityReferenceUnavailable)
+	}
+	if binding.Kind != "deployment" && baseline.Target.AgentID != "" {
+		return qualitycheck.Target{}, fmt.Errorf("%w: the closed API is reached through an agent", ErrQualityReferenceUnavailable)
 	}
 	if binding.Kind == "deployment" {
 		replica, _, apiKey, err := liveReplica(ctx, c.Store, c.Backends, campaign.TenantID, baseline.Deployment, baseline.Deployment.ActiveRevisionID)
@@ -220,6 +223,9 @@ func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domai
 		return MigrationResult{}, err
 	}
 	if _, _, err = c.Store.RecordBindingQualityEvidence(ctx, campaign.TenantID, resolved.Endpoint.Name, binding.ID, bindingEvidence(referencePayload, referenceEnvelope, domain.QualityEvidenceSourceInferCrane)); err != nil {
+		if binding.Kind != "deployment" {
+			return MigrationResult{}, fmt.Errorf("record the closed API's quality evidence: %w", err)
+		}
 		return MigrationResult{}, fmt.Errorf("record the baseline's quality evidence: %w", err)
 	}
 	evidence, err := (BuiltinQualityCheck{Store: c.Store, Signer: c.Signer}).record(ctx, candidate.TenantID, candidate.DeploymentName, candidatePayload, qualitycheck.BindingSubject(binding.ID))

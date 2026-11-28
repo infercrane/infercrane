@@ -266,7 +266,7 @@ func (s *Store) SubmitDeploymentDeleteCancelling(ctx context.Context, tenant, na
 	if endpoint, guardErr := migrationRollbackEndpoint(ctx, tx, tenant, deploymentID); guardErr != nil {
 		return DeploymentDeletion{}, guardErr
 	} else if endpoint != "" {
-		return DeploymentDeletion{}, migrationRollbackTargetError(name, endpoint, "deleted")
+		return DeploymentDeletion{}, &MigrationRollbackTargetError{Deployment: name, Endpoint: endpoint}
 	}
 	cancelled, err := cancelOpenDeploymentOperationTx(ctx, s, tx, tenant, name, cancelKinds)
 	if err != nil {

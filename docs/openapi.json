@@ -4140,11 +4140,13 @@
             "type": "integer"
           },
           "step": {
+            "description": "canary, primary (the baseline as fallback), and rollback (the baseline alone) apply to any baseline. finish (the owned deployment alone; rollback ends) and abandon (the baseline alone if it is ready, otherwise the owned deployment alone on its PASS verdict) apply to a deployment baseline only.",
             "enum": [
               "canary",
               "primary",
               "rollback",
-              "finish"
+              "finish",
+              "abandon"
             ],
             "type": "string"
           },
@@ -9795,7 +9797,8 @@
                 "quality_evidence_needed",
                 "decided",
                 "failed",
-                "rolled_out"
+                "rolled_out",
+                "deployment_held"
               ],
               "type": "string"
             },
@@ -9863,7 +9866,8 @@
                 "quality_evidence_needed",
                 "decided",
                 "failed",
-                "rolled_out"
+                "rolled_out",
+                "deployment_held"
               ],
               "type": "string"
             },
@@ -9936,7 +9940,8 @@
                 "quality_evidence_needed",
                 "decided",
                 "failed",
-                "rolled_out"
+                "rolled_out",
+                "deployment_held"
               ],
               "type": "string"
             },
@@ -9963,7 +9968,8 @@
                 "quality_evidence_needed",
                 "decided",
                 "failed",
-                "rolled_out"
+                "rolled_out",
+                "deployment_held"
               ],
               "type": "string"
             },
@@ -25446,7 +25452,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Take one step of the staged switch from a baseline (a closed API, or a deployment you serve) to an owned deployment: canary, primary with the baseline as fallback, rollback to the baseline, or finish (the owned deployment alone; rollback ends)",
+        "summary": "Take one step of the staged switch from a baseline to an owned deployment: canary, primary, rollback, finish, or abandon",
         "tags": [
           "Migration Proof"
         ]

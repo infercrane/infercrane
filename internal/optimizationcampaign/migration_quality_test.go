@@ -332,7 +332,11 @@ func TestMigrationFromAnOpenModelRefusesCustomerEvidenceInsteadOfWaiting(t *test
 // baseline in a customer-cloud endpoint, or served by an agent, is refused.
 func TestMigrationCheckRefusesABaselineAnAgentServes(t *testing.T) {
 	for name, edit := range map[string]func(*migrationStoreFixture){
-		"customer-cloud endpoint": func(f *migrationStoreFixture) { f.residency = "customer-cloud" },
+		"open model, customer-cloud endpoint": func(f *migrationStoreFixture) {
+			f.residency = "customer-cloud"
+			f.binding = domain.BackendBinding{ID: "binding-2", Name: "primary", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: "lifecycle-managed"}
+			f.deployment = domain.Deployment{ID: "dep-big", Name: "qwen-32b", ActiveRevisionID: "rev-big"}
+		},
 		"agent-managed binding": func(f *migrationStoreFixture) {
 			f.binding = domain.BackendBinding{ID: "binding-2", Name: "primary", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: "agent-managed"}
 		},

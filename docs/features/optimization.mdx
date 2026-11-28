@@ -706,6 +706,7 @@ curl -X POST "$INFERCRANE_URL/api/v1/notifications/subscriptions" \
 | `decided` | The run reaches a decision. `outcome.kind` is `winner`, `no_clear_winner` (nothing beat your current setup by more than the measurement noise), or `nothing_passed` (no setup qualified). It comes from the [outcome report](#read-the-outcome-of-a-run) and is `unknown` when the report cannot be read. |
 | `failed` | The run failed. `failure.code` is the first setup failure, or `unknown`. |
 | `rolled_out` | The winner is rolled out. |
+| `deployment_held` | A managed deployment's prepaid time has ended, but it keeps running, and billing, because an endpoint's migration from it can still roll back to it. `deployment.name` and `deployment.endpoint` name both; finishing or rolling back that migration releases it. Sent once per deployment and endpoint. |
 
 Each event is sent once per destination, only for runs that change after the destination was
 added, and never more than 24 hours late. A cancelled run sends nothing.

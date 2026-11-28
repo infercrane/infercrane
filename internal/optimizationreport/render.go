@@ -205,6 +205,17 @@ func NewView(d Document) View {
 	for _, field := range r.Unknown {
 		v.Unknown = append(v.Unknown, ViewField{field, unknownReason(r, field)})
 	}
+	if v.ServedBaseline {
+		// Every line that compares with "your current setup" means the new
+		// model's starting setup here, not the model served today.
+		for index, line := range v.Measurement {
+			v.Measurement[index] = strings.ReplaceAll(line, "your current setup", "the new model's starting setup")
+		}
+		for index := range v.Candidates {
+			v.Candidates[index].Status = strings.ReplaceAll(v.Candidates[index].Status, "your current setup", "the new model's starting setup")
+			v.Candidates[index].Versus = strings.ReplaceAll(v.Candidates[index].Versus, "your current setup", "the new model's starting setup")
+		}
+	}
 	return v
 }
 

@@ -55,8 +55,11 @@ func TestMigrationTransitionFindsTheBaselineByItsVerdict(t *testing.T) {
 		{"canary leaving the baseline out", plan("manual", "", "big"), plan("weighted", "v-big", "small", "other"), "", "", ""},
 		{"canary from another binding", plan("manual", "", "other"), plan("weighted", "v-big", "small", "big"), "", "", ""},
 		{"finish on the owned model", plan("primary-fallback", "v-big", "small", "big"), plan("manual", "", "small"), MigrationStepFinish, "small", "big"},
-		{"closed API finish", plan("primary-fallback", "v-closed", "small", "closed"), plan("manual", "", "small"), MigrationStepFinish, "small", "closed"},
-		{"finish from a canary", plan("weighted", "v-big", "small", "big"), plan("manual", "", "small"), "", "", ""},
+		{"abandon from a canary", plan("weighted", "v-big", "small", "big"), plan("manual", "", "small"), MigrationStepAbandon, "small", "big"},
+		// A closed API is never retired or abandoned: as before, a change to
+		// the owned deployment alone is not a migration step.
+		{"closed API: no finish", plan("primary-fallback", "v-closed", "small", "closed"), plan("manual", "", "small"), "", "", ""},
+		{"closed API: no abandon", plan("weighted", "v-closed", "small", "closed"), plan("manual", "", "small"), "", "", ""},
 		{"rollback to another deployment", plan("primary-fallback", "v-big", "small", "big"), plan("manual", "", "other"), "", "", ""},
 		{"primary swapping the baseline", plan("weighted", "v-big", "small", "big"), plan("primary-fallback", "v-closed", "small", "closed"), "", "", ""},
 		{"verdict without a baseline", plan("manual", "", "big"), plan("weighted", "v-unknown", "small", "big"), "", "", ""},

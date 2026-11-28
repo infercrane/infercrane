@@ -187,6 +187,11 @@ func TestADeploymentBaselineShowsNoSavingAgainstTheModelServedToday(t *testing.T
 			t.Fatalf("text says %q:\n%s", wrong, text)
 		}
 	}
+	// No line, the headline included, compares with "your current setup":
+	// the comparison is with the new model's starting setup.
+	if strings.Contains(text, "your current setup") || strings.Contains(string(encoded), "your current setup") || !strings.Contains(report.Outcome.Headline, "the new model's starting setup") {
+		t.Fatalf("headline %q; text:\n%s", report.Outcome.Headline, text)
+	}
 
 	page, err := HTML(Document{Report: report})
 	if err != nil {

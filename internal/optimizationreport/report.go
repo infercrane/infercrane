@@ -1663,6 +1663,9 @@ func headline(report Report, released string) string {
 	case OutcomeNoWinner:
 		return "No setup qualified. Nothing changes in production."
 	case OutcomeBaselineKept:
+		if servedBaseline(report) {
+			return "No setup of the new model beat its starting setup by more than the measurement noise."
+		}
 		return "Keep your current setup: nothing beat it by more than the measurement noise."
 	}
 	improved, regressed := false, false
@@ -1673,6 +1676,11 @@ func headline(report Report, released string) string {
 	subject, previous := "Roll out “"+outcome.WinnerLabel+"”", "your current setup"
 	if outcome.Activated {
 		subject, previous = "“"+outcome.WinnerLabel+"” is live", "your previous setup"
+	}
+	if servedBaseline(report) {
+		// The comparison is between the new model's own setups, not with the
+		// model the endpoint serves today.
+		previous = "the new model's starting setup"
 	}
 	var claim string
 	switch {
@@ -1687,6 +1695,13 @@ func headline(report Report, released string) string {
 		return "“" + outcome.WinnerLabel + "” was the best setup found but was not rolled out: " + claim + "; " + released + "."
 	}
 	return subject + ": " + claim + "."
+}
+
+// servedBaseline reports whether the report is a migration from an open
+// model the endpoint already serves: its setups are compared with the new
+// model's starting setup, never with that model.
+func servedBaseline(report Report) bool {
+	return report.CurrentAPI != nil && report.CurrentAPI.BaselineKind == BaselineKindDeployment
 }
 
 func unknownFields(report Report) []string {

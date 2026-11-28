@@ -36,7 +36,7 @@ type migrationProofStore interface {
 	BindingQualityEvidence(context.Context, string, string, int) ([]domain.BindingQualityEvidence, error)
 	MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error)
 	StageMigration(context.Context, string, string, string, string, int, time.Duration) (store.MigrationStage, error)
-	MigrationBindingReady(context.Context, string, domain.BackendBinding) (bool, error)
+	MigrationBaselineAnswers(context.Context, string, string, string) (bool, error)
 	QualityEvalSet(context.Context, string, string) (domain.QualityEvalSet, error)
 	RecordRequest(context.Context, domain.InferenceRecord) error
 }
@@ -444,12 +444,15 @@ func (a API) validMigrationCampaign(w http.ResponseWriter, r *http.Request, tena
 	}
 	resolved, binding := baseline.Endpoint, baseline.Binding
 	switch {
-	case resolved.Endpoint.Residency == "customer-cloud" || binding.OwnershipMode == "agent-managed":
+	case binding.Kind == "external" && binding.OwnershipMode != "traffic-managed":
+		// A closed API's refusal reads as it always has.
+		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_observe_only", "the closed API must route through InferCrane (traffic-managed) to be measured and switched")
+		return false
+	case binding.Kind == "deployment" && (resolved.Endpoint.Residency == "customer-cloud" || binding.OwnershipMode == "agent-managed"):
 		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_agent_served", "a baseline served through an InferCrane agent in your own cloud is not covered yet: the control plane never reaches such a server")
 		return false
-	case binding.Kind == "external" && binding.OwnershipMode != "traffic-managed",
-		binding.Kind == "deployment" && binding.OwnershipMode != "traffic-managed" && binding.OwnershipMode != "lifecycle-managed":
-		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_observe_only", "the baseline must route through InferCrane (traffic-managed) to be measured and switched")
+	case binding.Kind == "deployment" && binding.OwnershipMode != "traffic-managed" && binding.OwnershipMode != "lifecycle-managed":
+		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_observe_only", "the baseline deployment must route through InferCrane (traffic-managed or lifecycle-managed) to be measured and switched")
 		return false
 	case binding.Kind == "deployment" && (baseline.Deployment.ActiveRevisionID == "" || strings.TrimSpace(baseline.Spec.Model) == ""):
 		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_not_serving", "the baseline deployment has no active revision to measure")
@@ -459,9 +462,10 @@ func (a API) validMigrationCampaign(w http.ResponseWriter, r *http.Request, tena
 		return false
 	}
 	if binding.Kind == "deployment" {
-		// The graded check asks a ready replica of the baseline; without one
-		// every setup would end "reference unavailable" after it was paid for.
-		ready, readyErr := proofStore.MigrationBindingReady(r.Context(), tenant, binding)
+		// The graded check asks a replica of the baseline's active revision;
+		// without one every setup would end "reference unavailable" after it
+		// was paid for. The test is the check's own (domain.ReplicaAnswers).
+		ready, readyErr := proofStore.MigrationBaselineAnswers(r.Context(), tenant, baseline.Deployment.ID, baseline.Deployment.ActiveRevisionID)
 		if readyErr != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "the baseline's replicas could not be read")
 			return false
