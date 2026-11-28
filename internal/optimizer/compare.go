@@ -31,8 +31,8 @@ type Comparison struct {
 // CompareSetups builds the proposal of a two-setup run: the current setup is
 // the run's control and the proposed setup is the one change it measures.
 // Both must serve the same model artifact on the same accelerator, count,
-// provider, and region, so the run compares them in turns on one kind of
-// machine and the change is the only difference it measures.
+// provider, and region, so each runs on its own server of the same kind, in
+// the same time window, and the change is the only difference it measures.
 func CompareSetups(comparison Comparison) (Proposal, error) {
 	current, proposed := DraftFromSpec(comparison.Current), DraftFromSpec(comparison.Proposed)
 	if err := sameMachine(current, proposed); err != nil {
@@ -69,7 +69,7 @@ func CompareSetups(comparison Comparison) (Proposal, error) {
 	sum := sha256.Sum256(input)
 	proposal := Proposal{
 		SchemaVersion: SchemaVersion, AlgorithmVersion: ComparisonAlgorithmVersion, Input: request, InputDigest: hex.EncodeToString(sum[:]), Mutation: "none",
-		SelectionBoundary: "the current setup and one proposed change only; the run measures both in turns on one kind of machine and checks the proposed setup's answers against the current one's",
+		SelectionBoundary: "the current setup and one proposed change only; each runs on its own server, in the same time window, and the proposed setup's answers are checked against the current one's",
 	}
 	applyWorkloadBoundary(&proposal)
 	applyObjectiveMetric(&proposal)
@@ -121,7 +121,7 @@ func sameMachine(current, proposed DeploymentDraft) error {
 		changed = append(changed, "compute connection")
 	}
 	if len(changed) > 0 {
-		return fmt.Errorf("the proposed setup changes %s: a two-setup run measures both setups on one kind of machine, so it cannot prove a hardware or provider change; measure each setup with optimize create instead", strings.Join(changed, ", "))
+		return fmt.Errorf("the proposed setup changes %s: a two-setup run measures each setup on its own server of the same kind, so it cannot prove a hardware or provider change; measure each setup with optimize create instead", strings.Join(changed, ", "))
 	}
 	return nil
 }
@@ -141,7 +141,7 @@ func comparisonCandidate(draft DeploymentDraft, profile string, rank int, reques
 		Role       string          `json:"role"`
 	}{source, draft, request.WorkloadProfile, profile})
 	sum := sha256.Sum256(identity)
-	required := []string{"runtime readiness and exact served-model identity", "AIPerf " + request.WorkloadProfile + " workload measured in turns with the other setup", "semantic quality evidence"}
+	required := []string{"runtime readiness and exact served-model identity", "AIPerf " + request.WorkloadProfile + " workload measured on its own server, in the same time window as the other setup", "semantic quality evidence"}
 	limitations := []string{"Both setups come from the caller's DeploymentSpecs; InferCrane has not inferred GPU memory fit, license, or runtime compatibility."}
 	required, limitations = requireCustomerReplay(request, required, limitations)
 	return Candidate{

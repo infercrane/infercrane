@@ -65,8 +65,8 @@ confirmed again on fresh servers, and, when it changes answers, checked on a sco
 
 InferCrane's campaign judge measured the speculation option at +32.1% output tokens per second in
 its first window and +33.1% on two fresh H100s; a copy of the current setup came out −0.1% and was
-rejected as no measurable difference. Each setup had its own H100, taking turns with the current
-setup's. On the fresh servers p95 time to first token regressed by 31.4%. The answer check was a
+rejected as no measurable difference. Each setup ran on its own H100, in the same time window as
+the current setup's. On the fresh servers p95 time to first token regressed by 31.4%. The answer check was a
 word-overlap guard on 24 short prompts, not a quality score. See the
 [campaign's receipt](docs/testing/qwen38-27b-fp8-h100-campaign-2026-11-23.md).
 
