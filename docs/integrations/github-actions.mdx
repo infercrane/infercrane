@@ -132,10 +132,17 @@ skipped with a warning and the verdict stays in the job summary.
 `proof: upgrade` gates what upgrades: a pull request that moves the spec to a new engine release or
 to another model runs an [upgrade Proof](/features/upgrade-proof) (`infercrane optimize upgrade`)
 instead of a comparison. Before anything is created, the gate asks the CLI what the pull request
-upgrades, offline. One that changes neither the engine release nor the model is `skipped` and
-spends nothing; one that changes either together with something else fails with the reason.
+upgrades, offline, and spends nothing until the answer is an upgrade:
+
+- A pull request that keeps the engine release and the model and changes nothing else is `skipped`.
+- One that changes something else instead fails the check with what it changes. Examples: an engine
+  argument, another engine, or a new `runtime.version` on the same image. Prove it with
+  `proof: change`.
+- One that changes an upgrade together with something else fails the same way.
+
 `endpoint` measures the upgrade on your own servers: the InferCrane agent that serves the endpoint
-runs it against the endpoint's own server. A model change needs a task set in `eval-set`.
+runs it against the endpoint's own server. A model change needs a task set of at least 100 items
+in `eval-set`, and the gate plans it on that set.
 `examples/proof-gate/upgrade-workflow.yml` is a complete workflow.
 
 ```yaml
@@ -190,13 +197,13 @@ signed by another key, `UNKNOWN`.
 | `max-cost-usd` | | Required with `spec`. Hard cap on what both setups' servers may spend. |
 | `approval-window` | `3h` | How long the run may spend before its servers stop. |
 | `proof-timeout` | `3h` | How long the job waits for the verdict. An unfinished run is `UNKNOWN`. |
-| `proof` | `change` | `change` proves any change of the spec; `upgrade` proves a new engine release or another model and skips a pull request that changes neither. |
+| `proof` | `change` | `change` proves any change of the spec. `upgrade` proves a new engine release or another model. It skips a pull request that changes nothing it would measure, and fails one that changes anything else. |
 | `endpoint` | | With `proof: upgrade`: endpoint an InferCrane agent serves; its own server is the current setup, as the spec on the base commit declares it. |
 | `objective` | `interactive` | `interactive`, `latency`, `throughput`, or `cost-efficiency`: the metric the run ranks on. |
 | `profile` | from objective | Benchmark workload profile. |
 | `workload-fingerprint` | | Captured traffic both setups replay instead of the reviewed profile. |
 | `quality-check` | `builtin` | `builtin` compares answers with the current setup's; `customer_evidence` waits for your signed eval. |
-| `eval-set` | | Uploaded eval set for the built-in answer check. With `proof: upgrade`, also the path of the set's file; a model change needs a task set. |
+| `eval-set` | | Uploaded eval set for the built-in answer check. With `proof: upgrade`, also the path of the set's file; a model change needs a task set of at least 100 items. |
 | `on-watch` | `neutral` | `neutral`, `fail`, or `pass`. Changes only `WATCH`. |
 | `setup` | the only other setup | Setup ID to judge when a read run measured several. |
 | `require-signature` | `false` | Treat an unsigned report as `UNKNOWN`. |
