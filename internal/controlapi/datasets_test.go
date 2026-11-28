@@ -133,6 +133,10 @@ func TestDatasetsAreRegisteredByManifestOnly(t *testing.T) {
 	if rebuilt.Code != http.StatusOK || !strings.Contains(rebuilt.Body.String(), `"created":false`) || !strings.Contains(rebuilt.Body.String(), `"expires_at":"2027-02-26T09:00:00Z"`) {
 		t.Fatalf("register a rebuilt set: %d %s", rebuilt.Code, rebuilt.Body.String())
 	}
+	// --expires-days 365 on a laptop whose clock runs 4 minutes ahead.
+	if ahead := datasetCall(t, api, http.MethodPost, "/api/v1/datasets", datedTaskSetManifest("2026-11-28T12:04:00Z", "2027-11-28T12:04:00Z")); ahead.Code != http.StatusOK {
+		t.Fatalf("a year from a clock a little ahead: %d %s", ahead.Code, ahead.Body.String())
+	}
 	moved := strings.Replace(taskSetManifest("2027-02-26T09:00:00Z"), "local:support-tasks", "s3://acme-ml/support-tasks", 1)
 	moved = strings.Replace(moved, `"kind":"agent-local"`, `"kind":"customer-bucket"`, 1)
 	if conflict := datasetCall(t, api, http.MethodPost, "/api/v1/datasets", moved); conflict.Code != http.StatusConflict {
@@ -146,9 +150,8 @@ func TestDatasetsAreRegisteredByManifestOnly(t *testing.T) {
 		"evaluation set trains": strings.Replace(taskSetManifest("2027-02-26T09:00:00Z"), `"uses":["evaluation"]`, `"uses":["training"]`, 1),
 		"not json":              "prompts",
 		// Retention counts from the control plane's clock (12:00 on 28 Nov).
-		"made in the future":        datedTaskSetManifest("2099-01-01T00:00:00Z", "2099-03-01T00:00:00Z"),
-		"already expired":           datedTaskSetManifest("2001-01-01T00:00:00Z", "2001-12-01T00:00:00Z"),
-		"a year from a clock ahead": datedTaskSetManifest("2026-11-28T12:04:00Z", "2027-11-28T12:04:00Z"),
+		"made in the future": datedTaskSetManifest("2099-01-01T00:00:00Z", "2099-03-01T00:00:00Z"),
+		"already expired":    datedTaskSetManifest("2001-01-01T00:00:00Z", "2001-12-01T00:00:00Z"),
 		"text in a bucket path": strings.Replace(strings.Replace(taskSetManifest("2027-02-26T09:00:00Z"), `"kind":"agent-local"`, `"kind":"customer-bucket"`, 1),
 			"local:support-tasks", "s3://acme-ml/"+strings.Repeat("TXkgaW52b2ljZSBzaG93cyB0d28gY2hhcmdlcy4", 14)+"/set.json", 1),
 	} {

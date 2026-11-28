@@ -129,16 +129,21 @@ infercrane data delete sha256:DIGEST
 
 `data list` shows each set's kind, size, where you keep it, when it expires, and whether InferCrane
 also stores its text because you uploaded it. Deleting a registration leaves your files alone: they
-are yours to delete where they live. Registering a set again after rebuilding it from the same files
-returns its first registration and that registration's expiry; to change anything else in its
-manifest, delete the registration first.
+are yours to delete where they live.
+
+Registering a set again after rebuilding it from the same files the same day returns its first
+registration, and that registration's expiry stands; the output says so. A rebuild on another day
+is a new set with a new digest, because the version defaults to the build's date (`--version` sets
+it). Deleting a registration and registering the set again starts a new retention window, counted
+from the new registration.
 
 ## What a result can and cannot say
 
 - The set says whether answers stay right on the requests you graded. Requests you did not grade are
   not checked.
 - The overlap check does not find an item asked again in other words, an item of 3 words or fewer
-  inside a longer request, or a short request that is only part of a longer item. A model trained on
-  the earlier requests may have seen those.
+  inside a longer request, a short request that is only part of a longer item, or an item's text
+  inside another request's system prompt. A model trained on the earlier requests may have seen
+  those.
 - Few items give a wide interval: a Proof then reports **not settled** rather than a pass.
 - A set ages with your traffic. Build a new one when your traffic changes, and let the old one expire.

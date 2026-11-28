@@ -18,7 +18,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/infercrane/infercrane/internal/licensereview"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 )
 
@@ -218,7 +217,7 @@ func readLines(reader io.Reader, file string, maxBytes int, each func(int, []byt
 		if len(raw) == 0 {
 			continue
 		}
-		if !utf8.Valid(raw) {
+		if !utf8.Valid(raw) || loneSurrogate(raw) {
 			return fmt.Errorf("%s line %d is not valid UTF-8", file, line)
 		}
 		if err := each(line, raw); err != nil {
@@ -229,6 +228,68 @@ func readLines(reader io.Reader, file string, maxBytes int, each func(int, []byt
 		return fmt.Errorf("%s line %d is longer than %d KiB", file, line+1, MaxTrafficLineBytes>>10)
 	}
 	return scanner.Err()
+}
+
+// loneSurrogate is true when a JSON line escapes half of a UTF-16 surrogate
+// pair (such as \ud800 alone), which a decoder would silently turn into
+// U+FFFD. Backslashes occur only inside JSON strings, so each one starts an
+// escape.
+func loneSurrogate(raw []byte) bool {
+	escaped := func(at int) (rune, bool) {
+		if at+6 > len(raw) || raw[at] != '\\' || raw[at+1] != 'u' {
+			return 0, false
+		}
+		value, err := strconv.ParseUint(string(raw[at+2:at+6]), 16, 16)
+		return rune(value), err == nil
+	}
+	for at := 0; at < len(raw); at++ {
+		if raw[at] != '\\' {
+			continue
+		}
+		value, ok := escaped(at)
+		switch {
+		case !ok:
+			at++ // a one-character escape, such as \\ or \"
+		case value >= 0xDC00 && value <= 0xDFFF:
+			return true
+		case value >= 0xD800 && value <= 0xDBFF:
+			low, lowOK := escaped(at + 6)
+			if !lowOK || low < 0xDC00 || low > 0xDFFF {
+				return true
+			}
+			at += 11
+		default:
+			at += 5
+		}
+	}
+	return false
+}
+
+// invalidItem names the first item the answer check refuses by its traffic
+// line. The check's own message quotes an item's ID, which is the customer's
+// request ID, so the ID is replaced.
+func invalidItem(set qualitycheck.EvalSet, lines []int, whole error) error {
+	for index, item := range set.Prompts {
+		single := set
+		single.Prompts = []qualitycheck.Prompt{item}
+		body, err := json.Marshal(single)
+		if err != nil {
+			continue
+		}
+		if _, err = qualitycheck.DecodeEvalSet(body); err != nil {
+			return fmt.Errorf("traffic line %d cannot be a task item: %s", lines[index], withoutID(err.Error(), item.ID))
+		}
+	}
+	reason := whole.Error()
+	for _, item := range set.Prompts {
+		reason = withoutID(reason, item.ID)
+	}
+	return fmt.Errorf("the built task set is not valid: %s", reason)
+}
+
+func withoutID(message, id string) string {
+	quoted := strconv.Quote(id)
+	return strings.ReplaceAll(strings.ReplaceAll(message, "prompt "+quoted, "the request"), quoted, "the request")
 }
 
 // jsonProblem says what is wrong with a line without quoting it.
@@ -252,7 +313,7 @@ func jsonProblem(err error) string {
 
 // BuildTaskSet turns graded traffic into a task set and, with a training
 // location, the training side of the split. Its manifests pass Validate.
-func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOptions, reviewed licensereview.Registry) (TaskSetBuild, error) {
+func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOptions) (TaskSetBuild, error) {
 	if err := validateOptions(options); err != nil {
 		return TaskSetBuild{}, err
 	}
@@ -292,6 +353,7 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 	}
 	split := len(records)
 	var items []qualitycheck.Prompt
+	var itemLines []int
 	keptByKey := map[string][]kept{}
 	itemTexts := map[string]bool{}
 	itemRuns := map[uint64]bool{}
@@ -341,6 +403,7 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 		}
 		assistantTurns = assistantTurns || slices.ContainsFunc(record.Messages, func(message qualitycheck.Message) bool { return message.Role == "assistant" })
 		items = append(items, item)
+		itemLines = append(itemLines, line)
 	}
 	report.RepeatedGrades = len(report.Merged)
 	if len(items) < MinTaskItems || len(items) > qualitycheck.MaxTaskPrompts {
@@ -419,7 +482,7 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 	body = append(body, '\n')
 	decoded, err := qualitycheck.DecodeEvalSet(body)
 	if err != nil {
-		return TaskSetBuild{}, fmt.Errorf("the built task set is not valid: %w", err)
+		return TaskSetBuild{}, invalidItem(set, itemLines, err)
 	}
 	authorship := Authorship{WrittenBy: WrittenByPeople}
 	if assistantTurns {
@@ -433,7 +496,7 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 		Location: options.Location, ContentDigest: decoded.Digest, Records: len(items), Bytes: int64(len(body)),
 		License: License{SPDX: CustomerOwned}, Authorship: authorship, CreatedAt: options.CreatedAt, ExpiresAt: options.ExpiresAt, DerivedFrom: options.Sources,
 	}
-	if err = build.SetManifest.Validate(reviewed); err != nil {
+	if err = build.SetManifest.Validate(); err != nil {
 		return TaskSetBuild{}, err
 	}
 	if options.TrainLocation == nil {
@@ -468,7 +531,7 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 		Location: *options.TrainLocation, ContentDigest: "sha256:" + hex.EncodeToString(sum[:]), Records: len(training), Bytes: int64(len(build.Training)),
 		License: License{SPDX: CustomerOwned}, Authorship: trainingAuthorship, CreatedAt: options.CreatedAt, ExpiresAt: options.ExpiresAt, DerivedFrom: options.Sources,
 	}
-	if err = build.TrainingManifest.Validate(reviewed); err != nil {
+	if err = build.TrainingManifest.Validate(); err != nil {
 		return TaskSetBuild{}, err
 	}
 	return build, nil

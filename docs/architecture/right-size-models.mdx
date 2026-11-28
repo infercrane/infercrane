@@ -13,8 +13,8 @@ it.
 
 <Warning>
 This is a design for what comes next. Built today: [evals from your own
-traffic](/features/evals-from-your-traffic), the dataset manifests and their registration, the
-reviewed licences they are checked against, and the tokenizer check on the KL reading. Everything
+traffic](/features/evals-from-your-traffic), the dataset manifests and their registration, and the
+tokenizer check on the KL reading. Everything
 else on this page is planned. No smaller model has been trained or proven through InferCrane, so the
 savings, speed, and quality of a right-sized model are **unknown** until a run measures them. Model and dataset facts below were read on 2026-11-26
 from their Hugging Face cards and API; read them again before a run.
@@ -59,7 +59,7 @@ you choose.
 | [Evals from your own traffic](/features/evals-from-your-traffic): a task set built from graded requests, with a held-out split and an overlap check | Built | The graded set the proof is gated on |
 | A Data area for evaluation and training sets | Partly built: [Data](/architecture/data-area) | Where sets, licences, and retention live |
 | [Model imports](/features/model-artifacts) | Built; a provenance file for trained models is planned | How a student from either source comes in |
-| Reviewed licences as data (`internal/licensereview`) | Built; dataset manifests are checked against it | Which licences may serve, teach, or train, and their obligations |
+| Reviewed licences as data | Planned | Which licences may serve, teach, or train, and their obligations |
 
 ## The flow
 
@@ -87,8 +87,8 @@ Candidates are listed in this order and filtered:
    template, and the [KL reading](#the-proof) is possible only when both models read text into the
    same tokens.
 2. **Popular families next: Qwen, then DeepSeek, then GLM**, by downloads in the last 30 days.
-3. **Filters:** a licence reviewed for serving model weights (Apache-2.0, MIT, or BSD-3-Clause today,
-   from the reviewed licences in `internal/licensereview`); an architecture the
+3. **Filters:** a licence the checkpoint catalog approves for serving (Apache-2.0, MIT, or
+   BSD-3-Clause today, `checkpointcatalog/policy.json`); an architecture the
    runtime registry serves; at most half the current model's active parameters (otherwise it is
    not right-sizing); fits the target GPU with room for the KV cache.
 
@@ -210,8 +210,8 @@ Rules that keep the proof honest:
   on what the user sees (system prompts left out): the same words (exact), a shared run of 13 words
   (near), or a whole item of 4 to 12 words inside the request. It removes them from the training
   side and reports counts only (built). It does not find an item asked again in other words, an item
-  of 3 words or fewer inside a longer request, or a short request that is only part of a longer
-  item, so those may still be trained on. For a model trained on other data, its
+  of 3 words or fewer inside a longer request, a short request that is only part of a longer item,
+  or an item's text inside another request's system prompt, so those may still be trained on. For a model trained on other data, its
   training sets are compared the same way before the proof (planned): any exact overlap, or near
   overlap above 1% of the proof set, makes the verdict UNKNOWN.
 - **Same tokenizer for KL.** The divergence check compares token IDs, so it reads KL only when both

@@ -1,12 +1,11 @@
 // Package dataset describes an evaluation or training set without holding
-// any of its text. A manifest names where the set lives (in the customer's
-// account, or a pinned open dataset), what it may be used for, its licence,
-// who wrote it, and when it expires. The checks here are the rules of the
-// Data area design (docs/architecture/data-area.mdx): customer content always
-// has an owner's licence and an expiry, a capture always has consent and at
-// most 30 days, an evaluation set is never trained on, and an open dataset
-// is used only as its reviewed licence (internal/licensereview) and its
-// authorship allow.
+// any of its text. A manifest names where the set lives in the customer's
+// account, what it may be used for, its licence, who wrote it, and when it
+// expires. The checks here are the rules of the Data area design
+// (docs/architecture/data-area.mdx): a set is the customer's own content,
+// with the owner's licence and an expiry; a capture always has consent and
+// at most 30 days; and an evaluation set is never trained on. Open datasets
+// need reviewed licences and are not registered yet.
 package dataset
 
 import (
@@ -17,13 +16,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/infercrane/infercrane/internal/licensereview"
 	"github.com/infercrane/infercrane/internal/modelcheck"
 	"github.com/infercrane/infercrane/internal/modelimport"
 )
@@ -59,7 +56,6 @@ type Source string
 const (
 	SourceCapture Source = "traffic_capture"
 	SourceFile    Source = "customer_file"
-	SourceOpen    Source = "open_dataset"
 )
 
 // Use is what a set may be read for.
@@ -80,7 +76,8 @@ const (
 	// LocationAgentLocal is a set kept beside an InferCrane agent,
 	// local:NAME, as the agent's local eval sets are.
 	LocationAgentLocal = "agent-local"
-	// LocationHuggingFace is OWNER/NAME pinned to a 40-character commit.
+	// LocationHuggingFace is the customer's OWNER/NAME repository pinned to a
+	// 40-character commit.
 	LocationHuggingFace = "hugging-face"
 )
 
@@ -109,8 +106,7 @@ const (
 // MaxRecords bounds a set's record count.
 const MaxRecords = 10_000_000
 
-// MaxLocationBytes bounds a location or a licence URL, so that neither can
-// carry a set's text.
+// MaxLocationBytes bounds a location.
 const MaxLocationBytes = 512
 
 // MaxClockSkew is how far a manifest's creation time may run ahead of the
@@ -135,18 +131,15 @@ type Location struct {
 	Revision string `json:"revision,omitempty"`
 }
 
-// License is a set's licence. An open dataset's names the URL it was read
-// from and the date.
+// License is a set's licence: CustomerOwned for the customer's own content.
 type License struct {
-	SPDX   string `json:"spdx"`
-	Source string `json:"source,omitempty"`
-	ReadOn string `json:"read_on,omitempty"`
+	SPDX string `json:"spdx"`
 }
 
 // Generator is a model that wrote some of a set's text, and that model's
 // terms: an SPDX identifier, or TermsClosedAPI. TrainingAllowed records the
 // customer's own decision that their agreement allows training on a closed
-// API's text; it is never accepted for an open dataset.
+// API's text.
 type Generator struct {
 	Model           string `json:"model"`
 	Terms           string `json:"terms"`
@@ -176,7 +169,6 @@ type Manifest struct {
 	Source        Source     `json:"source"`
 	Uses          []Use      `json:"uses"`
 	Location      Location   `json:"location"`
-	Origin        *Location  `json:"origin,omitempty"`
 	ContentDigest string     `json:"content_digest"`
 	Records       int        `json:"records"`
 	Bytes         int64      `json:"bytes"`
@@ -189,9 +181,8 @@ type Manifest struct {
 }
 
 // DecodeManifest reads one manifest, refusing unknown fields, trailing data,
-// and anything larger than MaxManifestBytes, then validates it against the
-// reviewed licences.
-func DecodeManifest(raw []byte, reviewed licensereview.Registry) (Manifest, error) {
+// and anything larger than MaxManifestBytes, then validates it.
+func DecodeManifest(raw []byte) (Manifest, error) {
 	if len(raw) > MaxManifestBytes {
 		return Manifest{}, fmt.Errorf("dataset manifest exceeds %d bytes", MaxManifestBytes)
 	}
@@ -204,12 +195,11 @@ func DecodeManifest(raw []byte, reviewed licensereview.Registry) (Manifest, erro
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return Manifest{}, errors.New("dataset manifest must be a single JSON object")
 	}
-	return manifest, manifest.Validate(reviewed)
+	return manifest, manifest.Validate()
 }
 
-// Validate checks a manifest against the Data area's rules and the reviewed
-// licences.
-func (m Manifest) Validate(reviewed licensereview.Registry) error {
+// Validate checks a manifest against the Data area's rules.
+func (m Manifest) Validate() error {
 	if m.Schema != SchemaV1 {
 		return fmt.Errorf("dataset manifest schema must be %q", SchemaV1)
 	}
@@ -239,14 +229,10 @@ func (m Manifest) Validate(reviewed licensereview.Registry) error {
 	if !m.ExpiresAt.IsZero() && !m.ExpiresAt.After(m.CreatedAt) {
 		return fmt.Errorf("dataset %s expires before it was created", m.Name)
 	}
-	switch m.Source {
-	case SourceCapture, SourceFile:
-		return m.validateCustomerContent()
-	case SourceOpen:
-		return m.validateOpenDataset(reviewed)
-	default:
-		return fmt.Errorf("dataset %s: source must be %q, %q, or %q", m.Name, SourceCapture, SourceFile, SourceOpen)
+	if m.Source != SourceCapture && m.Source != SourceFile {
+		return fmt.Errorf("dataset %s: source must be %q or %q; open datasets are not registered yet", m.Name, SourceCapture, SourceFile)
 	}
+	return m.validateCustomerContent()
 }
 
 // Identity is the sha256 of the manifest without its creation and expiry
@@ -273,11 +259,10 @@ func (m Manifest) CheckRegistration(now time.Time) error {
 	if !m.ExpiresAt.IsZero() && !m.ExpiresAt.After(now) {
 		return fmt.Errorf("dataset %s has already expired", m.Name)
 	}
-	if m.Source == SourceOpen {
-		return nil
-	}
-	if limit := m.retentionLimit(); m.ExpiresAt.Sub(now) > limit {
-		return fmt.Errorf("dataset %s: a %s may be kept at most %d days from its registration", m.Name, m.Kind, int(limit.Hours()/24))
+	// A manifest made a few seconds before registration, on a clock a little
+	// ahead, still gets its full limit.
+	if limit := m.retentionLimit(); m.ExpiresAt.Sub(now) > limit+MaxClockSkew {
+		return fmt.Errorf("dataset %s: a %s may be kept at most %d days from its registration, by the control plane's clock", m.Name, m.Kind, int(limit.Hours()/24))
 	}
 	return nil
 }
@@ -312,9 +297,6 @@ func (m Manifest) trains() bool { return slices.Contains(m.Uses, UseTraining) }
 // validateCustomerContent: the customer's own text stays in their account,
 // carries their licence, and expires.
 func (m Manifest) validateCustomerContent() error {
-	if m.Origin != nil {
-		return fmt.Errorf("dataset %s: only an open dataset names an origin", m.Name)
-	}
 	if m.License != (License{SPDX: CustomerOwned}) {
 		return fmt.Errorf("dataset %s: the customer's content carries the licence %s and nothing else", m.Name, CustomerOwned)
 	}
@@ -351,45 +333,6 @@ func (c Consent) validate(created time.Time) error {
 		return errors.New("capture consent must have been given before the set was made")
 	case !(c.SampleRate > 0 && c.SampleRate <= 1):
 		return errors.New("capture consent's sample rate is above 0 and at most 1")
-	}
-	return nil
-}
-
-// validateOpenDataset: a published dataset pinned to a commit, used only as
-// its licence and authorship allow.
-func (m Manifest) validateOpenDataset(reviewed licensereview.Registry) error {
-	if m.Kind == KindCapture || m.Consent != nil {
-		return fmt.Errorf("dataset %s: an open dataset is not a capture", m.Name)
-	}
-	if slices.ContainsFunc(m.Authorship.Generators, func(generator Generator) bool { return generator.TrainingAllowed }) {
-		return fmt.Errorf("dataset %s: training on a closed API's text is a customer's decision about their own agreement, never recorded for an open dataset", m.Name)
-	}
-	if m.Origin == nil || m.Origin.Kind != LocationHuggingFace || m.Origin.validate() != nil {
-		return fmt.Errorf("dataset %s: an open dataset names its Hugging Face origin pinned to a 40-character commit", m.Name)
-	}
-	source, err := url.Parse(m.License.Source)
-	if err != nil || source.Scheme != "https" || source.Host == "" || source.User != nil || source.RawQuery != "" || source.ForceQuery || len(m.License.Source) > MaxLocationBytes {
-		return fmt.Errorf("dataset %s: an open dataset's licence names the https URL it was read from, without a user or a query, in at most %d characters", m.Name, MaxLocationBytes)
-	}
-	if _, err := time.Parse(time.DateOnly, m.License.ReadOn); err != nil {
-		return fmt.Errorf("dataset %s: an open dataset's licence names the date it was read (YYYY-MM-DD)", m.Name)
-	}
-	use := licensereview.UseDatasetEvaluation
-	if m.trains() {
-		use = licensereview.UseDatasetTraining
-	}
-	if _, ok := reviewed.Allows(m.License.SPDX, use); !ok {
-		return fmt.Errorf("dataset %s: licence %q is not reviewed for %s; reviewed: %s", m.Name, m.License.SPDX, use, strings.Join(reviewed.Reviewed(use), ", "))
-	}
-	if m.trains() {
-		if m.Authorship.WrittenBy == WrittenByUnknown {
-			return fmt.Errorf("dataset %s: an open dataset whose authors are unknown never trains", m.Name)
-		}
-		for _, generator := range m.Authorship.Generators {
-			if _, ok := reviewed.Allows(generator.Terms, licensereview.UseTeacherOutputs); !ok {
-				return fmt.Errorf("dataset %s: text written by %s under %q is evaluation only", m.Name, generator.Model, generator.Terms)
-			}
-		}
 	}
 	return nil
 }

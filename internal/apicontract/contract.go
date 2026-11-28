@@ -1391,15 +1391,14 @@ func datasetManifestSchema() map[string]any {
 			"name":           map[string]any{"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"},
 			"version":        map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
 			"kind":           map[string]any{"type": "string", "enum": []string{"capture", "prompt_set", "pairs_set", "graded_eval_set", "task_set"}},
-			"source":         map[string]any{"type": "string", "enum": []string{"traffic_capture", "customer_file", "open_dataset"}},
+			"source":         map[string]any{"type": "string", "enum": []string{"traffic_capture", "customer_file"}},
 			"uses":           map[string]any{"type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": map[string]any{"type": "string", "enum": []string{"training", "evaluation"}}},
 			"location":       location,
-			"origin":         location,
 			"content_digest": digest,
 			"records":        map[string]any{"type": "integer", "minimum": 1, "maximum": 10000000},
 			"bytes":          map[string]any{"type": "integer", "minimum": 1},
 			"license": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"spdx"}, "properties": map[string]any{
-				"spdx": map[string]any{"type": "string", "description": "LicenseRef-Customer-Owned for your own content, else a reviewed licence."}, "source": map[string]any{"type": "string", "format": "uri"}, "read_on": map[string]any{"type": "string", "format": "date"},
+				"spdx": map[string]any{"type": "string", "const": "LicenseRef-Customer-Owned", "description": "Your own content. Open datasets are not registered yet."},
 			}},
 			"authorship": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"written_by"}, "properties": map[string]any{
 				"written_by": map[string]any{"type": "string", "enum": []string{"people", "models", "mixed", "unknown"}},

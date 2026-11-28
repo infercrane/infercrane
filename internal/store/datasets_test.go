@@ -75,6 +75,12 @@ func TestDatasetsAreRegisteredByManifestPerTenant(t *testing.T) {
 	if _, err = s.Dataset(ctx, "other-tenant", digest); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("another tenant read the dataset: %v", err)
 	}
+	if err = s.DeleteDataset(ctx, "other-tenant", digest); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("another tenant deleted the dataset: %v", err)
+	}
+	if _, err = s.Dataset(ctx, "global", digest); err != nil {
+		t.Fatalf("after another tenant's delete the registration must remain: %v", err)
+	}
 	if err = s.DeleteDataset(ctx, "global", digest); err != nil {
 		t.Fatal(err)
 	}

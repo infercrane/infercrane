@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/infercrane/infercrane/internal/licensereview"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 )
 
@@ -60,7 +59,7 @@ func TestBuildTaskSetSplitsByTimeAndRemovesOverlap(t *testing.T) {
 	records, grades := traffic()
 	options := taskOptions()
 	options.TrainLocation = &Location{Kind: LocationVolume, URI: "pvc://inference/datasets/support-train"}
-	build, err := BuildTaskSet(records, grades, options, licensereview.Default())
+	build, err := BuildTaskSet(records, grades, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +99,7 @@ func TestBuildTaskSetSplitsByTimeAndRemovesOverlap(t *testing.T) {
 		}
 	}
 	raw, _ := json.Marshal(build.SetManifest)
-	if _, err = DecodeManifest(raw, licensereview.Default()); err != nil {
+	if _, err = DecodeManifest(raw); err != nil {
 		t.Fatalf("the manifest must decode: %v", err)
 	}
 }
@@ -123,7 +122,7 @@ func TestBuildTaskSetByFileOrderAndChoices(t *testing.T) {
 	options := taskOptions()
 	options.Choices = labels
 	options.TrainLocation = &Location{Kind: LocationBucket, URI: "s3://acme-ml/infercrane/routing-train"}
-	build, err := BuildTaskSet(records, grades, options, licensereview.Default())
+	build, err := BuildTaskSet(records, grades, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +150,7 @@ func TestBuildTaskSetLeavesPromptsWhenAskedAndSkipsTraining(t *testing.T) {
 	grades := []Grade{{ID: "a", Expected: "4"}, {ID: "b", Expected: "6"}, {ID: "c", Expected: "C"}}
 	options := taskOptions()
 	options.NoInstruction = true
-	build, err := BuildTaskSet(records, grades, options, licensereview.Default())
+	build, err := BuildTaskSet(records, grades, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +196,7 @@ func TestBuildTaskSetRefusals(t *testing.T) {
 		g := append([]Grade(nil), grades...)
 		o := taskOptions()
 		test.edit(&r, &g, &o)
-		if _, err := BuildTaskSet(r, g, o, licensereview.Default()); err == nil || !strings.Contains(err.Error(), test.want) {
+		if _, err := BuildTaskSet(r, g, o); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: got %v, want an error containing %q", name, err, test.want)
 		}
 	}
@@ -212,7 +211,7 @@ func TestReadTrafficIgnoresServedAnswersAndGradesAreStrict(t *testing.T) {
 	if err != nil || len(records) != 2 || records[1].Messages[0].Content != "And 6 times 8?" {
 		t.Fatalf("records = %+v err = %v", records, err)
 	}
-	build, err := BuildTaskSet(records, []Grade{{ID: "r1", Expected: "42"}, {ID: "r2", Expected: "48"}}, taskOptions(), licensereview.Default())
+	build, err := BuildTaskSet(records, []Grade{{ID: "r1", Expected: "42"}, {ID: "r2", Expected: "48"}}, taskOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +255,7 @@ func TestASharedSystemPromptIsNotOverlap(t *testing.T) {
 		records, grades := systemTraffic(asMessages)
 		options := taskOptions()
 		options.TrainLocation = &Location{Kind: LocationAgentLocal, URI: "local:support-train"}
-		build, err := BuildTaskSet(records, grades, options, licensereview.Default())
+		build, err := BuildTaskSet(records, grades, options)
 		if err != nil {
 			t.Fatalf("messages=%v: %v", asMessages, err)
 		}
@@ -276,7 +275,7 @@ func TestALongSharedTemplateInPromptsWarnsAndNamesTheCause(t *testing.T) {
 		records[index].Prompt, records[index].System = records[index].System+"\n"+records[index].Prompt, ""
 	}
 	options := taskOptions()
-	build, err := BuildTaskSet(records, grades, options, licensereview.Default())
+	build, err := BuildTaskSet(records, grades, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +283,7 @@ func TestALongSharedTemplateInPromptsWarnsAndNamesTheCause(t *testing.T) {
 		t.Fatalf("report = %+v", build.Report)
 	}
 	options.TrainLocation = &Location{Kind: LocationAgentLocal, URI: "local:support-train"}
-	if _, err = BuildTaskSet(records, grades, options, licensereview.Default()); err == nil || !strings.Contains(err.Error(), "all 30 requests before the split were removed (0 same words as an item, 30 near copies") {
+	if _, err = BuildTaskSet(records, grades, options); err == nil || !strings.Contains(err.Error(), "all 30 requests before the split were removed (0 same words as an item, 30 near copies") {
 		t.Fatalf("an emptied training side says why, got %v", err)
 	}
 }
@@ -302,7 +301,7 @@ func TestItemsThatDifferInASymbolOrTheirAnswerAreKept(t *testing.T) {
 		records = append(records, TrafficRecord{ID: fmt.Sprintf("m-%d", index+1), Prompt: item.prompt})
 		grades = append(grades, Grade{ID: fmt.Sprintf("m-%d", index+1), Expected: item.expected})
 	}
-	build, err := BuildTaskSet(records, grades, taskOptions(), licensereview.Default())
+	build, err := BuildTaskSet(records, grades, taskOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +315,7 @@ func TestItemsThatDifferInASymbolOrTheirAnswerAreKept(t *testing.T) {
 	// The same request graded twice differently is a grading mistake.
 	records = append(records, TrafficRecord{ID: "m-10", Prompt: "What is 7 * 5?"})
 	grades = append(grades, Grade{ID: "m-10", Expected: "36"})
-	if _, err = BuildTaskSet(records, grades, taskOptions(), licensereview.Default()); err == nil || !strings.Contains(err.Error(), "traffic lines 3 and 10 are the same request with different grades") {
+	if _, err = BuildTaskSet(records, grades, taskOptions()); err == nil || !strings.Contains(err.Error(), "traffic lines 3 and 10 are the same request with different grades") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -337,7 +336,7 @@ func TestAShortItemIsFoundInsideALongerRequest(t *testing.T) {
 		grades = append(grades, Grade{ID: fmt.Sprintf("g-%d", index+1), Expected: []string{"A", "B", "2"}[index]})
 	}
 	records[3].Prompt = "Is express shipping available to Norway?"
-	build, err := BuildTaskSet(records, grades, taskOptions(), licensereview.Default())
+	build, err := BuildTaskSet(records, grades, taskOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,19 +371,19 @@ func TestMessagesNameTheLineNeverTheText(t *testing.T) {
 		"bad answer": {func() error {
 			g := append([]Grade(nil), grades...)
 			g[0].Expected = "about ninety euros"
-			_, err := BuildTaskSet(records, g, taskOptions(), licensereview.Default())
+			_, err := BuildTaskSet(records, g, taskOptions())
 			return err
 		}, "ninety"},
 		"unknown grade": {func() error {
 			g := append([]Grade(nil), grades...)
 			g[0].ID = "ticket-4471-anna"
-			_, err := BuildTaskSet(records, g, taskOptions(), licensereview.Default())
+			_, err := BuildTaskSet(records, g, taskOptions())
 			return err
 		}, "anna"},
 		"repeated id": {func() error {
 			r := append([]TrafficRecord(nil), records...)
 			r[1].ID = r[0].ID
-			_, err := BuildTaskSet(r, grades, taskOptions(), licensereview.Default())
+			_, err := BuildTaskSet(r, grades, taskOptions())
 			return err
 		}, "req-01"},
 		"bad time": {func() error {
@@ -422,5 +421,31 @@ func TestWordsKeepSymbolsAndNumbers(t *testing.T) {
 	hashes := wordHashes(words("a b c d e"))
 	if runs := runHashes(hashes, 3); len(runs) != 3 || runs[0] != runHashes(wordHashes(words("a b c")), 3)[0] || runs[2] != runHashes(wordHashes(words("c d e")), 3)[0] {
 		t.Fatalf("rolling hashes differ from direct ones: %v", runs)
+	}
+}
+
+func TestAHalfSurrogateEscapeIsRefused(t *testing.T) {
+	for line, refused := range map[string]bool{
+		`{"id":"a","prompt":"broken \ud800 text"}`:       true,
+		`{"id":"a","prompt":"broken \udc00 text"}`:       true,
+		`{"id":"a","prompt":"broken \ud83d\u0041 text"}`: true,
+		`{"id":"a","prompt":"a face \ud83d\ude00 here"}`: false,
+		`{"id":"a","prompt":"a path C:\\ud800\\x"}`:      false,
+		`{"id":"a","prompt":"caf\u00e9 \"quoted\""}`:     false,
+	} {
+		_, err := ReadTraffic(strings.NewReader(line + "\n"))
+		if got := err != nil && strings.Contains(err.Error(), "not valid UTF-8"); got != refused {
+			t.Errorf("%s: refused=%v, err=%v", line, got, err)
+		}
+	}
+}
+
+func TestAnItemTheAnswerCheckRefusesIsNamedByItsLine(t *testing.T) {
+	records, grades := traffic()
+	records[32].ID, grades[2].ID = "ticket-jane-doe", "ticket-jane-doe"
+	records[32].Prompt = strings.Repeat("My order arrived late. ", 400)
+	_, err := BuildTaskSet(records, grades, taskOptions())
+	if err == nil || !strings.Contains(err.Error(), "traffic line 33 cannot be a task item: the request must be") || strings.Contains(err.Error(), "jane") {
+		t.Fatalf("got %v", err)
 	}
 }

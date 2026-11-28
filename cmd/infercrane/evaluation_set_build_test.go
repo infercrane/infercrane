@@ -15,7 +15,6 @@ import (
 
 	"github.com/infercrane/infercrane/internal/config"
 	"github.com/infercrane/infercrane/internal/dataset"
-	"github.com/infercrane/infercrane/internal/licensereview"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 )
 
@@ -53,11 +52,16 @@ func TestEvaluationSetBuildWritesTheSetLocallyAndRegistersOnlyManifests(t *testi
 		mu.Lock()
 		registered = append(registered, string(body))
 		mu.Unlock()
-		manifest, err := dataset.DecodeManifest(body, licensereview.Default())
+		manifest, err := dataset.DecodeManifest(body)
 		if err != nil {
 			t.Errorf("the CLI sent an invalid manifest: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		// The training side was registered before: its first registration stands.
+		if strings.HasSuffix(manifest.Name, "-train") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"dataset": map[string]any{"content_digest": manifest.ContentDigest, "expires_at": "2027-02-26T09:00:00Z"}, "created": false})
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"dataset": map[string]any{"content_digest": manifest.ContentDigest}, "created": true})
 	}))
@@ -99,7 +103,7 @@ func TestEvaluationSetBuildWritesTheSetLocallyAndRegistersOnlyManifests(t *testi
 			t.Fatalf("a registered manifest holds prompt text: %s", manifest)
 		}
 	}
-	for _, want := range []string{"Task set support-tasks: 32 items, " + set.Digest, "Held out from     2026-11-27T00:09:00Z", "Before it         8 may train", "Registered 2 manifest(s); no prompt or answer was sent.", "--eval-set " + set.Digest, "infercrane evaluation set upload " + setPath} {
+	for _, want := range []string{"Task set support-tasks: 32 items, " + set.Digest, "Held out from     2026-11-27T00:09:00Z", "Before it         8 may train", "Registered 1 manifest(s); no prompt or answer was sent.", "Already registered: sha256:", "Its first registration stands, and so does its expiry (2027-02-26).", "--eval-set " + set.Digest, "infercrane evaluation set upload " + setPath} {
 		if !strings.Contains(output, want) {
 			t.Errorf("output lacks %q:\n%s", want, output)
 		}

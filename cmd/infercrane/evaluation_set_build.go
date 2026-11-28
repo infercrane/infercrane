@@ -16,7 +16,6 @@ import (
 
 	"github.com/infercrane/infercrane/internal/config"
 	"github.com/infercrane/infercrane/internal/dataset"
-	"github.com/infercrane/infercrane/internal/licensereview"
 )
 
 const evaluationSetBuildUsage = "usage: infercrane evaluation set build --traffic FILE --grades FILE --name NAME [--choices A,B,C] [--location local:NAME|s3://...|gs://...|pvc://...] [--train-location URI] [--expires-days 90] [--out DIR] [--register] [--output human|json]"
@@ -98,7 +97,7 @@ func evaluationSetBuildCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	options.Sources = []string{trafficDigest, gradesDigest}
-	build, err := dataset.BuildTaskSet(records, grades, options, licensereview.Default())
+	build, err := dataset.BuildTaskSet(records, grades, options)
 	if err != nil {
 		return err
 	}
@@ -151,7 +150,8 @@ func evaluationSetBuildCommand(ctx context.Context, args []string) error {
 		written = append(written, file.path)
 	}
 
-	var registered []string
+	var registered, kept []string
+	var keptUntil []string
 	if *register {
 		cfg, cfgErr := config.LoadClient()
 		if cfgErr != nil {
@@ -159,19 +159,25 @@ func evaluationSetBuildCommand(ctx context.Context, args []string) error {
 		}
 		for _, manifest := range manifests {
 			var response struct {
-				Dataset struct {
-					ContentDigest string `json:"content_digest"`
-				} `json:"dataset"`
+				Dataset datasetView `json:"dataset"`
+				Created bool        `json:"created"`
 			}
 			if err = controlJSON(ctx, cfg, http.MethodPost, "/api/v1/datasets", "", rawRequestBody(manifest), &response); err != nil {
 				return fmt.Errorf("the files are written, but registering failed: %w", err)
 			}
-			registered = append(registered, response.Dataset.ContentDigest)
+			if response.Created {
+				registered = append(registered, response.Dataset.ContentDigest)
+				continue
+			}
+			// The same set was registered before: its first registration,
+			// and that registration's expiry, stand.
+			kept = append(kept, response.Dataset.ContentDigest)
+			keptUntil = append(keptUntil, datasetExpiry(response.Dataset))
 		}
 	}
 
 	if *output == "json" {
-		result := map[string]any{"files": written, "task_set": build.SetManifest, "report": build.Report, "registered": registered}
+		result := map[string]any{"files": written, "task_set": build.SetManifest, "report": build.Report, "registered": registered, "already_registered": kept}
 		if build.TrainingManifest != nil {
 			result["training"] = build.TrainingManifest
 		}
@@ -194,6 +200,9 @@ func evaluationSetBuildCommand(ctx context.Context, args []string) error {
 	fmt.Printf("\nWrote %s (readable only by you).\n", strings.Join(written, ", "))
 	if len(registered) > 0 {
 		fmt.Printf("Registered %d manifest(s); no prompt or answer was sent.\n", len(registered))
+	}
+	for index, digest := range kept {
+		fmt.Printf("Already registered: %s. Its first registration stands, and so does its expiry (%s).\n", digest, keptUntil[index])
 	}
 	fmt.Printf("\nNext:\n  Keep the set beside your agent (Helm executor.evalSets) and name it in a run:\n    --eval-set %s\n", build.SetManifest.ContentDigest)
 	fmt.Printf("  Or upload it, and InferCrane stores its text:\n    infercrane evaluation set upload %s\n", written[0])

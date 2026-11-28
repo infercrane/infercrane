@@ -14,7 +14,6 @@ import (
 
 	"github.com/infercrane/infercrane/internal/config"
 	"github.com/infercrane/infercrane/internal/dataset"
-	"github.com/infercrane/infercrane/internal/licensereview"
 )
 
 const dataUsage = "usage: infercrane data list | inspect DIGEST | register MANIFEST | delete DIGEST [--output human|json]"
@@ -107,7 +106,7 @@ func dataCommand(ctx context.Context, cfg config.Config, args []string) error {
 			return err
 		}
 		// Check it here first, with the same rules the control plane applies.
-		if _, err = dataset.DecodeManifest(raw, licensereview.Default()); err != nil {
+		if _, err = dataset.DecodeManifest(raw); err != nil {
 			return err
 		}
 		var response struct {
@@ -120,11 +119,12 @@ func dataCommand(ctx context.Context, cfg config.Config, args []string) error {
 		if *output == "json" {
 			return printJSON(response)
 		}
-		title := "Registered"
 		if !response.Created {
-			title = "Already registered"
+			fmt.Printf("Already registered %s (%s, %d records), %s. Its first registration stands, and so does its expiry (%s). No text was sent.\n",
+				response.Dataset.Name, response.Dataset.Kind, response.Dataset.Records, response.Dataset.ContentDigest, datasetExpiry(response.Dataset))
+			return nil
 		}
-		fmt.Printf("%s %s (%s, %d records), %s. No text was sent.\n", title, response.Dataset.Name, response.Dataset.Kind, response.Dataset.Records, response.Dataset.ContentDigest)
+		fmt.Printf("Registered %s (%s, %d records), %s. No text was sent.\n", response.Dataset.Name, response.Dataset.Kind, response.Dataset.Records, response.Dataset.ContentDigest)
 		return nil
 	default:
 		return errors.New(dataUsage)

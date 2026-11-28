@@ -17,10 +17,10 @@ This page is partly built. Licences below were read from the datasets' Hugging F
 
 | Part | State |
 |---|---|
-| The manifest and its checks (`internal/dataset`), and the reviewed licences they use (`internal/licensereview`) | Built |
+| The manifest and its checks (`internal/dataset`), for your own content | Built |
 | A task set from your own traffic, with a held-out split and an overlap check: [Evals from your own traffic](/features/evals-from-your-traffic) | Built |
 | Registering, listing, inspecting, and deleting sets by manifest (`/api/v1/datasets`, `infercrane data`) | Built |
-| Capture from an endpoint, retention enforced by the agent, deletion receipts, the open dataset catalog file and its download job, the screen | Planned |
+| Capture from an endpoint, retention enforced by the agent, deletion receipts, open datasets with reviewed licences, the open dataset catalog file and its download job, the screen | Planned |
 
 ## Two rules
 
@@ -67,15 +67,15 @@ A graded set or task set is never trained on. The manifest check refuses `traini
 }
 ```
 
-`dataset.DecodeManifest` refuses unknown fields and anything over 64 KiB, so a manifest cannot carry
-text. Every field is an identifier, a count, a digest, a licence, or a time.
+`dataset.DecodeManifest` refuses unknown fields and anything over 64 KiB. Its fields are names,
+counts, digests, the licence identifier, times, and locations of at most 512 characters; it has no
+field for prompts or answers.
 
 | Field | Rule |
 |---|---|
-| `location.kind` | `customer-volume` (`pvc://NAMESPACE/CLAIM/PATH`), `customer-bucket` (`s3://` or `gs://`), `agent-local` (`local:NAME`, the agent's local eval sets), or `hugging-face` (`OWNER/NAME` pinned to a 40-character commit) |
-| `origin` | Open datasets only: the Hugging Face repository and commit the copy came from |
+| `location.kind` | `customer-volume` (`pvc://NAMESPACE/CLAIM/PATH`), `customer-bucket` (`s3://` or `gs://`), `agent-local` (`local:NAME`, the agent's local eval sets), or `hugging-face` (your repository, `OWNER/NAME` pinned to a 40-character commit) |
 | `content_digest` | The sha256 of the set's bytes as stored; it names the set in proofs and reports |
-| `license.spdx` | `LicenseRef-Customer-Owned` for your content; for an open dataset an SPDX identifier, the URL it was read from, and the date |
+| `license.spdx` | `LicenseRef-Customer-Owned`: only your own content is registered today |
 | `authorship` | Who wrote the text: `people`, `models`, `mixed`, or `unknown`, and each generating model with its terms |
 | `consent` | Captures and sets derived from them: the endpoint, the capture, when it was turned on, and the sample rate |
 | `expires_at` | Required for your content (see [Retention](#retention)) |
@@ -83,42 +83,20 @@ text. Every field is an identifier, a count, a digest, a licence, or a time.
 
 ### Who wrote the content
 
-Text written by a model carries that model's terms. The check applies them:
+Text written by a model carries that model's terms:
 
 - A set written by a closed API's model (terms `closed-api`) may train only when **you** record
   that your agreement allows it (`training_allowed` on that generator). InferCrane never makes that
-  call for you, and never for an open dataset: an open dataset written by a closed API is
-  evaluation only.
-- A model with an open licence may generate training text when its licence is on the training list
-  below.
-- `unknown` authorship never trains.
+  call for you.
+- Text from a model with an open licence names that licence's identifier. Checking that the licence
+  allows training on the model's answers comes with the reviewed licences (planned).
 
-### Licences an open dataset may carry
+### Open datasets (planned)
 
-Licences are data: the check looks each one up in the reviewed licences (`internal/licensereview`,
-`reviewed-licenses.json`). Each entry records the URL and date its text was read, what it was
-reviewed for (serving model weights, training on a model's answers, training on a dataset, evaluating
-on one), and its obligations in plain words, for example attribution. Code never judges a licence; a
-licence is added only by a review that reads its text. Serving model weights is reviewed for the same
-licences the checkpoint catalog approves, and a test keeps the two equal. The built-in review today:
-
-| Reviewed for | Licences |
-|---|---|
-| Training and evaluation | Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, CC0-1.0, CC-BY-4.0, ODC-BY-1.0 |
-| Evaluation only | CC-BY-SA-3.0, CC-BY-SA-4.0 (whether share-alike reaches model weights is unsettled) |
-| Not reviewed, so never used | non-commercial licences (any `-NC-`), no licence, `other`, `unknown`, and anything else until a review adds it |
-
-Text written by a model may train only when that model's licence is reviewed for training on its
-answers, or, for a closed API, when you record that your agreement allows it.
-
-Some model licences are read and recorded but admitted for no use yet: GLM-5.3's, MiniMax's
-community licence, the Llama 4, 3.3, and 3.1 community licences, and Qwen Community 1.0. Each entry
-records its obligations and what its text says about three cases: serving the model in your own
-account, a hosted API run by InferCrane, and publishing benchmark outputs. Each case is allowed,
-allowed with conditions, needs the licensor's agreement, not allowed, or unknown with the unclear
-words quoted. The Llama entries also record what each version's Acceptable Use Policy says, read
-at the same commit as its licence. The readings serve InferCrane's own decisions; they are not legal
-advice.
+Registering an open dataset needs a reviewed reading of its licence: what it allows for training and
+for evaluation, quoting the clause that says so. That review is not part of this release, so the
+manifest check accepts your own content only (`traffic_capture` or `customer_file`) and refuses
+`open_dataset`.
 
 ## Capture from your traffic (planned)
 
@@ -143,7 +121,8 @@ redacted counts, and a digest of the record IDs. No text.
 A manifest of your own content must name its expiry, and the checks refuse one beyond its limit
 (built). The limit counts from the creation time the manifest states and again from the control
 plane's own time when it registers the manifest, so a manifest dated in the future or past cannot
-extend it. Deleting expired files is planned for the agent; until then they are yours to delete.
+extend it. Deleting a registration and registering the set again starts a new window from the new
+registration. Deleting expired files is planned for the agent; until then they are yours to delete.
 
 | What | Default | Limit |
 |---|---|---|
@@ -184,7 +163,8 @@ For sets cut from your traffic, the build does all three (built):
 - **Overlap.** Requests whose user-visible words (system prompts left out) are an item's, share a run
   of 13 words with one, or hold a whole item of 4 to 12 words are removed from the training side.
   Counts only. Not found: an item asked again in other words, an item of 3 words or fewer inside a
-  longer request, and a short request that is only part of a longer item.
+  longer request, a short request that is only part of a longer item, and an item's text inside
+  another request's system prompt.
 
 For a model trained on other data, its training sets will be compared with the proof set the same
 way before the proof (planned): any exact overlap, or near overlap above 1% of the proof set, makes
@@ -198,33 +178,34 @@ Each entry is reviewed before anyone can use it: the licence on the card and in 
 who wrote the content and that model's terms, personal data, commercial use, gating terms, and a
 pinned commit. A download job in your account copies a pinned commit into your storage.
 
-First review, read 2026-11-26:
+Candidates, read from their cards on 2026-11-26. Which uses each licence allows is decided with the
+reviewed licences (planned), quoting the clause that allows it; nothing here is a verdict yet:
 
-| Dataset | Commit | Card licence | Written by | Verdict |
-|---|---|---|---|---|
-| `OpenAssistant/oasst1` | `fdf72ae0827c` | Apache-2.0 | people | Training and evaluation |
-| `OpenAssistant/oasst2` | `179dd21fc551` | Apache-2.0 | people | Training and evaluation |
-| `openai/gsm8k` | `740312add88f` | MIT | people | Training (train split) and evaluation (test split) |
-| `cais/mmlu` | `c30699e8356d` | MIT | people | Evaluation: kept as a guard, never trained on |
-| `google/IFEval` | `966cd89545d6` | Apache-2.0 | people | Evaluation |
-| `openai/openai_humaneval` | `7dce6050a7d6` | MIT | people | Evaluation |
-| `TIGER-Lab/MMLU-Pro` | `b189ec765aa7` | MIT | mixed: options added by a closed API's model | Evaluation only |
-| `databricks/databricks-dolly-15k` | `bdd27f4d94b9` | CC-BY-SA-3.0 | people | Evaluation only (share-alike) |
-| `HuggingFaceH4/ultrachat_200k` | `8049631c405a` | MIT | a closed API's model | Evaluation only |
-| `Open-Orca/SlimOrca` | `ce9ed009ef32` | MIT | a closed API's model | Evaluation only |
-| `allenai/tulu-3-sft-mixture` | `b14afda60f1b` | ODC-BY-1.0 | mixed; subsets carry their own licences | Needs review, subset by subset |
-| `gorilla-llm/Berkeley-Function-Calling-Leaderboard` | `61fc0608cfd8` | Apache-2.0 | not read | Needs review |
-| `glaiveai/glaive-function-calling-v2` | `e7f4b6456019` | Apache-2.0 | models, not named on the card | Needs review |
-| `Salesforce/xlam-function-calling-60k` | `26d14ebfe18b` | CC-BY-4.0 | models; gated by an agreement | Needs review |
-| `nvidia/Nemotron-Post-Training-Dataset-v2` | `5c89e01dd720` | CC-BY-4.0 | models; gated by an agreement | Needs review |
-| `HuggingFaceTB/smoltalk` | `5feaf2fd3ffc` | none in the card's metadata | not read | Needs review |
-| `HuggingFaceH4/MATH-500` | `6e4ed1a2a79a` | none in the card's metadata | people | Needs review |
-| `allenai/WildChat-1M` | `7d6490e46228` | ODC-BY-1.0 | real users' chats with a closed API | Excluded: personal data and closed-API answers |
-| `lmsys/lmsys-chat-1m` | `200748d9d3cd` | none; gated by an agreement | real users' chats | Excluded |
-| `anon8231489123/ShareGPT_Vicuna_unfiltered` | `192ab2185289` | Apache-2.0 on the card | conversations collected from a closed API's share pages | Excluded: scraped |
-| `teknium/OpenHermes-2.5` | `b82037821055` | none on the card | models | Excluded: no licence |
-| `tatsu-lab/alpaca` | `dce01c9b08f8` | CC-BY-NC-4.0 | a closed API's model | Excluded: non-commercial |
-| `HuggingFaceH4/no_robots` | `e6f9a4ac5c37` | CC-BY-NC-4.0 | people | Excluded: non-commercial |
+| Dataset | Commit | Card licence | Written by |
+|---|---|---|---|
+| `OpenAssistant/oasst1` | `fdf72ae0827c` | Apache-2.0 | people |
+| `OpenAssistant/oasst2` | `179dd21fc551` | Apache-2.0 | people |
+| `openai/gsm8k` | `740312add88f` | MIT | people |
+| `cais/mmlu` | `c30699e8356d` | MIT | people |
+| `google/IFEval` | `966cd89545d6` | Apache-2.0 | people |
+| `openai/openai_humaneval` | `7dce6050a7d6` | MIT | people |
+| `TIGER-Lab/MMLU-Pro` | `b189ec765aa7` | MIT | mixed: options added by a closed API's model |
+| `databricks/databricks-dolly-15k` | `bdd27f4d94b9` | CC-BY-SA-3.0 | people |
+| `HuggingFaceH4/ultrachat_200k` | `8049631c405a` | MIT | a closed API's model |
+| `Open-Orca/SlimOrca` | `ce9ed009ef32` | MIT | a closed API's model |
+| `allenai/tulu-3-sft-mixture` | `b14afda60f1b` | ODC-BY-1.0 | mixed; subsets carry their own licences |
+| `gorilla-llm/Berkeley-Function-Calling-Leaderboard` | `61fc0608cfd8` | Apache-2.0 | not read |
+| `glaiveai/glaive-function-calling-v2` | `e7f4b6456019` | Apache-2.0 | models, not named on the card |
+| `Salesforce/xlam-function-calling-60k` | `26d14ebfe18b` | CC-BY-4.0 | models; gated by an agreement |
+| `nvidia/Nemotron-Post-Training-Dataset-v2` | `5c89e01dd720` | CC-BY-4.0 | models; gated by an agreement |
+| `HuggingFaceTB/smoltalk` | `5feaf2fd3ffc` | none in the card's metadata | not read |
+| `HuggingFaceH4/MATH-500` | `6e4ed1a2a79a` | none in the card's metadata | people |
+| `allenai/WildChat-1M` | `7d6490e46228` | ODC-BY-1.0 | real users' chats with a closed API |
+| `lmsys/lmsys-chat-1m` | `200748d9d3cd` | none; gated by an agreement | real users' chats |
+| `anon8231489123/ShareGPT_Vicuna_unfiltered` | `192ab2185289` | Apache-2.0 on the card | conversations collected from a closed API's share pages |
+| `teknium/OpenHermes-2.5` | `b82037821055` | none on the card | models |
+| `tatsu-lab/alpaca` | `dce01c9b08f8` | CC-BY-NC-4.0 | a closed API's model |
+| `HuggingFaceH4/no_robots` | `e6f9a4ac5c37` | CC-BY-NC-4.0 | people |
 
 Commits are shortened here; the catalog will pin the full 40 characters. A gated dataset's agreement is
 accepted by you, never by InferCrane.
@@ -235,8 +216,7 @@ The `datasets` table (built) holds one registration per tenant and content diges
 record count, the validated manifest and its digest without its dates, the expiry, who registered
 it, and when. Registering the same set rebuilt with new dates returns the first registration;
 registering another manifest for the same content is refused rather than replacing the first. A
-manifest's locations and licence URL are at most 512 characters, and a licence URL carries no user or
-query, so a manifest cannot carry a set's text. A run references a set by its content digest.
+run references a set by its content digest.
 
 Eval sets uploaded with `infercrane evaluation set upload` are the exception: their text is stored
 in InferCrane's database (`quality_eval_sets`) because the control plane's check sends them. A

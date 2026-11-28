@@ -3567,16 +3567,9 @@
           "license": {
             "additionalProperties": false,
             "properties": {
-              "read_on": {
-                "format": "date",
-                "type": "string"
-              },
-              "source": {
-                "format": "uri",
-                "type": "string"
-              },
               "spdx": {
-                "description": "LicenseRef-Customer-Owned for your own content, else a reviewed licence.",
+                "const": "LicenseRef-Customer-Owned",
+                "description": "Your own content. Open datasets are not registered yet.",
                 "type": "string"
               }
             },
@@ -3618,35 +3611,6 @@
             "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$",
             "type": "string"
           },
-          "origin": {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {
-                "enum": [
-                  "customer-volume",
-                  "customer-bucket",
-                  "agent-local",
-                  "hugging-face"
-                ],
-                "type": "string"
-              },
-              "revision": {
-                "description": "A Hugging Face location's commit.",
-                "pattern": "^[0-9a-f]{40}$",
-                "type": "string"
-              },
-              "uri": {
-                "description": "pvc://NAMESPACE/CLAIM/PATH, s3:// or gs://, local:NAME, or OWNER/NAME.",
-                "maxLength": 512,
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "uri"
-            ],
-            "type": "object"
-          },
           "records": {
             "maximum": 10000000,
             "minimum": 1,
@@ -3659,8 +3623,7 @@
           "source": {
             "enum": [
               "traffic_capture",
-              "customer_file",
-              "open_dataset"
+              "customer_file"
             ],
             "type": "string"
           },

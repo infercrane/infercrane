@@ -12,7 +12,6 @@ import (
 
 	"github.com/infercrane/infercrane/internal/dataset"
 	"github.com/infercrane/infercrane/internal/domain"
-	"github.com/infercrane/infercrane/internal/licensereview"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 )
 
@@ -50,7 +49,7 @@ func (a API) registerDataset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "dataset_manifest_too_large", "a dataset manifest is at most 64 KiB")
 		return
 	}
-	manifest, err := dataset.DecodeManifest(raw, licensereview.Default())
+	manifest, err := dataset.DecodeManifest(raw)
 	if err == nil {
 		// Retention counts from the control plane's clock, not from the
 		// creation time the manifest states.

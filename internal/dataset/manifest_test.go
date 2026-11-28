@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/infercrane/infercrane/internal/licensereview"
 )
 
 var created = time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC)
@@ -27,19 +25,6 @@ func capturedPrompts() Manifest {
 	}
 }
 
-func openGSM8K() Manifest {
-	return Manifest{
-		Schema: SchemaV1, Name: "gsm8k-train-3000", Version: "seed-20261126",
-		Kind: KindPrompts, Source: SourceOpen, Uses: []Use{UseTraining},
-		Location:      Location{Kind: LocationVolume, URI: "pvc://inference/datasets/gsm8k/train-3000"},
-		Origin:        &Location{Kind: LocationHuggingFace, URI: "openai/gsm8k", Revision: "740312add88f781978c0658806c59bc2815b9866"},
-		ContentDigest: digest, Records: 3000, Bytes: 1 << 20,
-		License:    License{SPDX: "MIT", Source: "https://huggingface.co/datasets/openai/gsm8k", ReadOn: "2026-11-26"},
-		Authorship: Authorship{WrittenBy: WrittenByPeople},
-		CreatedAt:  created,
-	}
-}
-
 func TestValidManifests(t *testing.T) {
 	agentLocal := capturedPrompts()
 	agentLocal.Kind, agentLocal.Source, agentLocal.Uses, agentLocal.Consent = KindGraded, SourceFile, []Use{UseEvaluation}, nil
@@ -53,28 +38,27 @@ func TestValidManifests(t *testing.T) {
 	closedAPIAllowed.Kind, closedAPIAllowed.Source, closedAPIAllowed.Consent = KindPairs, SourceFile, nil
 	closedAPIAllowed.Authorship = Authorship{WrittenBy: WrittenByMixed, Generators: []Generator{{Model: "gpt-4.1-mini", Terms: TermsClosedAPI, TrainingAllowed: true}}}
 
-	shareAlikeForEvaluation := openGSM8K()
-	shareAlikeForEvaluation.Uses, shareAlikeForEvaluation.Kind = []Use{UseEvaluation}, KindPrompts
-	shareAlikeForEvaluation.License.SPDX = "CC-BY-SA-3.0"
+	closedAPIForEvaluation := capturedPrompts()
+	closedAPIForEvaluation.Uses = []Use{UseEvaluation}
+	closedAPIForEvaluation.Authorship = Authorship{WrittenBy: WrittenByModels, Generators: []Generator{{Model: "gpt-3.5-turbo", Terms: TermsClosedAPI}}}
 
-	closedAPIOpenForEvaluation := openGSM8K()
-	closedAPIOpenForEvaluation.Uses = []Use{UseEvaluation}
-	closedAPIOpenForEvaluation.Authorship = Authorship{WrittenBy: WrittenByModels, Generators: []Generator{{Model: "gpt-3.5-turbo", Terms: TermsClosedAPI}}}
-
-	openModelWritten := openGSM8K()
+	openModelWritten := capturedPrompts()
 	openModelWritten.Authorship = Authorship{WrittenBy: WrittenByModels, Generators: []Generator{{Model: "Qwen/Qwen3-8B", Terms: "Apache-2.0"}}}
+
+	privateRepository := capturedPrompts()
+	privateRepository.Kind, privateRepository.Source, privateRepository.Uses, privateRepository.Consent = KindTask, SourceFile, []Use{UseEvaluation}, nil
+	privateRepository.Location = Location{Kind: LocationHuggingFace, URI: "acme/support-tasks", Revision: "740312add88f781978c0658806c59bc2815b9866"}
 
 	for name, manifest := range map[string]Manifest{
 		"captured prompts for training":        capturedPrompts(),
 		"graded set beside the agent":          agentLocal,
 		"capture within 30 days":               capture,
 		"closed API text the customer allowed": closedAPIAllowed,
-		"open dataset for training":            openGSM8K(),
-		"share-alike set for evaluation":       shareAlikeForEvaluation,
-		"open closed-API text for evaluation":  closedAPIOpenForEvaluation,
-		"open text written by an open model":   openModelWritten,
+		"closed API text for evaluation":       closedAPIForEvaluation,
+		"text written by an open model":        openModelWritten,
+		"a task set in a private repository":   privateRepository,
 	} {
-		if err := manifest.Validate(licensereview.Default()); err != nil {
+		if err := manifest.Validate(); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -89,7 +73,7 @@ func TestRefusedManifests(t *testing.T) {
 		"evaluation set trained on": {base: capturedPrompts, want: "never trained on", edit: func(m *Manifest) {
 			m.Kind = KindGraded
 		}},
-		"task set trained on": {base: openGSM8K, want: "never trained on", edit: func(m *Manifest) {
+		"task set trained on": {base: capturedPrompts, want: "never trained on", edit: func(m *Manifest) {
 			m.Kind, m.Uses = KindTask, []Use{UseEvaluation, UseTraining}
 		}},
 		"repeated use": {base: capturedPrompts, want: "repeated use", edit: func(m *Manifest) {
@@ -122,45 +106,17 @@ func TestRefusedManifests(t *testing.T) {
 		"file named a capture": {base: capturedPrompts, want: "not a capture", edit: func(m *Manifest) {
 			m.Source = SourceFile
 		}},
-		"open dataset not pinned": {base: openGSM8K, want: "40-character commit", edit: func(m *Manifest) {
-			m.Origin.Revision = "main"
+		"an open dataset": {base: capturedPrompts, want: "open datasets are not registered yet", edit: func(m *Manifest) {
+			m.Source, m.Consent = "open_dataset", nil
 		}},
-		"open dataset without origin": {base: openGSM8K, want: "origin", edit: func(m *Manifest) {
-			m.Origin = nil
-		}},
-		"open dataset licence read from http": {base: openGSM8K, want: "https URL", edit: func(m *Manifest) {
-			m.License.Source = "http://huggingface.co/datasets/openai/gsm8k"
-		}},
-		"open dataset without read date": {base: openGSM8K, want: "date it was read", edit: func(m *Manifest) {
-			m.License.ReadOn = "26 Nov"
-		}},
-		"non-commercial licence": {base: openGSM8K, want: "not reviewed for dataset-evaluation", edit: func(m *Manifest) {
-			m.Uses, m.License.SPDX = []Use{UseEvaluation}, "CC-BY-NC-4.0"
-		}},
-		"share-alike licence for training": {base: openGSM8K, want: "not reviewed for dataset-training", edit: func(m *Manifest) {
-			m.License.SPDX = "CC-BY-SA-4.0"
-		}},
-		"unknown licence": {base: openGSM8K, want: "not reviewed for", edit: func(m *Manifest) {
-			m.License.SPDX = "other"
-		}},
-		"open dataset by unknown authors for training": {base: openGSM8K, want: "authors are unknown", edit: func(m *Manifest) {
-			m.Authorship = Authorship{WrittenBy: WrittenByUnknown}
-		}},
-		"open closed-API text for training": {base: openGSM8K, want: "evaluation only", edit: func(m *Manifest) {
-			m.Authorship = Authorship{WrittenBy: WrittenByModels, Generators: []Generator{{Model: "gpt-4", Terms: TermsClosedAPI}}}
-		}},
-		"open dataset claiming the customer's decision": {base: openGSM8K, want: "never recorded for an open dataset", edit: func(m *Manifest) {
-			m.Uses = []Use{UseEvaluation}
-			m.Authorship = Authorship{WrittenBy: WrittenByModels, Generators: []Generator{{Model: "gpt-4", Terms: TermsClosedAPI, TrainingAllowed: true}}}
-		}},
-		"models without generators": {base: openGSM8K, want: "generating models", edit: func(m *Manifest) {
+		"models without generators": {base: capturedPrompts, want: "generating models", edit: func(m *Manifest) {
 			m.Authorship = Authorship{WrittenBy: WrittenByModels}
 		}},
 		"training_allowed on open terms": {base: capturedPrompts, want: "closed API's terms only", edit: func(m *Manifest) {
 			m.Authorship = Authorship{WrittenBy: WrittenByModels, Generators: []Generator{{Model: "Qwen/Qwen3-8B", Terms: "Apache-2.0", TrainingAllowed: true}}}
 		}},
-		"customer content with an origin": {base: capturedPrompts, want: "only an open dataset", edit: func(m *Manifest) {
-			m.Origin = &Location{Kind: LocationHuggingFace, URI: "openai/gsm8k", Revision: "740312add88f781978c0658806c59bc2815b9866"}
+		"repository not pinned": {base: capturedPrompts, want: "40-character commit", edit: func(m *Manifest) {
+			m.Location = Location{Kind: LocationHuggingFace, URI: "acme/support-tasks", Revision: "main"}
 		}},
 		"bucket outside s3 or gs": {base: capturedPrompts, want: "s3:// or gs://", edit: func(m *Manifest) {
 			m.Location.URI = "https://acme-ml.s3.amazonaws.com/prompts"
@@ -180,7 +136,7 @@ func TestRefusedManifests(t *testing.T) {
 		"no records": {base: capturedPrompts, want: "content digest", edit: func(m *Manifest) {
 			m.Records = 0
 		}},
-		"expires before created": {base: openGSM8K, want: "expires before", edit: func(m *Manifest) {
+		"expires before created": {base: capturedPrompts, want: "expires before", edit: func(m *Manifest) {
 			m.ExpiresAt = created.Add(-time.Hour)
 		}},
 		"unknown source": {base: capturedPrompts, want: "source must be", edit: func(m *Manifest) {
@@ -199,7 +155,7 @@ func TestRefusedManifests(t *testing.T) {
 	for name, test := range cases {
 		manifest := test.base()
 		test.edit(&manifest)
-		err := manifest.Validate(licensereview.Default())
+		err := manifest.Validate()
 		if err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: got %v, want an error containing %q", name, err, test.want)
 		}
@@ -211,7 +167,7 @@ func TestDecodeManifestHoldsNoText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := DecodeManifest(raw, licensereview.Default())
+	decoded, err := DecodeManifest(raw)
 	if err != nil {
 		t.Fatalf("round trip: %v", err)
 	}
@@ -225,46 +181,43 @@ func TestDecodeManifestHoldsNoText(t *testing.T) {
 	}
 	fields["sample_prompts"] = []string{"My invoice shows two charges."}
 	withText, _ := json.Marshal(fields)
-	if _, err := DecodeManifest(withText, licensereview.Default()); err == nil || !strings.Contains(err.Error(), "unknown field") {
+	if _, err := DecodeManifest(withText); err == nil || !strings.Contains(err.Error(), "unknown field") {
 		t.Fatalf("a manifest carrying text must be refused, got %v", err)
 	}
 
-	if _, err := DecodeManifest(append(append([]byte(nil), raw...), raw...), licensereview.Default()); err == nil {
+	if _, err := DecodeManifest(append(append([]byte(nil), raw...), raw...)); err == nil {
 		t.Fatal("two manifests in one body must be refused")
 	}
-	if _, err := DecodeManifest(make([]byte, MaxManifestBytes+1), licensereview.Default()); err == nil || !strings.Contains(err.Error(), "exceeds") {
+	if _, err := DecodeManifest(make([]byte, MaxManifestBytes+1)); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("an oversized manifest must be refused, got %v", err)
 	}
 
-	open, _ := json.Marshal(openGSM8K())
-	if strings.Contains(string(open), "expires_at") {
-		t.Fatalf("an open dataset without expiry must not write a zero expiry: %s", open)
+	unset := capturedPrompts()
+	unset.ExpiresAt = time.Time{}
+	if body, _ := json.Marshal(unset); strings.Contains(string(body), "expires_at") {
+		t.Fatalf("a manifest without expiry must not write a zero one: %s", body)
+	}
+	for _, field := range []string{`"origin":{}`, `"license":{"spdx":"MIT","source":"https://example.com/my invoice"}`} {
+		withField := strings.Replace(string(raw), `"license":{"spdx":"LicenseRef-Customer-Owned"}`, `"license":{"spdx":"LicenseRef-Customer-Owned"},`+field, 1)
+		if field[1] == 'l' {
+			withField = strings.Replace(string(raw), `"license":{"spdx":"LicenseRef-Customer-Owned"}`, field, 1)
+		}
+		if _, err := DecodeManifest([]byte(withField)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+			t.Fatalf("%s must be refused as an unknown field, got %v", field, err)
+		}
 	}
 }
 
-func TestLocationsAndLicenceURLsCannotCarryText(t *testing.T) {
-	reviewed := licensereview.Default()
+func TestALocationIsAtMost512Characters(t *testing.T) {
 	atLimit := capturedPrompts()
 	atLimit.Location.URI = "s3://acme-ml/" + strings.Repeat("a", MaxLocationBytes-len("s3://acme-ml/"))
-	if err := atLimit.Validate(reviewed); err != nil {
+	if err := atLimit.Validate(); err != nil {
 		t.Fatalf("a bucket path of %d characters: %v", MaxLocationBytes, err)
 	}
 	over := capturedPrompts()
 	over.Location.URI = atLimit.Location.URI + "b"
-	if err := over.Validate(reviewed); err == nil || !strings.Contains(err.Error(), "at most 512 characters") {
+	if err := over.Validate(); err == nil || !strings.Contains(err.Error(), "at most 512 characters") {
 		t.Fatalf("a bucket path over the limit: %v", err)
-	}
-	for name, source := range map[string]string{
-		"user":        "https://reader:secret@huggingface.co/datasets/openai/gsm8k",
-		"query":       "https://huggingface.co/datasets/openai/gsm8k?note=My+invoice+shows+two+charges",
-		"empty query": "https://huggingface.co/datasets/openai/gsm8k?",
-		"too long":    "https://huggingface.co/" + strings.Repeat("x", MaxLocationBytes),
-	} {
-		manifest := openGSM8K()
-		manifest.License.Source = source
-		if err := manifest.Validate(reviewed); err == nil || !strings.Contains(err.Error(), "without a user or a query") {
-			t.Errorf("%s: %v", name, err)
-		}
 	}
 }
 
@@ -283,23 +236,25 @@ func TestRegistrationCountsRetentionFromTheControlPlanesClock(t *testing.T) {
 	future.CreatedAt, future.ExpiresAt = now.Add(10*time.Minute), now.Add(20*24*time.Hour)
 	expired := capturedPrompts()
 	expired.CreatedAt, expired.ExpiresAt = now.Add(-400*24*time.Hour), now.Add(-40*24*time.Hour)
+	// A build on a clock a few minutes ahead keeps its full limit.
 	ahead := capture
 	ahead.CreatedAt, ahead.ExpiresAt = now.Add(4*time.Minute), now.Add(4*time.Minute+30*24*time.Hour)
+	if err := ahead.CheckRegistration(now); err != nil {
+		t.Fatalf("a capture made on a clock 4 minutes ahead: %v", err)
+	}
+	beyond := capture
+	beyond.ExpiresAt = now.Add(30*24*time.Hour + 6*time.Minute)
 	for name, test := range map[string]struct {
 		manifest Manifest
 		want     string
 	}{
-		"made after now":                       {future, "made after the control plane's time"},
-		"already expired":                      {expired, "already expired"},
-		"a capture 30 days from a clock ahead": {ahead, "at most 30 days from its registration"},
+		"made after now":  {future, "made after the control plane's time"},
+		"already expired": {expired, "already expired"},
+		"a capture past 30 days by the server's clock": {beyond, "at most 30 days from its registration, by the control plane's clock"},
 	} {
 		if err := test.manifest.CheckRegistration(now); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: %v", name, err)
 		}
-	}
-	open := openGSM8K()
-	if err := open.CheckRegistration(now); err != nil {
-		t.Fatalf("an open dataset has no customer retention: %v", err)
 	}
 }
 
