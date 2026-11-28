@@ -145,7 +145,7 @@ results.
 | Result | Status |
 |---|---|
 | A speculation draft trained on chat traffic served **54% more output** at one request at a time and **13% more** at 32 at once on Qwen3-8B FP8, one NVIDIA H100, confirmed on a second, with answers held within 1 point. One model, one GPU type, chat traffic; read [the disclosures](/features/trained-drafts). | Lab-proven, coming to InferCrane |
-| On an NVIDIA L4 at 32 requests at once, both drafts were **slower** than no speculation, so speculation stays off there. ([receipt](/features/trained-drafts)) | Measured |
+| On an NVIDIA L4 at 32 requests at once, both drafts were **slower** than no speculation (−3% and −7%), on both machines for the trained draft, so speculation stays off there. ([receipt](/features/trained-drafts)) | Measured |
 | The publisher's documented speculation setting served **32.1% more output** on Qwen3.8-27B FP8 at 32 requests at once on one H100, and **33.1% more** on two fresh servers; p95 time to first token was 31.4% worse on the fresh servers. ([receipt](/testing/qwen38-27b-fp8-h100-campaign-2026-11-23)) | Measured; proposed, not activated |
 | FP8 weights with an FP8 KV cache served **62% to 159% more output** on Qwen3-8B on an NVIDIA L4, but lost 1.10 points on 1,000 graded tasks, so the change was **refused**. ([receipt](/testing/qwen3-8b-fp8-l4-confirmation-2026-11-26); [published FP8 checkpoints](/testing/qwen3-8b-fp8-checkpoints-l4-2026-11-26)) | Refused |
 | A September screen measured **1.72×** from one speculation setting on synthetic prompts. Re-run on real text with three fresh servers per setup, the same change ranged from 22% slower to 68% faster. ([receipt](/testing/qwen38-27b-fp8-h200-rerun-2026-11-23)) | **Withdrawn** and re-measured |
