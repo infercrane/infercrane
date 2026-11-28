@@ -311,9 +311,9 @@ type startCandidate struct {
 
 // planStart answers a Start request. It sizes every starting setup that
 // matches the requested model and GPU, keeps those that hold the workload in
-// memory, and orders them: within budget, then meeting the latency target,
-// then measured before documented, then by known monthly cost, then
-// popularity. The first is suggested and the next two, from other models
+// memory, and orders them: priced before unpriced, then within budget, then
+// meeting the latency target, then measured before documented, then by known
+// monthly cost, then popularity. The first is suggested and the next two, from other models
 // when no model was named, are alternatives. The suggested setup also
 // becomes the plan's configuration, so its deployment draft is the plan's.
 func (p Planner) planStart(result Plan, request Request) (Plan, error) {
@@ -740,6 +740,17 @@ func startLess(a, b Setup) bool {
 			}
 		}
 		return len(order)
+	}
+	// A setup with a price comes first: one without a current price on the
+	// chosen cloud is often one the cloud does not offer.
+	priced := func(cost MonthlyCost) int {
+		if cost.State == CostCurrent || cost.State == CostNotShown {
+			return 0
+		}
+		return 1
+	}
+	if x, y := priced(a.Cost.PerMonth), priced(b.Cost.PerMonth); x != y {
+		return x < y
 	}
 	if x, y := rank(a.Fit.Budget.State, FitFits, FitUnknown, FitOver), rank(b.Fit.Budget.State, FitFits, FitUnknown, FitOver); x != y {
 		return x < y

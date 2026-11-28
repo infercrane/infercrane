@@ -223,6 +223,12 @@ func TestStartNeverGuessesACost(t *testing.T) {
 	if !over {
 		t.Fatalf("no alternative says it is over budget: %+v", plan.Start.Alternatives)
 	}
+	// A priced setup over budget comes before one with no price on the
+	// chosen cloud, which the cloud may not offer.
+	plan, _ = startPlanner(t).Plan(Request{Provider: "runpod", Workload: chat(8, 800, 300), MonthlyBudgetUSD: budget(100)})
+	if suggested := plan.Start.Suggested; suggested.Cost.PerMonth.State != CostCurrent || suggested.Fit.Budget.State != FitOver || suggested.GPU == "A10G" {
+		t.Fatalf("an unpriced setup came first: %+v", suggested)
+	}
 }
 
 // "I use a closed model today" leads to the migration Proof, with no guessed
