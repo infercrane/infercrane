@@ -1,0 +1,50 @@
+name: Qualification report
+description: Report what happened when you ran InferCrane on your own hardware, engine, and model
+title: "[Qualification]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A report like this adds a tuple to the supported list, or shows where it fails. Remove
+        credentials, prompts, model responses, private endpoint URLs, and customer data first.
+  - type: input
+    id: version
+    attributes:
+      label: InferCrane version
+      description: Run `infercrane version` or give the exact commit.
+      placeholder: v2.1.0 or commit SHA
+    validations:
+      required: true
+  - type: textarea
+    id: tuple
+    attributes:
+      label: What you ran
+      description: Model and revision, engine and version, GPU type and count, and the provider or cluster (for example Amazon EKS 1.36 with the VPC CNI).
+      placeholder: |
+        Model: Qwen/Qwen3-8B @ b968826d
+        Engine: vLLM 0.34.0
+        GPU: 1 x NVIDIA L4
+        Cluster: Amazon EKS 1.36
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Result per step
+      description: For each step you ran (install, deploy, agent, optimization run, rollout, removal), say passed, failed, or not run, with the command.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Content-free evidence
+      description: Paste or attach `infercrane optimize report RUN_ID --output json`, a Proof Report, or the relevant operation events. No prompts or answers.
+      render: json
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety check
+      options:
+        - label: This report contains no vulnerability, credential, prompt, model response, private endpoint, or customer data.
+          required: true

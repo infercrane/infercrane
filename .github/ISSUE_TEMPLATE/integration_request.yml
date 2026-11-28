@@ -1,0 +1,31 @@
+name: Integration request
+description: Use InferCrane with a serving stack, gateway, or cloud it doesn't cover yet
+title: "[Integration]: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: stack
+    attributes:
+      label: Stack
+      description: The system and its version, for example AIBrix 0.8, llm-d, NVIDIA Dynamo, KServe, a gateway, or a cloud.
+    validations:
+      required: true
+  - type: textarea
+    id: owns
+    attributes:
+      label: What it owns today
+      description: Routing, autoscaling, model lifecycle, KV cache, placement. InferCrane doesn't take over what another system owns.
+    validations:
+      required: true
+  - type: textarea
+    id: wanted
+    attributes:
+      label: What InferCrane should add
+      description: For example observe its engines, check a routing or scaling change before it ships, or roll out a change with a fallback.
+    validations:
+      required: true
+  - type: textarea
+    id: test
+    attributes:
+      label: Where it can be tested
+      description: The cluster, GPUs, or test install you can run a check on, and anything you have already tried from the docs.
