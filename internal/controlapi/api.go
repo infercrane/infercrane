@@ -955,7 +955,7 @@ func (a API) planIntent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, failure.Code, failure.Message)
 		return
 	}
-	plan, err := (intentplan.Planner{Recipes: curatedrecipe.All(), Compatibility: a.Integrations.Compatibility, Providers: providers, Prices: prices, Unreviewed: unreviewed}).Plan(request)
+	plan, err := (intentplan.Planner{Recipes: curatedrecipe.All(), Compatibility: a.Integrations.Compatibility, Providers: providers, Prices: prices, Unreviewed: unreviewed, ManagedCompute: a.ManagedDeployments.Enabled, OwnCompute: a.ownCompute(r.Context(), actor)}).Plan(request)
 	if errors.Is(err, intentplan.ErrInvalidRequest) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_intent", err.Error())
 		return
@@ -965,6 +965,30 @@ func (a API) planIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, intentplan.NewEnvelope(plan))
+}
+
+// ownCompute names the providers the caller deploys on with its own account:
+// providers its workspace owns and its verified compute connections. On a
+// control plane that sells managed compute, any other provider's price is
+// InferCrane's rate, which a plan does not show.
+func (a API) ownCompute(ctx context.Context, actor domain.Principal) map[string]bool {
+	own := map[string]bool{}
+	for _, provider := range a.ComputeProviders {
+		if a.providerWorkspaceOwned(actor, provider) {
+			own[provider.ID] = true
+		}
+	}
+	if a.ComputeConnections != nil && a.ManagedDeployments.Enabled {
+		connections, err := a.ComputeConnections.List(ctx, actor.TenantID)
+		if err == nil {
+			for _, connection := range connections {
+				if connection.Status == "verified" {
+					own[connection.Provider] = true
+				}
+			}
+		}
+	}
+	return own
 }
 
 func (a API) modelAPIModels(w http.ResponseWriter, r *http.Request) {

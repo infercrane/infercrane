@@ -153,7 +153,7 @@ func TestStartExplainsWhatItDidNotSuggest(t *testing.T) {
 	found := false
 	for _, exclusion := range plan.Start.NotSuggested {
 		if exclusion.ID == "qwen3-8b-l4" {
-			found = strings.Contains(exclusion.Reason, "--max-model-len") && strings.Contains(exclusion.Reason, "9000")
+			found = strings.Contains(exclusion.Reason, "--max-model-len 8192") && strings.Contains(exclusion.Reason, "about 9,000")
 		}
 	}
 	if !found || plan.Start.Suggested == nil || plan.Start.Suggested.ID == "qwen3-8b-l4" {
@@ -163,7 +163,7 @@ func TestStartExplainsWhatItDidNotSuggest(t *testing.T) {
 	plan, _ = startPlanner(t).Plan(Request{Provider: "runpod", Workload: &Workload{Kind: WorkloadAgent, PeakConcurrentRequests: 4, InputTokens: 2000, OutputTokens: 400}})
 	excluded := 0
 	for _, exclusion := range plan.Start.NotSuggested {
-		if strings.HasPrefix(exclusion.ID, "deepseek-r1-0528-qwen3-8b") && strings.Contains(exclusion.Reason, "does not call tools") {
+		if strings.HasPrefix(exclusion.ID, "deepseek-r1-0528-qwen3-8b") && strings.Contains(exclusion.Reason, "can't call tools") {
 			excluded++
 		}
 	}
@@ -172,7 +172,7 @@ func TestStartExplainsWhatItDidNotSuggest(t *testing.T) {
 	}
 	// Nothing fits: no suggestion, and the model is a choice to make.
 	plan, _ = startPlanner(t).Plan(Request{GPU: "L4", Provider: "runpod", Workload: chat(1, 200000, 1000)})
-	if plan.Start.Suggested != nil || !strings.Contains(plan.Start.Reason, "holds this workload") || plan.Status != "needs_input" || len(plan.Missing) != 1 || plan.Missing[0].Field != "model" {
+	if plan.Start.Suggested != nil || !strings.Contains(plan.Start.Reason, "has the memory for this workload") || plan.Status != "needs_input" || len(plan.Missing) != 1 || plan.Missing[0].Field != "model" {
 		t.Fatalf("nothing fits: %+v %+v", plan.Start, plan.Missing)
 	}
 }
@@ -185,7 +185,7 @@ func TestStartSizesReplicasForThePeak(t *testing.T) {
 		t.Fatal(err)
 	}
 	setup := plan.Start.Suggested
-	if setup == nil || setup.Replicas < 2 || setup.Fit.Memory.Concurrency >= 200 || !strings.Contains(setup.ReplicasReason, "replicas hold the peak") {
+	if setup == nil || setup.Replicas < 2 || setup.Fit.Memory.Concurrency >= 200 || !strings.Contains(setup.ReplicasReason, "copies of the model have room for your peak") {
 		t.Fatalf("replicas %+v", setup)
 	}
 	if *setup.Cost.PerMonth.USD != math.Round(2.39*HoursPerMonth*float64(setup.Replicas)*100)/100 || plan.Configuration.MinReplicas != setup.Replicas {
@@ -266,5 +266,38 @@ func TestStartRefusesAnUnboundedRequest(t *testing.T) {
 		if _, err := startPlanner(t).Plan(request); !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("%s: err=%v", name, err)
 		}
+	}
+}
+
+// On a control plane that sells managed compute, a setup on a provider the
+// caller does not use with its own account is priced at InferCrane's rate,
+// which is not shown: not the monthly cost, the cost per token, the budget
+// fit, or the plan's own price evidence. A provider the caller owns keeps its
+// price.
+func TestStartShowsNoPriceAtInferCranesRate(t *testing.T) {
+	planner := startPlanner(t)
+	planner.ManagedCompute = true
+	request := Request{Model: "qwen3-8b", GPU: "L4", Provider: "runpod", Workload: chat(16, 50, 260), MonthlyBudgetUSD: budget(1500)}
+	plan, err := planner.Plan(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup := plan.Start.Suggested
+	if setup.Cost.PerMonth.State != CostNotShown || setup.Cost.PerMonth.USD != nil || setup.Cost.PerMonth.HourlyUSD != nil || setup.Cost.PerMonth.Source != "" || setup.Cost.PerMonth.Reason != "priced at InferCrane's rate, not shown" {
+		t.Fatalf("monthly %+v", setup.Cost.PerMonth)
+	}
+	if setup.Cost.PerMillionOutputTokens.State != CostNotShown || setup.Cost.PerMillionOutputTokens.USD != nil || setup.Fit.Budget.State != FitUnknown {
+		t.Fatalf("per token %+v budget %+v", setup.Cost.PerMillionOutputTokens, setup.Fit.Budget)
+	}
+	if plan.Evidence.Price.State != PriceNotShown || plan.Evidence.Price.HourlyUSDPerReplica != nil || plan.Evidence.Price.Source != "" {
+		t.Fatalf("plan price %+v", plan.Evidence.Price)
+	}
+	encoded, _ := json.Marshal(NewEnvelope(plan))
+	if strings.Contains(string(encoded), "0.44") || strings.Contains(string(encoded), "321.2") {
+		t.Fatalf("the rate leaked: %s", encoded)
+	}
+	planner.OwnCompute = map[string]bool{"runpod": true}
+	if plan, err = planner.Plan(request); err != nil || plan.Start.Suggested.Cost.PerMonth.State != CostCurrent || plan.Evidence.Price.State != "current" {
+		t.Fatalf("own account: %+v err=%v", plan.Start.Suggested.Cost.PerMonth, err)
 	}
 }

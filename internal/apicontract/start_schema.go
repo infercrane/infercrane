@@ -85,12 +85,12 @@ func startSchemas() map[string]any {
 			}),
 			"cost": object([]string{"per_month", "per_million_output_tokens"}, map[string]any{
 				"per_month": object([]string{"state", "hours", "replicas", "reason"}, map[string]any{
-					"state": state("current: a provider's listed price for the whole machine, still within its validity.", "current", "unknown"),
+					"state": state("current: a provider's listed price for the whole machine, still within its validity. not_shown: the setup runs on InferCrane's compute, whose price is not shown.", "current", "not_shown", "unknown"),
 					"usd":   number, "hourly_usd": number, "hours": map[string]any{"type": "integer", "const": 730}, "replicas": integer,
 					"provider": text, "region": text, "source": text, "observed_at": timestamp, "valid_until": timestamp, "reason": text,
 				}),
 				"per_million_output_tokens": object([]string{"state", "reason"}, map[string]any{
-					"state": state("derived: the hourly price over a receipt's measured output speed at a load no more than the peak and lengths within 4× of the workload's.", "derived", "unknown"),
+					"state": state("derived: the hourly price over a receipt's measured output speed at a load no more than the peak and lengths within 4× of the workload's. not_shown: the price is InferCrane's rate.", "derived", "not_shown", "unknown"),
 					"usd":   number, "measured_output_tokens_per_second": number, "measured_at": measuredAt,
 					"source": text, "reason": text,
 				}),

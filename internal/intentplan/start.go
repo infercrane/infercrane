@@ -13,6 +13,7 @@ import (
 	"github.com/infercrane/infercrane/internal/curatedrecipe"
 	"github.com/infercrane/infercrane/internal/modelcheck"
 	"github.com/infercrane/infercrane/internal/optimizationcapability"
+	"github.com/infercrane/infercrane/internal/optimizationreport"
 	"github.com/infercrane/infercrane/internal/provideridentity"
 	"github.com/infercrane/infercrane/internal/support"
 )
@@ -38,11 +39,13 @@ const (
 )
 
 // Cost states: a current price observation, a figure derived from a
-// receipt's measured speed and a current price, or unknown.
+// receipt's measured speed and a current price, a price at InferCrane's rate
+// that is not shown, or unknown.
 const (
-	CostCurrent = "current"
-	CostDerived = "derived"
-	CostUnknown = "unknown"
+	CostCurrent  = "current"
+	CostDerived  = "derived"
+	CostNotShown = "not_shown"
+	CostUnknown  = "unknown"
 )
 
 // HoursPerMonth turns an hourly price into a monthly one: 365 days of 24 hours
@@ -339,7 +342,7 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 			continue
 		}
 		if workload.Kind == WorkloadAgent && !hasString(setup.Entry.Capabilities, "tool-calling") {
-			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: setup.ID(), Reason: setup.Entry.DisplayName + " does not call tools, which agent traffic needs."})
+			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: setup.ID(), Reason: setup.Entry.DisplayName + " can't call tools, and agent traffic needs them."})
 			continue
 		}
 		sized, replicas, fits := p.sizeSetup(setup, workload, registries)
@@ -365,11 +368,11 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 	if len(chosen) == 0 {
 		switch {
 		case !matchedModel:
-			answer.Reason = "InferCrane has no starting setup for " + request.Model + " yet; the plan uses its reviewed profile."
+			answer.Reason = "InferCrane has no starting setup for " + request.Model + " yet. The plan uses its reviewed configuration instead."
 		case request.GPU != "" && len(answer.NotSuggested) == 0:
 			answer.Reason = "No starting setup runs on " + request.GPU + "."
 		default:
-			answer.Reason = "No starting setup holds this workload in memory. Lower the peak or the lengths, or choose a GPU with more memory."
+			answer.Reason = "No starting setup has the memory for this workload. Lower the peak or the request lengths, or choose a GPU with more memory."
 		}
 		result.Start = &answer
 		if request.Model != "" && !matchedModel {
@@ -400,7 +403,7 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 	}
 	for _, candidate := range candidates {
 		if !chosenID(chosen, candidate.setup.ID()) {
-			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: candidate.setup.ID(), Reason: "Another setup came first for this workload; it is still a valid start."})
+			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: candidate.setup.ID(), Reason: "Fits this workload too. Other setups are listed first because they fit your budget or latency target, have been measured, or cost less."})
 		}
 	}
 	planned.Start = &answer
@@ -500,14 +503,14 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 	if value, set := optimizationcapability.ContextLength(profile.RuntimeArgs); set && contextTokensOver(value, contextTokens) {
 		limit, _ := strconv.Atoi(value)
 		sized.Fit.Memory.State = FitDoesNotFit
-		sized.Fit.Memory.Reason = fmt.Sprintf("%s on %s serves at most %d tokens per request (--max-model-len), and the workload needs %d.", setup.Entry.DisplayName, profile.GPUHint, limit, contextTokens)
+		sized.Fit.Memory.Reason = fmt.Sprintf("This setup accepts at most %s tokens per request (--max-model-len %d), and your requests need about %s.", count(limit), limit, count(contextTokens))
 		return sized, 0, false
 	}
 	model, recorded := modelcheck.ReviewedModel(setup.Entry.Model, setup.Entry.Revision)
 	usable, known := provideridentity.AcceleratorUsableMemoryMiB(profile.GPUHint)
 	memory, memoryKnown := provideridentity.AcceleratorMemoryGiB(profile.GPUHint)
 	if !recorded || !known || !memoryKnown {
-		sized.Fit.Memory.Reason = "InferCrane has no recorded sizes for this model at this commit, or no memory figure for this GPU, so the fit is unknown."
+		sized.Fit.Memory.Reason = "InferCrane has no recorded size for this model version, or no memory figure for this GPU, so whether it fits is unknown."
 		return sized, 1, true
 	}
 	gpus := []modelcheck.GPU{{Name: profile.GPUHint, MemoryGiB: memory, UsableMiB: usable}}
@@ -527,13 +530,13 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 	if holds(report) {
 		sized.Fit.Memory.State = FitFits
 		sized.Fit.Memory.RequiredGiB = requiredGiB(report)
-		sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, the weights plus the KV cache for %d requests of %d tokens fit %s.", peak, contextTokens, gpuLabel)
-		sized.ReplicasReason = "One replica holds the peak's KV cache in memory. Whether it serves the peak fast enough is what the Proof measures."
+		sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, the model and %s requests of about %s tokens fit in the memory of %s.", count(peak), count(contextTokens), gpuLabel)
+		sized.ReplicasReason = "One copy of the model has room for your peak in GPU memory. The Proof measures whether it answers fast enough."
 		return sized, 1, true
 	}
 	if one := evaluate(1); !holds(one) {
 		sized.Fit.Memory.State = FitDoesNotFit
-		sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, even one request of %d tokens does not fit %s next to the weights.", contextTokens, gpuLabel)
+		sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, even one request of about %s tokens does not fit in the memory of %s next to the model.", count(contextTokens), gpuLabel)
 		return sized, 0, false
 	}
 	low, high := 1, peak
@@ -550,8 +553,8 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 	sized.Fit.Memory.State = FitFits
 	sized.Fit.Memory.Concurrency = low
 	sized.Fit.Memory.RequiredGiB = requiredGiB(evaluate(low))
-	sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, one replica on %s holds %d requests of %d tokens, so %d replicas hold the peak of %d.", gpuLabel, low, contextTokens, replicas, peak)
-	sized.ReplicasReason = fmt.Sprintf("%d replicas hold the peak's KV cache in memory. Whether they serve it fast enough is what the Proof measures.", replicas)
+	sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, one copy of the model on %s has memory for %s requests of about %s tokens, so %s copies hold your peak of %s.", gpuLabel, count(low), count(contextTokens), count(replicas), count(peak))
+	sized.ReplicasReason = fmt.Sprintf("%s copies of the model have room for your peak in GPU memory. The Proof measures whether they answer fast enough.", count(replicas))
 	return sized, replicas, true
 }
 
@@ -652,8 +655,13 @@ func (p Planner) priceSetup(sized *Setup, planned Plan, workload StartWorkload) 
 	}
 	price := planned.Evidence.Price
 	switch {
+	case price.State == PriceNotShown:
+		sized.Cost.PerMonth = MonthlyCost{State: CostNotShown, Hours: HoursPerMonth, Replicas: sized.Replicas, Provider: sized.Provider, Region: sized.Region, Reason: optimizationreport.PriceWithheldText}
+		sized.Cost.PerMillionOutputTokens = TokenCost{State: CostNotShown, Reason: optimizationreport.PriceWithheldText}
+		sized.Fit.Budget = BudgetFit{State: FitUnknown, Reason: "This setup runs on InferCrane's compute, whose price is not shown here, so the budget fit is unknown."}
+		return
 	case sized.Provider == "":
-		sized.Cost.PerMonth.Reason = "No provider was chosen and none has a current price for this GPU, so the cost is unknown."
+		sized.Cost.PerMonth.Reason = "No cloud was chosen, and none has a current price for this GPU, so the cost is unknown."
 	case price.State != "current" || price.HourlyUSDPerReplica == nil:
 		sized.Cost.PerMonth.Reason = "No current price observation for " + gpuCountLabel(sized.GPUCount, sized.GPU) + " on " + sized.Provider + " in this region, so the cost is unknown."
 	case !price.DeploymentComparable || !strings.EqualFold(price.Currency, "USD"):
@@ -774,4 +782,20 @@ func replicasLabel(count int) string {
 		return "1 replica"
 	}
 	return fmt.Sprintf("%d replicas", count)
+}
+
+// count writes a whole number with thousands separators.
+func count(value int) string {
+	digits := fmt.Sprint(value)
+	if value < 0 {
+		return "-" + count(-value)
+	}
+	var out strings.Builder
+	for index, digit := range digits {
+		if index > 0 && (len(digits)-index)%3 == 0 {
+			out.WriteByte(',')
+		}
+		out.WriteRune(digit)
+	}
+	return out.String()
 }

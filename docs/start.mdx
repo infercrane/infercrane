@@ -63,6 +63,10 @@ cost, then the more popular model.
 | Latency | A receipt's p95 latency at a load at least your peak and lengths within 4× of yours. | No receipt with latency at a comparable load. Today only the Qwen3-8B L4 receipt has it. |
 | Budget fit | The monthly cost against your budget. | No budget, or no current price |
 
+On a control plane that sells managed compute, a setup on a cloud you don't use with your own
+account would run on InferCrane's compute. Its price is InferCrane's rate, which is not shown: the
+cost reads `not_shown`, and the budget fit is unknown.
+
 Memory says whether the requests fit. It does not say whether one replica serves them fast enough;
 that is what the Proof measures on your traffic. Provider stock, quota, discounts, and your invoice
 are separate from a listed price.

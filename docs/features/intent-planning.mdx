@@ -115,10 +115,16 @@ from the publisher's command.
 | Figure | States | Computed from |
 | --- | --- | --- |
 | `fit.memory` | `fits`, `does_not_fit`, `unknown` | The model check at the workload's lengths and peak. When one replica does not hold the peak, `replicas` holds it and `fit.memory.concurrency` is one replica's share. |
-| `cost.per_month` | `current`, `unknown` | A provider's listed price for the whole machine, still valid, × 730 hours × `replicas` |
-| `cost.per_million_output_tokens` | `derived`, `unknown` | The hourly price over a receipt's measured output speed, at the cell nearest the workload's lengths (within 4×) whose load is at most the peak; `measured_at` names the cell |
+| `cost.per_month` | `current`, `not_shown`, `unknown` | A provider's listed price for the whole machine, still valid, × 730 hours × `replicas` |
+| `cost.per_million_output_tokens` | `derived`, `not_shown`, `unknown` | The hourly price over a receipt's measured output speed, at the cell nearest the workload's lengths (within 4×) whose load is at most the peak; `measured_at` names the cell |
 | `fit.latency` | `fits`, `misses`, `unknown` | The receipt's p95 latency at the nearest cell whose load is at least the peak |
 | `fit.budget` | `fits`, `over`, `unknown` | `cost.per_month` against `monthly_budget_usd` |
+
+On a control plane that sells managed compute, a provider the caller does not use with its own
+account (a workspace-owned provider or a verified compute connection) runs on InferCrane's compute.
+Its price is InferCrane's rate, which no plan shows: `cost.per_month`,
+`cost.per_million_output_tokens`, and `plan.evidence.price` read `not_shown` with the reason
+"priced at InferCrane's rate, not shown", and the budget fit is `unknown`.
 
 Setups are ordered: within budget, then meeting the latency target, then measured before documented,
 then the lower known monthly cost, then catalog popularity. A setup that does not hold the workload

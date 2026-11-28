@@ -19,6 +19,7 @@ import (
 	"github.com/infercrane/infercrane/internal/curatedrecipe"
 	"github.com/infercrane/infercrane/internal/integration"
 	"github.com/infercrane/infercrane/internal/modelcheck"
+	"github.com/infercrane/infercrane/internal/optimizationreport"
 	"github.com/infercrane/infercrane/internal/pricing"
 	"github.com/infercrane/infercrane/internal/provideridentity"
 	"github.com/infercrane/infercrane/internal/runtimecontract"
@@ -84,6 +85,14 @@ type Planner struct {
 	Prices        map[pricing.Request]pricing.Estimate
 	Now           func() time.Time
 	Unreviewed    *UnreviewedModel
+	// ManagedCompute is a control plane that sells managed compute. There, a
+	// deploy on a provider the caller does not use with its own account runs
+	// on InferCrane's compute, so its price is InferCrane's rate, which no
+	// plan shows. OwnCompute names the providers the caller deploys on with
+	// its own account: workspace-owned providers and verified compute
+	// connections.
+	ManagedCompute bool
+	OwnCompute     map[string]bool
 }
 
 type Interpretation struct {
@@ -794,7 +803,13 @@ func qualificationRank(state integration.QualificationState) int {
 	}
 }
 
+// PriceNotShown is a price evidence state: the price is InferCrane's rate.
+const PriceNotShown = "not_shown"
+
 func (p Planner) priceEvidence(configuration Configuration) PriceEvidence {
+	if p.ManagedCompute && configuration.Provider != "" && !p.OwnCompute[configuration.Provider] {
+		return PriceEvidence{State: PriceNotShown, DeploymentComparable: false, Reason: optimizationreport.PriceWithheldText}
+	}
 	selected, found := p.selectPrice(configuration.Provider, configuration.Region, configuration.GPU, configuration.GPUCount, true)
 	if !found {
 		selected, found = p.selectPrice(configuration.Provider, configuration.Region, configuration.GPU, configuration.GPUCount, false)

@@ -6876,9 +6876,11 @@
             "type": "string"
           },
           "state": {
+            "description": "not_shown: on a control plane that sells managed compute, the provider is not one the caller uses with its own account, so the price is InferCrane's rate, which is not shown.",
             "enum": [
               "current",
-              "unavailable"
+              "unavailable",
+              "not_shown"
             ],
             "type": "string"
           },
@@ -17000,9 +17002,10 @@
                     "type": "string"
                   },
                   "state": {
-                    "description": "derived: the hourly price over a receipt's measured output speed at a load no more than the peak and lengths within 4× of the workload's.",
+                    "description": "derived: the hourly price over a receipt's measured output speed at a load no more than the peak and lengths within 4× of the workload's. not_shown: the price is InferCrane's rate.",
                     "enum": [
                       "derived",
+                      "not_shown",
                       "unknown"
                     ],
                     "type": "string"
@@ -17047,9 +17050,10 @@
                     "type": "string"
                   },
                   "state": {
-                    "description": "current: a provider's listed price for the whole machine, still within its validity.",
+                    "description": "current: a provider's listed price for the whole machine, still within its validity. not_shown: the setup runs on InferCrane's compute, whose price is not shown.",
                     "enum": [
                       "current",
+                      "not_shown",
                       "unknown"
                     ],
                     "type": "string"

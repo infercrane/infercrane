@@ -168,6 +168,9 @@ func printSetup(setup intentplan.Setup, detail bool) {
 }
 
 func monthly(cost intentplan.MonthlyCost) string {
+	if cost.State == intentplan.CostNotShown {
+		return cost.Reason
+	}
 	if cost.State != intentplan.CostCurrent || cost.USD == nil {
 		return "unknown: " + cost.Reason
 	}
@@ -175,6 +178,9 @@ func monthly(cost intentplan.MonthlyCost) string {
 }
 
 func perMillion(cost intentplan.TokenCost) string {
+	if cost.State == intentplan.CostNotShown {
+		return cost.Reason
+	}
 	if cost.State != intentplan.CostDerived || cost.USD == nil {
 		return "unknown: " + cost.Reason
 	}

@@ -875,7 +875,7 @@ func intentPlanConfigurationSchema() map[string]any {
 
 func intentPlanPriceEvidenceSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"state", "deployment_comparable", "reason"}, "properties": map[string]any{
-		"state": map[string]any{"type": "string", "enum": []string{"current", "unavailable"}}, "currency": map[string]any{"type": "string"},
+		"state": map[string]any{"type": "string", "enum": []string{"current", "unavailable", "not_shown"}, "description": "not_shown: on a control plane that sells managed compute, the provider is not one the caller uses with its own account, so the price is InferCrane's rate, which is not shown."}, "currency": map[string]any{"type": "string"},
 		"hourly_usd_per_replica": map[string]any{"type": "number", "minimum": 0}, "cost_scope": map[string]any{"type": "string"},
 		"price_authority": map[string]any{"type": "string"}, "source": map[string]any{"type": "string"},
 		"observed_at": map[string]any{"type": "string", "format": "date-time"}, "valid_until": map[string]any{"type": "string", "format": "date-time"},
