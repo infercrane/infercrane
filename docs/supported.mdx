@@ -1,0 +1,104 @@
+---
+title: Supported GPUs, engines, and models
+description: Which GPUs, engines, and models InferCrane has measured, which it recognizes but has not measured yet, and how to bring your own eval set and traffic.
+---
+
+# Supported GPUs, engines, and models
+
+Check here whether your fleet is covered before you plan a [proof](/runbooks/design-partner-proof).
+**Measured** means InferCrane served a model on that hardware or engine and measured it with its own
+tools; each row links to its receipt. It is not a performance claim: a result holds for the model,
+engine, GPU, and load it was measured with. Anything not measured yet is labelled so, and its first
+proof run is also its first measurement.
+
+For one exact combination, ask the control plane:
+
+```bash Check one combination
+infercrane integrations --output json
+infercrane plan MODEL_REPOSITORY --cloud kubernetes --gpu ACCELERATOR --output json
+```
+
+## GPUs
+
+| Accelerator | State | Measured with |
+|---|---|---|
+| NVIDIA H100 | Measured | Qwen3.8-27B-FP8 on vLLM 0.34.0, 23 Nov 2026 ([receipt](/testing/qwen38-27b-fp8-h100-campaign-2026-11-23)). Qwen3-8B with FP8 weights and trained drafts on vLLM 0.34.0, 26 Nov 2026 ([receipt](/features/trained-drafts)) |
+| NVIDIA H200 | Measured | Qwen3.8-27B-FP8 on vLLM 0.34.0 and SGLang 0.5.20, 23 Nov 2026 ([receipt](/testing/qwen38-27b-fp8-h200-rerun-2026-11-23)) |
+| NVIDIA L4 | Measured | Qwen3-8B (BF16, FP8 weights, FP8 KV cache, published FP8 checkpoints) on vLLM 0.34.0, 26 Nov 2026 ([receipt](/testing/qwen3-8b-fp8-l4-confirmation-2026-11-26)) |
+| NVIDIA A10G | Install path qualified, no speed measured | Amazon EKS with one A10G: install, deploy, the agent, migration with a 5% canary, rollback, and removal; Qwen3-8B and Qwen3-0.6B on vLLM 0.34.0, 27 Nov 2026 ([record](/testing/aws-real-evidence#eks-customer-install-on-one-a10g-27-nov-2026)) |
+| NVIDIA L40S | Measured on an earlier engine | Qwen3-8B on vLLM 0.22.1, August 2026 ([receipt](/testing/runpod-qwen-real-evidence)). Not yet measured through InferCrane on vLLM 0.34.0 |
+| NVIDIA B200 | Measured on an earlier engine | Qwen3.8-27B-FP8 on SGLang 0.5.20, September 2026. Not yet measured through InferCrane on vLLM 0.34.0 or SGLang 0.5.23 |
+| Other NVIDIA GPUs in the accelerator catalog | Can run, not measured | `GET /api/v1/catalog/accelerators` lists them |
+| AMD Instinct MI300X, MI325X, MI350X, MI355X | Recognized, not yet measured | ROCm images are pinned and specs are accepted on Kubernetes and RunPod. No model has been served or measured on an AMD GPU through InferCrane yet. See [AMD Instinct GPUs](/integrations/amd-instinct) |
+| Google Cloud TPU | Recognized, not yet measured | Every spec that names a TPU is refused until a measured run qualifies its generation. See [Google Cloud TPU](/architecture/google-tpu) |
+| Intel Gaudi 2 and 3, Arc Pro B60 and B70 | Recognized, not yet measured | Refused until a measured run qualifies them. See [Intel Gaudi and Intel GPUs](/architecture/intel-gaudi-and-gpus) |
+
+The speed measurements ran on rented GPU machines. On a Kubernetes GPU cluster, the install path is
+qualified on one A10G only; see [Install on your GPU cluster](/integrations/kubernetes-install). A
+proof on your cluster also qualifies your tuple.
+
+On Kubernetes, GPU nodes need their device plugin and product label (`nvidia.com/gpu` and
+`nvidia.com/gpu.product` for NVIDIA). The [agent](/architecture/agent) reports NVIDIA GPUs with
+their telemetry; it reports Apple Silicon and AMD GPUs as detected, with their telemetry unknown.
+
+## Engines
+
+| Engine | State |
+|---|---|
+| vLLM 0.34.0 | The current release for new revisions, pinned by digest. Measured on H100, H200, and L4; the install path on A10G |
+| SGLang 0.5.23 | The current SGLang release, pinned by digest. Not yet measured through InferCrane; the last SGLang measured is 0.5.20. See [SGLang](/integrations/sglang) |
+| vLLM 0.22.1 | Kept only for revisions that already record it. Move them to 0.34.0 (see [Upgrade](/upgrade#move-a-deployment-from-vllm-0-22-1-to-0-34-0)) |
+| Your own image | Any image pinned by digest, as a [custom OCI](/features/custom-oci) workload. Unqualified until measured |
+
+## Models
+
+| Family | State |
+|---|---|
+| Qwen | Measured: Qwen3-8B and Qwen3.8-27B-FP8 (see the GPU table). Qwen3-0.6B ran on the A10G install path |
+| DeepSeek | Reviewed configuration, not yet measured: DeepSeek R1 Distill Qwen 7B |
+| GLM | Reviewed configuration, not yet measured: GLM-5.3 Flash. A first run in August 2026 did not qualify it: the weights had not finished downloading within the run's limit ([record](/testing/runpod-glm53-real-evidence)) |
+| Any other Hugging Face model | Checked from its own metadata when the operator turns that on; see [check any model automatically](/features/model-catalog#check-any-model-automatically) |
+
+The reviewed configurations are in [Verified Models](/features/model-catalog) (`infercrane models`).
+A reviewed configuration records an immutable model revision, its license, and its engine
+arguments; it is not a measurement. Model licenses are yours to review: some, such as the Qwen
+Community License, restrict commercial hosted use.
+
+## Bring your own eval set
+
+Your quality bar is your own prompts and tasks. An eval set is one JSON file:
+
+| Format | Size | What it checks |
+|---|---|---|
+| Prompts or conversations, with optional tool definitions | Up to 200 cases, 512 KiB | Agreement with your current setup's answers; a broken tool call blocks the setup |
+| A task set: one gold answer per item, a number or a letter | Up to 1,000 items, 1 MiB | Right answers. A setup that changes answers by design must hold within 1 point |
+
+```bash Write and check an eval set
+infercrane evaluation set default > eval-set.json   # the built-in suite, to copy and adapt
+infercrane evaluation set digest eval-set.json      # checks the file locally; uploads nothing
+```
+
+With the agent, keep the file in your cluster: its prompts and answers never leave it. The formats
+are in [Use your own test set](/features/semantic-quality#use-your-own-test-set) and
+[Task sets](/features/semantic-quality#task-sets); where each copy is stored is in
+[Security](/security).
+
+## Bring your traffic
+
+InferCrane measures setups on the shape of your traffic: arrival, token counts, shared prompts and
+sessions. It never stores prompt or answer text. Capture that shape in one of three ways:
+
+| Way | What changes for your applications |
+|---|---|
+| Import your gateway's request logs (LiteLLM, OpenTelemetry, your own) as content-free observations, with the gateway connected observe-only | Nothing |
+| Route requests through the InferCrane [agent](/architecture/agent#the-agent-as-the-data-plane) in your cluster | They call the agent's in-cluster address with an InferCrane API key |
+| Route requests through the InferCrane [gateway](/features/gateway), such as in front of your [LiteLLM](/integrations/litellm) | They call the gateway with an InferCrane API key |
+
+The commands are in the runbook, under [connect traffic](/runbooks/design-partner-proof#connect-traffic).
+A run on an agent's endpoint measures a synthetic load profile for now; a run the control plane in
+your cluster measures replays your recorded shape.
+
+## Next
+
+Plan the [four-week proof](/runbooks/design-partner-proof), and read
+[what leaves your cloud](/architecture/agent#what-leaves-your-cloud) with your security team.

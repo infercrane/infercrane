@@ -26,6 +26,9 @@ adapters remain unqualified.
 
 ## Check one exact serving combination
 
+The GPUs, engines, and models measured so far are listed in
+[Supported GPUs, engines, and models](/supported).
+
 There is no universal “supported model” flag. Qualification is the intersection of adapter,
 runtime, compute mode, runtime version, immutable model artifact, accelerator, and real evidence.
 An accelerator's platform (`cuda`, or `rocm-gfx942` and `rocm-gfx950` for
