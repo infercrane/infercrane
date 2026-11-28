@@ -431,7 +431,11 @@ measures itself:
    bracketed them. A setup an agent started has no deployment revision or serving plan, so its
    decision is stored in `agent_release_guard_evaluations` (setups, measurement, decision, reasons,
    metrics, policy), and the candidate names that row as its Release Guard evidence, as a run the
-   control plane measures names its own.
+   control plane measures names its own. The row is stored only for the candidate's own setup and
+   measurement, once. A decision the store refuses for good (another decision already stored on
+   that measurement, or a row naming another setup or measurement) fails the setup once with
+   `optimization_release_guard_record_refused`; a store that cannot be reached is tried again
+   (`optimization_release_guard_record_failed`).
 
 The eval set is the built-in suite or one the operator keeps beside the agent (Helm
 `executor.evalSets`); a run names the latter by the digest of its bytes (`quality_eval_set`), which
