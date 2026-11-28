@@ -8,7 +8,8 @@ description: Measure your OpenAI, Anthropic, or other closed-API workload, or an
 A migration Proof answers one question with your own traffic: can an open model you run do this
 workload for less, at the same quality? Your current closed API is the baseline. InferCrane measures
 what it costs and how fast it answers, compares open-model setups with it, and switches only in
-stages, with the closed API kept as the fallback.
+stages, with the closed API kept as the fallback. The baseline can also be an open model you already
+serve: see [Migrate from an open model you already serve](#migrate-from-an-open-model-you-already-serve).
 
 ```bash
 OPENAI_API_KEY=... infercrane connect https://api.openai.com/v1 --as support-bot \

@@ -152,26 +152,30 @@ type Request struct {
 	// (internal/kerneltuning). The proposal adds the starting setup with it
 	// as one candidate (TechniqueTunedKernels).
 	KernelConfigs *domain.KernelConfigSet `json:"kernel_configs,omitempty"`
-	// Migration makes the campaign a migration Proof: the closed API behind
-	// an external binding of an existing endpoint is the baseline the
-	// candidates are compared with on cost, speed, and quality. The closed
-	// API is never a candidate, so lineage still binds the candidates to one
-	// open base model.
+	// Migration makes the campaign a migration Proof: a binding of an
+	// existing endpoint is the baseline the candidates are compared with on
+	// cost, speed, and quality. It is a closed API behind an external binding,
+	// or a deployment the customer already serves. The baseline is never a
+	// candidate, so lineage still binds the candidates to one open base
+	// model.
 	Migration *MigrationBaseline `json:"migration,omitempty"`
 }
 
-// MigrationBaseline names the closed API a migration campaign replaces.
+// MigrationBaseline names the binding a migration campaign is measured
+// against: a closed API or a deployment already served.
 type MigrationBaseline struct {
-	// Endpoint is the customer's endpoint; Binding names its external
-	// binding to the closed API.
+	// Endpoint is the customer's endpoint; Binding names the baseline's
+	// binding: an external binding to a closed API, or a deployment binding
+	// other than the candidate's.
 	Endpoint string `json:"endpoint"`
 	Binding  string `json:"binding"`
-	// Dialect is how the closed API reads a chat request:
-	// MigrationDialectOpenAI or MigrationDialectOpenAICompatible.
+	// Dialect is how a closed-API baseline reads a chat request:
+	// MigrationDialectOpenAI or MigrationDialectOpenAICompatible. A
+	// deployment baseline is asked as a model server.
 	Dialect string `json:"dialect"`
 	// MaxQualityRegressionPercent is the largest drop in graded quality, at
 	// the upper bound of the paired-bootstrap interval, a candidate may show
-	// against the closed API and still pass.
+	// against the baseline and still pass.
 	MaxQualityRegressionPercent float64 `json:"max_quality_regression_percent"`
 }
 

@@ -13514,7 +13514,7 @@
           },
           "migration": {
             "additionalProperties": false,
-            "description": "Makes the campaign a migration Proof: the closed API behind this endpoint's external binding is the baseline the setups are compared with on cost, speed, and graded answer quality. Needs workload_fingerprint from a trace captured on that endpoint.",
+            "description": "Makes the campaign a migration Proof: the baseline is this endpoint's binding, a closed API behind an external binding or a deployment you already serve, and the setups are compared with it on cost, speed, and graded answer quality. A deployment baseline's cost is unknown. Needs workload_fingerprint from a trace captured on that endpoint.",
             "properties": {
               "binding": {
                 "maxLength": 128,
