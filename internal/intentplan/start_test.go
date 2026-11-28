@@ -100,58 +100,56 @@ func TestStartSuggestsASetupWithSourcedFigures(t *testing.T) {
 	}
 }
 
-// The setup InferCrane measured on an L4 carries the receipt's numbers. The
-// latency fit uses sound bounds only: a cell at least as heavy as the
-// workload that met the target, or one no heavier that missed it. The cost
-// per million tokens comes from the speed of the nearest cell no heavier than
-// the peak.
+// The setup InferCrane measured on an L4 carries the receipt's numbers, read
+// only as sound bounds, with the run they stand on.
 func TestStartUsesTheReceiptForAMeasuredSetup(t *testing.T) {
-	request := Request{Model: "qwen3-8b", GPU: "L4", Provider: "runpod", Workload: chat(16, 40, 250)}
-	request.Workload.LatencyTarget = &LatencyTarget{TTFTP95MS: 500, TPOTP95MS: 70}
-	plan, err := startPlanner(t).Plan(request)
-	if err != nil {
-		t.Fatal(err)
+	plan := func(peak, input, output int, target LatencyTarget) Setup {
+		t.Helper()
+		request := Request{Model: "qwen3-8b", GPU: "L4", Provider: "runpod", Workload: chat(peak, input, output)}
+		request.Workload.LatencyTarget = &target
+		planned, err := startPlanner(t).Plan(request)
+		if err != nil || planned.Start.Suggested == nil || planned.Start.Suggested.ID != "qwen3-8b-l4" || planned.Start.Suggested.Source.Kind != "measured_by_infercrane" {
+			t.Fatalf("plan %+v err=%v", planned.Start, err)
+		}
+		return *planned.Start.Suggested
 	}
-	setup := plan.Start.Suggested
-	if setup == nil || setup.ID != "qwen3-8b-l4" || setup.Source.Kind != "measured_by_infercrane" || !strings.HasSuffix(setup.Source.ReceiptURL, "qwen3-8b-fp8-l4-confirmation-2026-11-26.md") {
-		t.Fatalf("setup %+v", setup)
-	}
-	// short chat at 16: 43 tokens in, 264 out, both at least the workload's.
+	scope := "One run on one L4 per server, measured 2026-11-26 on InferCrane's prompts, not yours"
+	// fits: short chat at 16 (43 in, 264 out) is at least as heavy as 16 at
+	// 40 in and 264 out, and met both targets.
+	setup := plan(16, 40, 264, LatencyTarget{TTFTP95MS: 500, TPOTP95MS: 70})
 	latency := setup.Fit.Latency
-	if latency.State != FitFits || latency.MeasuredAt == nil || latency.MeasuredAt.Concurrency != 16 || latency.MeasuredAt.Cell != "short chat" || *latency.TTFTP95MS != 218.1 || *latency.InterTokenP95MS != 65.5 || !strings.Contains(latency.Source, "evidence/") || !strings.Contains(latency.Reason, "Measured inside your target") {
-		t.Fatalf("latency %+v", latency)
+	if latency.State != FitFits || latency.MeasuredAt == nil || latency.MeasuredAt.Concurrency != 16 || latency.MeasuredAt.Cell != "short chat" || *latency.TTFTP95MS != 218.1 || *latency.InterTokenP95MS != 65.5 || !strings.Contains(latency.Source, "evidence/") || !strings.HasPrefix(latency.Scope, scope) || !strings.Contains(latency.Reason, "Measured inside your target") {
+		t.Fatalf("fits: %+v", latency)
 	}
+	// The same cell is no faster than this workload (load no heavier, prompt
+	// at least as long, answer no longer, context at least as long), so it
+	// bounds the cost per token from above.
 	tokens := setup.Cost.PerMillionOutputTokens
-	if want := math.Round(.44/(242.7*3600)*1e6*100) / 100; tokens.State != CostDerived || tokens.USD == nil || *tokens.USD != want || *tokens.MeasuredOutputTokensPerSecond != 242.7 || tokens.MeasuredAt.Concurrency != 16 {
+	if want := math.Round(.44/(242.7*3600)*1e6*100) / 100; tokens.State != CostDerived || tokens.Bound != "at_most" || tokens.USD == nil || *tokens.USD != want || *tokens.MeasuredOutputTokensPerSecond != 242.7 || tokens.MeasuredAt.Cell != "short chat" || !strings.HasPrefix(tokens.Scope, scope) || !strings.HasPrefix(tokens.Reason, "At most this at your peak") {
 		t.Fatalf("per million tokens %+v, want %.2f", tokens, want)
 	}
-	// Longer prompts than any lighter-or-equal cell met: no bound either way.
-	request.Workload.InputTokens = 50
-	plan, _ = startPlanner(t).Plan(request)
-	if plan.Start.Suggested.Fit.Latency.State != FitUnknown {
-		t.Fatalf("unbounded %+v", plan.Start.Suggested.Fit.Latency)
+	// misses: long context at 16 (3,914 in, 295 out) is no heavier than 16 at
+	// 4,000 in and 300 out, and missed the target.
+	latency = plan(16, 4000, 300, LatencyTarget{TTFTP95MS: 1000}).Fit.Latency
+	if latency.State != FitMisses || latency.MeasuredAt.Cell != "long context" || latency.MeasuredAt.Concurrency != 16 || !strings.HasPrefix(latency.Scope, scope) || !strings.Contains(latency.Reason, "Measured outside your target") {
+		t.Fatalf("misses: %+v", latency)
 	}
-	// A cell no heavier than the workload that missed the target: misses.
-	request.Workload = chat(16, 4000, 300)
-	request.Workload.LatencyTarget = &LatencyTarget{TTFTP95MS: 1000}
-	plan, _ = startPlanner(t).Plan(request)
-	if latency := plan.Start.Suggested.Fit.Latency; latency.State != FitMisses || latency.MeasuredAt.Cell != "long context" || latency.MeasuredAt.Concurrency != 16 || !strings.Contains(latency.Reason, "Measured outside your target") {
-		t.Fatalf("missed target %+v", latency)
+	// unknown: no cell at least as heavy met it and none lighter missed it;
+	// the reason names the nearest run.
+	setup = plan(16, 50, 250, LatencyTarget{TTFTP95MS: 500})
+	if latency := setup.Fit.Latency; latency.State != FitUnknown || latency.MeasuredAt != nil || !strings.Contains(latency.Reason, "The nearest was 16 requests at once, about 43 tokens in and 264 out (short chat)") {
+		t.Fatalf("unknown: %+v", latency)
 	}
-	// A tighter time between tokens than a heavier cell met is not a fit,
-	// and with no lighter cell that missed it, it is unknown.
-	request.Workload = chat(16, 40, 250)
-	request.Workload.LatencyTarget = &LatencyTarget{TPOTP95MS: 50}
-	plan, _ = startPlanner(t).Plan(request)
-	if plan.Start.Suggested.Fit.Latency.State != FitUnknown {
-		t.Fatalf("tight target %+v", plan.Start.Suggested.Fit.Latency)
+	// No cell is one this workload is at least as fast as: the cost per token
+	// is unknown, and the reason names the nearest run.
+	if tokens := setup.Cost.PerMillionOutputTokens; tokens.State != CostUnknown || tokens.USD != nil || tokens.Bound != "" || !strings.Contains(tokens.Reason, "The nearest was") {
+		t.Fatalf("cost unknown: %+v", tokens)
 	}
-	// Below the lightest measured load the speed is not known, so neither is
-	// the cost per token.
-	request.Workload = chat(8, 40, 250)
-	plan, _ = startPlanner(t).Plan(request)
-	if setup := plan.Start.Suggested; setup.Cost.PerMillionOutputTokens.State != CostUnknown {
-		t.Fatalf("lighter load %+v", setup.Cost.PerMillionOutputTokens)
+	// Among the cells no faster than the workload, the fastest gives the
+	// tightest bound: long context at 16, not at 4.
+	tokens = plan(16, 800, 300, LatencyTarget{TTFTP95MS: 5000}).Cost.PerMillionOutputTokens
+	if want := math.Round(.44/(60.0*3600)*1e6*100) / 100; tokens.State != CostDerived || *tokens.USD != want || tokens.MeasuredAt.Cell != "long context" || tokens.MeasuredAt.Concurrency != 16 {
+		t.Fatalf("tightest bound %+v, want %.2f", tokens, want)
 	}
 }
 

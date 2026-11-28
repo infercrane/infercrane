@@ -147,6 +147,9 @@ func printSetup(setup intentplan.Setup, detail bool) {
 	}
 	fmt.Printf("    Memory      %s: %s\n", setup.Fit.Memory.State, setup.Fit.Memory.Reason)
 	fmt.Printf("    Latency     %s: %s\n", setup.Fit.Latency.State, setup.Fit.Latency.Reason)
+	if setup.Fit.Latency.MeasuredAt != nil && setup.Fit.Latency.Scope != "" {
+		fmt.Printf("                %s\n", setup.Fit.Latency.Scope)
+	}
 	fmt.Printf("    License     %s\n", setup.Model.LicenseNote)
 	command := "vllm serve " + setup.Model.Repository + " --revision " + setup.Model.Revision
 	if len(setup.Engine.Args) > 0 {
@@ -184,7 +187,7 @@ func perMillion(cost intentplan.TokenCost) string {
 	if cost.State != intentplan.CostDerived || cost.USD == nil {
 		return "unknown: " + cost.Reason
 	}
-	return fmt.Sprintf("$%s (%s)", money(*cost.USD), cost.Reason)
+	return fmt.Sprintf("at most $%s (%s)", money(*cost.USD), cost.Reason)
 }
 
 // money formats dollars with thousands separators and cents.

@@ -106,6 +106,9 @@ The answer is `plan.start` (schema `infercrane.start/v1`):
 - `closed_model`: for `current_closed_model`, `open_equivalent` is always `unknown` and `next_step`
   is `migration_proof`.
 
+Measured figures carry `scope`: one GPU type and one run, on InferCrane's prompts. An `unknown`
+latency or cost from a measured setup names the nearest measured cell in its reason.
+
 Each setup carries `model` (pinned commit and license note), `engine` (release, image digest,
 arguments, environment), `gpu`, `gpu_count`, `replicas`, `source`, `fit`, `cost`,
 `deployment_draft`, `missing`, and `limitations`. `source.kind` is `measured_by_infercrane`, with
@@ -116,7 +119,7 @@ from the publisher's command.
 | --- | --- | --- |
 | `fit.memory` | `fits`, `does_not_fit`, `unknown` | The model check at the workload's lengths and peak. When one replica does not hold the peak, `replicas` holds it and `fit.memory.concurrency` is one replica's share. |
 | `cost.per_month` | `current`, `not_shown`, `unknown` | A provider's listed price for the whole machine, still valid, × 730 hours × `replicas` |
-| `cost.per_million_output_tokens` | `derived`, `not_shown`, `unknown` | The hourly price over a receipt's measured output speed, at the cell nearest the workload's lengths (within 4×) whose load is at most the peak; `measured_at` names the cell |
+| `cost.per_million_output_tokens` | `derived`, `not_shown`, `unknown` | An upper bound at the peak (`bound: at_most`): the hourly price over the output speed of the fastest receipt cell the workload is at least as fast as, with load at most the peak, prompt at least the workload's, answer at most the workload's, and total context at least the workload's; `measured_at` names the cell |
 | `fit.latency` | `fits`, `misses`, `unknown` | A receipt's p95 latency as a bound: `fits` when a cell with at least the peak's load and at least the workload's input and output lengths met the target; `misses` when a cell with at most them missed it; otherwise `unknown` |
 | `fit.budget` | `fits`, `over`, `unknown` | `cost.per_month` against `monthly_budget_usd` |
 

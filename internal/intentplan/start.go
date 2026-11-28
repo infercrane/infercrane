@@ -52,11 +52,6 @@ const (
 // over 12 months.
 const HoursPerMonth = 730
 
-// shapeTolerance is how far, as a ratio of input or output length, a
-// receipt's measured cell may be from the requested workload and still stand
-// for it.
-const shapeTolerance = 4.0
-
 const startBoundary = "A suggested setup is a starting point. The Proof on your own traffic confirms or refuses it."
 
 // Workload is what a team says about its traffic before it has served a
@@ -177,6 +172,9 @@ type LatencyFit struct {
 	TTFTP95MS       *float64    `json:"ttft_p95_ms,omitempty"`
 	InterTokenP95MS *float64    `json:"inter_token_p95_ms,omitempty"`
 	Source          string      `json:"source,omitempty"`
+	// Scope says what the measured figure stands on: one GPU type, one run,
+	// and the run's prompts.
+	Scope string `json:"scope,omitempty"`
 }
 
 // MeasuredAt names the receipt cell a figure comes from.
@@ -217,7 +215,11 @@ type TokenCost struct {
 	MeasuredOutputTokensPerSecond *float64    `json:"measured_output_tokens_per_second,omitempty"`
 	MeasuredAt                    *MeasuredAt `json:"measured_at,omitempty"`
 	Source                        string      `json:"source,omitempty"`
-	Reason                        string      `json:"reason"`
+	// Bound is "at_most": the figure is an upper bound at the workload's
+	// peak, never an estimate of the expected cost.
+	Bound  string `json:"bound,omitempty"`
+	Scope  string `json:"scope,omitempty"`
+	Reason string `json:"reason"`
 }
 
 // SetupMissing says why a setup has no deployment draft yet.
@@ -634,22 +636,47 @@ func latencyFit(setup curatedrecipe.Starting, workload StartWorkload) LatencyFit
 		}
 		return strings.Join(parts, "; ")
 	}
-	cell := func(point curatedrecipe.MeasuredPoint) string {
-		return fmt.Sprintf("%s requests at once, about %s tokens in and %s out (%s)", count(point.Concurrency), count(point.InputTokens), count(point.OutputTokens), point.Cell)
-	}
-	source := setup.Profile.Starting.Source.EvidenceURL
+	source, scope := setup.Profile.Starting.Source.EvidenceURL, measuredScope(setup)
 	switch {
 	case meets != nil:
-		return LatencyFit{State: FitFits, MeasuredAt: measuredAt(*meets), TTFTP95MS: meets.TTFTP95MS, InterTokenP95MS: meets.InterTokenP95MS, Source: source,
-			Reason: "Measured inside your target in InferCrane's run at " + cell(*meets) + ", a load at least as heavy as yours: " + checks(*meets) + ". The Proof confirms it on your traffic."}
+		return LatencyFit{State: FitFits, MeasuredAt: measuredAt(*meets), TTFTP95MS: meets.TTFTP95MS, InterTokenP95MS: meets.InterTokenP95MS, Source: source, Scope: scope,
+			Reason: "Measured inside your target in InferCrane's run at " + describeCell(*meets) + ", a load at least as heavy as yours: " + checks(*meets) + ". The Proof confirms it on your traffic."}
 	case misses != nil:
-		return LatencyFit{State: FitMisses, MeasuredAt: measuredAt(*misses), TTFTP95MS: misses.TTFTP95MS, InterTokenP95MS: misses.InterTokenP95MS, Source: source,
-			Reason: "Measured outside your target in InferCrane's run at " + cell(*misses) + ", a load no heavier than yours: " + checks(*misses) + ". The Proof measures it on your traffic."}
+		return LatencyFit{State: FitMisses, MeasuredAt: measuredAt(*misses), TTFTP95MS: misses.TTFTP95MS, InterTokenP95MS: misses.InterTokenP95MS, Source: source, Scope: scope,
+			Reason: "Measured outside your target in InferCrane's run at " + describeCell(*misses) + ", a load no heavier than yours: " + checks(*misses) + ". The Proof measures it on your traffic."}
 	case len(setup.Profile.Starting.Measured) == 0:
 		return LatencyFit{State: FitUnknown, Reason: "InferCrane has not measured this setup's latency. The Proof measures it on your traffic."}
 	default:
-		return LatencyFit{State: FitUnknown, Reason: "InferCrane's run has no latency at a load that bounds yours: none at least as heavy that met the target, and none no heavier that missed it. The Proof measures it on your traffic."}
+		nearest := nearestCell(setup, workload)
+		return LatencyFit{State: FitUnknown, Source: source, Scope: scope,
+			Reason: "No run of InferCrane's bounds your latency: none at least as heavy as your workload met the target, and none no heavier missed it. The nearest was " + describeCell(*nearest) + ". The Proof measures it on your traffic."}
 	}
+}
+
+// nearestCell is the measured cell closest to the workload in load and
+// lengths, by the sum of absolute log ratios.
+func nearestCell(setup curatedrecipe.Starting, workload StartWorkload) *curatedrecipe.MeasuredPoint {
+	var nearest *curatedrecipe.MeasuredPoint
+	distance := func(point curatedrecipe.MeasuredPoint) float64 {
+		return shapeDistance(point, workload) + math.Abs(math.Log(float64(point.Concurrency)/float64(workload.PeakConcurrentRequests)))
+	}
+	for index := range setup.Profile.Starting.Measured {
+		point := &setup.Profile.Starting.Measured[index]
+		if nearest == nil || distance(*point) < distance(*nearest) {
+			nearest = point
+		}
+	}
+	return nearest
+}
+
+// measuredScope says what a receipt's figure stands on.
+func measuredScope(setup curatedrecipe.Starting) string {
+	return fmt.Sprintf("One run on one %s per server, measured %s on InferCrane's prompts, not yours; each figure is the median of the run's servers.", setup.Profile.GPUHint, setup.Profile.Starting.Source.Date)
+}
+
+// describeCell names a measured cell for a reason.
+func describeCell(point curatedrecipe.MeasuredPoint) string {
+	return fmt.Sprintf("%s requests at once, about %s tokens in and %s out (%s)", count(point.Concurrency), count(point.InputTokens), count(point.OutputTokens), point.Cell)
 }
 
 func measuredAt(point curatedrecipe.MeasuredPoint) *MeasuredAt {
@@ -660,11 +687,6 @@ func measuredAt(point curatedrecipe.MeasuredPoint) *MeasuredAt {
 // 2k counts the same as 8k to 16k.
 func shapeDistance(point curatedrecipe.MeasuredPoint, workload StartWorkload) float64 {
 	return math.Abs(math.Log(float64(point.InputTokens)/float64(workload.InputTokens))) + math.Abs(math.Log(float64(point.OutputTokens)/float64(workload.OutputTokens)))
-}
-
-func shapeNear(point curatedrecipe.MeasuredPoint, workload StartWorkload) bool {
-	ratio := func(a, b int) float64 { return math.Max(float64(a), float64(b)) / math.Min(float64(a), float64(b)) }
-	return ratio(point.InputTokens, workload.InputTokens) <= shapeTolerance && ratio(point.OutputTokens, workload.OutputTokens) <= shapeTolerance
 }
 
 // priceSetup fills the monthly cost, the budget fit, and the cost per million
@@ -706,9 +728,15 @@ func (p PriceEvidence) regionOr(region string) string {
 	return "global"
 }
 
-// tokenCost divides one replica's hourly price by the output tokens it served
-// in an hour at the receipt's cell nearest the workload's shape whose load is
-// no more than the peak. A heavier cell would overstate the speed.
+// tokenCost bounds the cost of a million output tokens at the workload's
+// peak from above: one replica's hourly price over the output speed of a
+// receipt cell the workload is at least as fast as. Output speed rises with
+// load (up to the server's limit) and with answer length, which spreads each
+// prompt's prefill over more output; it falls with prompt length and with
+// total context, which slows every decode step. So a cell counts only when its
+// load is at most the peak, its prompt at least the workload's, its answer at
+// most the workload's, and its total context at least the workload's. Among
+// those, the fastest gives the tightest bound. Nothing else is comparable.
 func tokenCost(sized Setup, hourly float64, workload StartWorkload) TokenCost {
 	setup, found := startingSetup(sized.ID)
 	if !found || len(setup.Profile.Starting.Measured) == 0 {
@@ -717,20 +745,20 @@ func tokenCost(sized Setup, hourly float64, workload StartWorkload) TokenCost {
 	var best *curatedrecipe.MeasuredPoint
 	for index := range setup.Profile.Starting.Measured {
 		point := &setup.Profile.Starting.Measured[index]
-		if point.Concurrency > workload.PeakConcurrentRequests || !shapeNear(*point, workload) {
-			continue
-		}
-		if best == nil || shapeDistance(*point, workload) < shapeDistance(*best, workload) || shapeDistance(*point, workload) == shapeDistance(*best, workload) && point.Concurrency > best.Concurrency {
+		slower := point.Concurrency <= workload.PeakConcurrentRequests && point.InputTokens >= workload.InputTokens && point.OutputTokens <= workload.OutputTokens && point.InputTokens+point.OutputTokens >= workload.InputTokens+workload.OutputTokens
+		if slower && (best == nil || point.OutputTokensPerSecond > best.OutputTokensPerSecond) {
 			best = point
 		}
 	}
+	scope := measuredScope(setup)
 	if best == nil {
-		return TokenCost{State: CostUnknown, Reason: "The receipt measured no load at or below your peak with lengths within 4× of yours, so the cost per million tokens is unknown."}
+		return TokenCost{State: CostUnknown, Scope: scope, Source: setup.Profile.Starting.Source.ReceiptURL,
+			Reason: "No run of InferCrane's is one your workload is at least as fast as (a load no heavier, prompts at least as long, answers no longer), so the cost per million tokens is unknown. The nearest was " + describeCell(*nearestCell(setup, workload)) + "."}
 	}
 	usd := math.Round(hourly/(best.OutputTokensPerSecond*3600)*1e6*100) / 100
 	speed := best.OutputTokensPerSecond
-	return TokenCost{State: CostDerived, USD: &usd, MeasuredOutputTokensPerSecond: &speed, MeasuredAt: measuredAt(*best), Source: setup.Profile.Starting.Source.ReceiptURL,
-		Reason: fmt.Sprintf("The hourly price over %.1f output tokens a second, which InferCrane measured at %d requests at once (%s). At lighter traffic each token costs more.", speed, best.Concurrency, best.Cell)}
+	return TokenCost{State: CostDerived, Bound: "at_most", USD: &usd, MeasuredOutputTokensPerSecond: &speed, MeasuredAt: measuredAt(*best), Source: setup.Profile.Starting.Source.ReceiptURL, Scope: scope,
+		Reason: fmt.Sprintf("At most this at your peak: the hourly price over %.1f output tokens a second, measured at %s, a load no heavier than yours with prompts at least as long and answers no longer. Traffic lighter than that run's costs more per token.", speed, describeCell(*best))}
 }
 
 func startingSetup(id string) (curatedrecipe.Starting, bool) {

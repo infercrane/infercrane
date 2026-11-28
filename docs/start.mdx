@@ -59,13 +59,16 @@ measured, then the lower known monthly cost, then the more popular model.
 | --- | --- | --- |
 | Memory fit and replicas | InferCrane's [model check](/features/model-catalog#check-any-model-automatically) of the weights and `config.json` at the pinned commit, for one replica at your lengths and peak. When one replica does not hold the peak, the answer gives the replicas that do. | No recorded sizes for the model at that commit |
 | Cost per month | The provider's listed price for the whole machine, still within its validity, times 730 hours and the replicas. The answer names the source and when it was read. | No current price for that GPU in that cloud and region, or only a price for part of the machine |
-| Cost per million output tokens | The hourly price over a receipt's measured output speed, at a load no larger than your peak and lengths within 4× of yours. | No receipt for the setup, or none at a comparable load |
-| Latency | A receipt's p95 latency, read only as a bound: a run at least as heavy as your peak and lengths that met your target means yours fits; a run no heavier that missed it means yours misses. | No receipt with latency, or none that bounds your load. Today only the Qwen3-8B L4 receipt has latency. |
+| Cost per million output tokens | At most: the hourly price over the output speed of a measured run your workload is at least as fast as (a load no heavier than your peak, prompts at least as long, answers no longer). Traffic lighter than that run costs more per token. | No receipt for the setup, or no run it bounds; the reason names the nearest run |
+| Latency | A receipt's p95 latency, read only as a bound: a run at least as heavy as your peak and lengths that met your target means yours fits; a run no heavier that missed it means yours misses. | No receipt with latency, or none that bounds your load; the reason names the nearest run. Today only the Qwen3-8B L4 receipt has latency. |
 | Budget fit | The monthly cost against your budget. | No budget, or no current price |
 
 On a control plane that sells managed compute, a setup on a cloud you don't use with your own
 account would run on InferCrane's compute. Its price is InferCrane's rate, which is not shown: the
 cost reads `not_shown`, and the budget fit is unknown.
+
+A measured figure stands on one GPU type and one run, on InferCrane's prompts; the answer says so
+next to it.
 
 Memory says whether the requests fit. It does not say whether one replica serves them fast enough;
 that is what the Proof measures on your traffic. Provider stock, quota, discounts, and your invoice

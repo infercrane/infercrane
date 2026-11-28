@@ -16968,6 +16968,11 @@
               "per_million_output_tokens": {
                 "additionalProperties": false,
                 "properties": {
+                  "bound": {
+                    "const": "at_most",
+                    "description": "The figure is an upper bound at the peak, never an estimate.",
+                    "type": "string"
+                  },
                   "measured_at": {
                     "additionalProperties": false,
                     "properties": {
@@ -16998,11 +17003,14 @@
                   "reason": {
                     "type": "string"
                   },
+                  "scope": {
+                    "type": "string"
+                  },
                   "source": {
                     "type": "string"
                   },
                   "state": {
-                    "description": "derived: the hourly price over a receipt's measured output speed at a load no more than the peak and lengths within 4× of the workload's. not_shown: the price is InferCrane's rate.",
+                    "description": "derived: an upper bound (bound at_most) from the hourly price over the output speed of a receipt cell the workload is at least as fast as: load at most the peak, prompt at least the workload's, answer at most the workload's, total context at least the workload's. not_shown: the price is InferCrane's rate.",
                     "enum": [
                       "derived",
                       "not_shown",
@@ -17183,6 +17191,10 @@
                     "type": "object"
                   },
                   "reason": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "description": "What a measured figure stands on: one GPU type, one run, and the run's prompts.",
                     "type": "string"
                   },
                   "source": {

@@ -80,7 +80,7 @@ func startSchemas() map[string]any {
 				"budget": object([]string{"state", "reason"}, map[string]any{"state": state("", "fits", "over", "unknown"), "reason": text}),
 				"latency": object([]string{"state", "reason"}, map[string]any{
 					"state":  state("Sound bounds only: fits when a receipt cell at least as heavy as the workload (load, input and output length) met the target; misses when a cell no heavier missed it; otherwise unknown.", "fits", "misses", "unknown"),
-					"reason": text, "measured_at": measuredAt, "ttft_p95_ms": number, "inter_token_p95_ms": number, "source": text,
+					"reason": text, "measured_at": measuredAt, "ttft_p95_ms": number, "inter_token_p95_ms": number, "source": text, "scope": map[string]any{"type": "string", "description": "What a measured figure stands on: one GPU type, one run, and the run's prompts."},
 				}),
 			}),
 			"cost": object([]string{"per_month", "per_million_output_tokens"}, map[string]any{
@@ -90,9 +90,9 @@ func startSchemas() map[string]any {
 					"provider": text, "region": text, "source": text, "observed_at": timestamp, "valid_until": timestamp, "reason": text,
 				}),
 				"per_million_output_tokens": object([]string{"state", "reason"}, map[string]any{
-					"state": state("derived: the hourly price over a receipt's measured output speed at a load no more than the peak and lengths within 4× of the workload's. not_shown: the price is InferCrane's rate.", "derived", "not_shown", "unknown"),
+					"state": state("derived: an upper bound (bound at_most) from the hourly price over the output speed of a receipt cell the workload is at least as fast as: load at most the peak, prompt at least the workload's, answer at most the workload's, total context at least the workload's. not_shown: the price is InferCrane's rate.", "derived", "not_shown", "unknown"),
 					"usd":   number, "measured_output_tokens_per_second": number, "measured_at": measuredAt,
-					"source": text, "reason": text,
+					"bound": map[string]any{"type": "string", "const": "at_most", "description": "The figure is an upper bound at the peak, never an estimate."}, "scope": text, "source": text, "reason": text,
 				}),
 			}),
 			"deployment_draft": map[string]any{"oneOf": []any{ref("DeploymentCreate"), map[string]any{"type": "null"}}, "description": "Ready to POST to /deployments once nothing is missing."},
