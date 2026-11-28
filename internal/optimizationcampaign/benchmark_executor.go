@@ -18,6 +18,7 @@ import (
 	"github.com/infercrane/infercrane/internal/operations"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/performanceprofile"
+	"github.com/infercrane/infercrane/internal/pricewithheld"
 	"github.com/infercrane/infercrane/internal/replay"
 	"github.com/infercrane/infercrane/internal/support"
 	"github.com/infercrane/infercrane/internal/workercredential"
@@ -182,7 +183,7 @@ func (e BenchmarkExecutor) Run(ctx context.Context, campaign domain.Optimization
 		return domain.BenchmarkResult{}, fmt.Errorf("encode campaign workload evidence: %w", err)
 	}
 	runtimeConfig, _ := json.Marshal(support.BenchmarkRuntimeConfig(draft.Runtime.Args, draft.Runtime.Env))
-	costMetadata, _ := json.Marshal(map[string]any{"available": true, "hourly": quote.HourlyUSD, "currency": "USD", "billing_unit": "hour", "source": quote.Source, "evidence_class": "provider_reported", "observed_at": quote.ObservedAt, "valid_until": quote.ValidUntil, "rate_locked": quote.Locked, "revision_id": revision.ID})
+	costMetadata, _ := json.Marshal(map[string]any{"available": true, "hourly": quote.HourlyUSD, "currency": "USD", "billing_unit": "hour", "source": quote.Source, "evidence_class": "provider_reported", pricewithheld.OriginKey: pricewithheld.QuoteOrigin(draft.ComputeConnectionID), "observed_at": quote.ObservedAt, "valid_until": quote.ValidUntil, "rate_locked": quote.Locked, "revision_id": revision.ID})
 	gpuCount := draft.Resources.GPUCount
 	if gpuCount == 0 {
 		gpuCount = 1
