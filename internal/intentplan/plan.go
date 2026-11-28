@@ -9,6 +9,7 @@ package intentplan
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -46,6 +47,12 @@ type Request struct {
 	// ContextTokens and Concurrency size the GPU for an unreviewed model.
 	ContextTokens int `json:"context_tokens,omitempty"`
 	Concurrency   int `json:"concurrency,omitempty"`
+	// Workload, MonthlyBudgetUSD, and CurrentClosedModel ask for a starting
+	// setup: a team that has never served a model says what its traffic
+	// looks like, what it can spend, and which closed model it uses today.
+	Workload           *Workload `json:"workload,omitempty"`
+	MonthlyBudgetUSD   *float64  `json:"monthly_budget_usd,omitempty"`
+	CurrentClosedModel string    `json:"current_closed_model,omitempty"`
 }
 
 // Review states for the planned model.
@@ -138,6 +145,8 @@ type Configuration struct {
 	MinReplicas     int      `json:"min_replicas"`
 	MaxReplicas     int      `json:"max_replicas"`
 	Routing         string   `json:"routing"`
+	// RuntimeEnv is the engine environment the profile sets.
+	RuntimeEnv map[string]string `json:"runtime_env,omitempty"`
 }
 
 type PriceEvidence struct {
@@ -196,6 +205,7 @@ type DeploymentDraft struct {
 	RuntimeVersion         string                    `json:"runtime_version,omitempty"`
 	ModelRevision          string                    `json:"model_revision,omitempty"`
 	RuntimeArgs            []string                  `json:"runtime_args,omitempty"`
+	RuntimeEnv             map[string]string         `json:"runtime_env,omitempty"`
 	Port                   int                       `json:"port,omitempty"`
 	MinReplicas            int                       `json:"min_replicas,omitempty"`
 	MaxReplicas            int                       `json:"max_replicas,omitempty"`
@@ -208,7 +218,7 @@ func (d DeploymentDraft) CloudRequest() workflows.CloudRequest {
 		Name: d.Name, EndpointName: d.EndpointName, Model: d.Model, ModelSecretReferenceID: d.ModelSecretReferenceID, Runtime: d.Runtime,
 		Cloud: d.Cloud, ProviderAdapter: d.ProviderAdapter, ComputeMode: d.ComputeMode,
 		GPU: d.GPU, GPUCount: d.GPUCount, Region: d.Region, RuntimeVersion: d.RuntimeVersion,
-		ModelRevision: d.ModelRevision, RuntimeArgs: append([]string(nil), d.RuntimeArgs...),
+		ModelRevision: d.ModelRevision, RuntimeArgs: append([]string(nil), d.RuntimeArgs...), RuntimeEnv: maps.Clone(d.RuntimeEnv),
 		Port: d.Port, MinReplicas: d.MinReplicas, MaxReplicas: d.MaxReplicas,
 	}
 	if d.Workload != nil {
@@ -251,8 +261,11 @@ type Plan struct {
 	Warnings       []string        `json:"warnings"`
 	// ModelCheck is the automatic check of an unreviewed model: what was
 	// read, from where, and what stayed unknown.
-	ModelCheck      *modelcheck.Report `json:"model_check,omitempty"`
-	DeploymentDraft *DeploymentDraft   `json:"-"`
+	ModelCheck *modelcheck.Report `json:"model_check,omitempty"`
+	// Start is the starting-setup answer to a request that describes its
+	// workload, budget, or current closed model.
+	Start           *StartAnswer     `json:"start,omitempty"`
+	DeploymentDraft *DeploymentDraft `json:"-"`
 }
 
 // planTarget is one model and starting profile the shared planning steps
@@ -288,6 +301,21 @@ func (p Planner) Plan(request Request) (Plan, error) {
 			Price:         unavailablePrice("no exact current catalog observation selected"),
 		},
 	}
+	if startRequested(request) {
+		started, err := p.planStart(result, request)
+		if err != nil || started.Start.Suggested != nil || request.Model == "" {
+			return started, err
+		}
+		plan, err := p.planModel(result, request)
+		plan.Start = started.Start
+		return plan, err
+	}
+	return p.planModel(result, request)
+}
+
+// planModel plans a named model from its reviewed recipe, or from the
+// automatic check of an unreviewed Hugging Face model.
+func (p Planner) planModel(result Plan, request Request) (Plan, error) {
 	recipes := append([]curatedrecipe.Entry(nil), p.Recipes...)
 	if len(recipes) == 0 {
 		recipes = curatedrecipe.All()
@@ -349,7 +377,7 @@ func (p Planner) complete(result Plan, request Request, target planTarget) (Plan
 		result.Missing = append(result.Missing, MissingChoice{Field: "provider", Prompt: "Choose a compatible provider.", Reason: "No registered compatibility evidence matches this runtime, provider, and compute mode.", Options: providerOptions, Remediation: "Choose a listed compatible provider or qualify and register the missing tuple."})
 	}
 
-	configuration := Configuration{Model: entry.Model, ModelRevision: entry.Revision, Runtime: profile.Runtime, RuntimeVersion: profile.RuntimeVersion, RuntimeArgs: append([]string(nil), profile.RuntimeArgs...), Profile: profile.Name, ComputeMode: profile.ComputeMode, Provider: provider.ID, ProviderAdapter: adapter, Region: region, GPU: gpu, GPUCount: gpuCount, MinReplicas: profile.MinReplicas, MaxReplicas: profile.MaxReplicas, Routing: "round-robin"}
+	configuration := Configuration{Model: entry.Model, ModelRevision: entry.Revision, Runtime: profile.Runtime, RuntimeVersion: profile.RuntimeVersion, RuntimeArgs: append([]string(nil), profile.RuntimeArgs...), RuntimeEnv: maps.Clone(profile.RuntimeEnv), Profile: profile.Name, ComputeMode: profile.ComputeMode, Provider: provider.ID, ProviderAdapter: adapter, Region: region, GPU: gpu, GPUCount: gpuCount, MinReplicas: profile.MinReplicas, MaxReplicas: profile.MaxReplicas, Routing: "round-robin"}
 	result.Configuration = &configuration
 	profiles := entry.Profiles
 	if target.review == ReviewCheckedAutomatically {
@@ -395,6 +423,7 @@ func NewEnvelope(plan Plan) Envelope {
 	if plan.Status == "ready" && plan.DeploymentDraft != nil {
 		draft := *plan.DeploymentDraft
 		draft.RuntimeArgs = append([]string(nil), draft.RuntimeArgs...)
+		draft.RuntimeEnv = maps.Clone(draft.RuntimeEnv)
 		if draft.Workload != nil {
 			workload := *draft.Workload
 			workload.Command = append([]string(nil), draft.Workload.Command...)
@@ -416,7 +445,7 @@ func validatedDeploymentDraft(name string, configuration Configuration, workload
 		ProviderAdapter: configuration.ProviderAdapter, ComputeMode: configuration.ComputeMode,
 		GPU: configuration.GPU, GPUCount: configuration.GPUCount, Region: configuration.Region,
 		RuntimeVersion: configuration.RuntimeVersion, ModelRevision: configuration.ModelRevision,
-		RuntimeArgs: append([]string(nil), configuration.RuntimeArgs...), Workload: workload,
+		RuntimeArgs: append([]string(nil), configuration.RuntimeArgs...), RuntimeEnv: maps.Clone(configuration.RuntimeEnv), Workload: workload,
 		MinReplicas: configuration.MinReplicas, MaxReplicas: configuration.MaxReplicas,
 	}
 	if err := request.Validate(); err != nil {
@@ -427,7 +456,7 @@ func validatedDeploymentDraft(name string, configuration Configuration, workload
 		Runtime: request.Runtime, Cloud: request.Cloud, ProviderAdapter: request.ProviderAdapter,
 		ComputeMode: request.ComputeMode, GPU: request.GPU, GPUCount: request.GPUCount,
 		Region: request.Region, RuntimeVersion: request.RuntimeVersion,
-		ModelRevision: request.ModelRevision, RuntimeArgs: append([]string(nil), request.RuntimeArgs...),
+		ModelRevision: request.ModelRevision, RuntimeArgs: append([]string(nil), request.RuntimeArgs...), RuntimeEnv: maps.Clone(request.RuntimeEnv),
 		Port: request.Port, MinReplicas: request.MinReplicas, MaxReplicas: request.MaxReplicas,
 	}
 	if !request.Workload.Empty() {
@@ -452,12 +481,29 @@ func normalizeRequest(request Request) Request {
 	request.ComputeMode = strings.ToLower(strings.TrimSpace(request.ComputeMode))
 	request.ModelRevision = strings.TrimSpace(request.ModelRevision)
 	request.ModelSecretReferenceID = strings.TrimSpace(request.ModelSecretReferenceID)
+	request.CurrentClosedModel = strings.TrimSpace(request.CurrentClosedModel)
+	if request.Workload != nil {
+		workload := *request.Workload
+		workload.Kind = strings.ToLower(strings.TrimSpace(workload.Kind))
+		if workload.LatencyTarget != nil {
+			target := *workload.LatencyTarget
+			workload.LatencyTarget = &target
+		}
+		request.Workload = &workload
+	}
+	if request.MonthlyBudgetUSD != nil {
+		budget := *request.MonthlyBudgetUSD
+		request.MonthlyBudgetUSD = &budget
+	}
 	return request
 }
 
 func validateRequest(request Request) error {
-	if request.Intent == "" && request.Model == "" {
-		return errors.Join(ErrInvalidRequest, errors.New("intent or model is required"))
+	if request.Intent == "" && request.Model == "" && !startRequested(request) {
+		return errors.Join(ErrInvalidRequest, errors.New("intent, model, or workload is required"))
+	}
+	if err := validateStart(request); err != nil {
+		return err
 	}
 	if len(request.Intent) > 2048 || len(request.Model) > 256 || len(request.Provider) > 64 || len(request.Region) > 128 || len(request.GPU) > 128 || len(request.Objective) > 64 || len(request.ComputeMode) > 64 {
 		return errors.Join(ErrInvalidRequest, errors.New("intent planning fields exceed their bounded size"))
@@ -494,6 +540,9 @@ func inferAction(intent string) string {
 func inferObjective(request Request) string {
 	if request.Objective != "" {
 		return request.Objective
+	}
+	if request.Workload != nil && request.Workload.Kind == WorkloadBatch {
+		return "throughput"
 	}
 	words := normalizedWords(request.Intent)
 	switch {

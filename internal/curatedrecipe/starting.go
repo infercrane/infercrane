@@ -340,6 +340,7 @@ func qwen38StartingProfiles() []ServingProfile {
 		[]string{"--tensor-parallel-size", "1", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder", "--reasoning-parser", "qwen3", "--mm-encoder-tp-mode", "data", "--max-num-seqs", "512"},
 		map[string]string{"VLLM_USE_RUST_FRONTEND": "1"}, setup,
 		"The receipt's latency went through a tunnel from a laptop, so it publishes no absolute latency.",
+		"The Rust front end is an engine environment variable: RunPod Pods, AWS EC2, Google Cloud, and Kubernetes pass it; RunPod Serverless, SkyPilot, and Dynamo refuse the setup before launch.",
 		"The publisher's speculation option served about a third more output in the same receipt, with a worse p95 time to first token; it is not in this setup.")}
 }
 
