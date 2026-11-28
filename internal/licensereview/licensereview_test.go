@@ -117,3 +117,70 @@ func TestRefusedRegistries(t *testing.T) {
 		t.Fatalf("unknown fields must be refused, got %v", err)
 	}
 }
+
+// A licence read and recorded with its permissions is admitted for nothing
+// until a separate decision adds a use, and says it is not legal advice.
+func TestRecordedLicencesAdmitNothingAndSayTheyAreNotAdvice(t *testing.T) {
+	registry := Default()
+	recorded := map[string]bool{}
+	for _, license := range registry.Licenses {
+		if license.Permissions == nil {
+			continue
+		}
+		recorded[license.ID] = true
+		if len(license.ReviewedFor) != 0 {
+			t.Errorf("%s is recorded but admitted for %v", license.ID, license.ReviewedFor)
+		}
+		if !strings.Contains(strings.ToLower(license.Disclaimer), "not legal advice") {
+			t.Errorf("%s does not say it is not legal advice", license.ID)
+		}
+		for _, use := range uses {
+			if _, ok := registry.Allows(license.ID, use); ok {
+				t.Errorf("%s admits %s", license.ID, use)
+			}
+		}
+	}
+	for _, id := range []string{"LicenseRef-GLM-5.3", "LicenseRef-MiniMax-Community", "LicenseRef-Llama-4-Community", "LicenseRef-Llama-3.3-Community", "LicenseRef-Llama-3.1-Community", "LicenseRef-Qwen-Community-1.0"} {
+		if !recorded[id] {
+			t.Errorf("%s is not recorded", id)
+		}
+	}
+	qwen := registry.Licenses[slices.IndexFunc(registry.Licenses, func(license License) bool { return license.ID == "LicenseRef-Qwen-Community-1.0" })]
+	if qwen.Permissions.HostedAPI.Status != PermissionNeedsAgreement || qwen.Permissions.PublishingOutputs.Status != PermissionNeedsAgreement || qwen.Permissions.CustomerAccount.Status != PermissionConditions {
+		t.Fatalf("Qwen Community 1.0 permissions = %+v", qwen.Permissions)
+	}
+}
+
+func TestPermissionRules(t *testing.T) {
+	recorded := func() Registry {
+		registry := Default()
+		for index := range registry.Licenses {
+			if registry.Licenses[index].ID == "LicenseRef-MiniMax-Community" {
+				registry.Licenses = []License{registry.Licenses[index]}
+				return registry
+			}
+		}
+		t.Fatal("MiniMax entry missing")
+		return Registry{}
+	}
+	cases := map[string]struct {
+		edit func(*License)
+		want string
+	}{
+		"no disclaimer":        {func(l *License) { l.Disclaimer = "" }, "not legal advice"},
+		"unknown status":       {func(l *License) { l.Permissions.HostedAPI.Status = "probably" }, "is one of"},
+		"no note":              {func(l *License) { l.Permissions.CustomerAccount.Note = " " }, "says why"},
+		"unknown and unquoted": {func(l *License) { l.Permissions.PublishingOutputs.Clause = "" }, "quotes the unclear clause"},
+		"long quote":           {func(l *License) { l.Permissions.HostedAPI.Clause = strings.Repeat("word ", 40) }, "quotes at most"},
+		"nothing at all":       {func(l *License) { l.Permissions = nil }, "what it was reviewed for"},
+	}
+	for name, test := range cases {
+		registry := recorded()
+		permissions := *registry.Licenses[0].Permissions
+		registry.Licenses[0].Permissions = &permissions
+		test.edit(&registry.Licenses[0])
+		if err := registry.Validate(); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: got %v, want an error containing %q", name, err, test.want)
+		}
+	}
+}

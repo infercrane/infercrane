@@ -77,7 +77,45 @@ type Obligation struct {
 	Record string `json:"record,omitempty"`
 }
 
-// License is one reviewed licence.
+// What a licence's text says about one case.
+const (
+	PermissionAllowed        = "allowed"
+	PermissionConditions     = "allowed-with-conditions"
+	PermissionNeedsAgreement = "needs-licensor-agreement"
+	PermissionNotAllowed     = "not-allowed"
+	PermissionUnknown        = "unknown"
+)
+
+var permissionStatuses = []string{PermissionAllowed, PermissionConditions, PermissionNeedsAgreement, PermissionNotAllowed, PermissionUnknown}
+
+// maxClause bounds a quoted clause: a few words that show where a reading is
+// unclear, never the licence's text.
+const maxClause = 160
+
+// Permission is what the licence's text says about one case, in plain words
+// with the section it rests on. Clause quotes the unclear words when the
+// reading is unknown.
+type Permission struct {
+	Status string `json:"status"`
+	Note   string `json:"note"`
+	Clause string `json:"clause,omitempty"`
+}
+
+// Permissions are the three cases the product meets with a model under the
+// licence.
+type Permissions struct {
+	// CustomerAccount is a customer serving the model in their own account.
+	CustomerAccount Permission `json:"customer_account_serving"`
+	// HostedAPI is InferCrane serving the model to others as a hosted API.
+	HostedAPI Permission `json:"hosted_api"`
+	// PublishingOutputs is InferCrane publishing benchmark outputs of the
+	// model.
+	PublishingOutputs Permission `json:"publishing_benchmark_outputs"`
+}
+
+// License is one reviewed licence. A licence whose text was read and
+// recorded but that was admitted for no use has an empty ReviewedFor and
+// its Permissions: admitting it is a separate decision.
 type License struct {
 	ID          string       `json:"id"`
 	Name        string       `json:"name"`
@@ -85,6 +123,10 @@ type License struct {
 	ReadOn      string       `json:"read_on"`
 	ReviewedFor []Use        `json:"reviewed_for"`
 	Obligations []Obligation `json:"obligations,omitempty"`
+	Permissions *Permissions `json:"permissions,omitempty"`
+	// Disclaimer says what the reading is for. A licence with permissions
+	// says that it is not legal advice.
+	Disclaimer string `json:"disclaimer,omitempty"`
 }
 
 // Registry is the set of reviewed licences.
@@ -157,8 +199,25 @@ func (l License) validate() error {
 	if _, err := time.Parse(time.DateOnly, l.ReadOn); err != nil {
 		return errors.New("a reviewed licence names the date its text was read")
 	}
-	if len(l.ReviewedFor) == 0 {
-		return errors.New("a reviewed licence says what it was reviewed for")
+	if len(l.ReviewedFor) == 0 && l.Permissions == nil {
+		return errors.New("a reviewed licence says what it was reviewed for, or records its permissions")
+	}
+	if permissions := l.Permissions; permissions != nil {
+		if !strings.Contains(strings.ToLower(l.Disclaimer), "not legal advice") || len(l.Disclaimer) > 512 {
+			return errors.New("a licence with permissions says, in its disclaimer, that the reading is not legal advice")
+		}
+		for name, permission := range map[string]Permission{"customer_account_serving": permissions.CustomerAccount, "hosted_api": permissions.HostedAPI, "publishing_benchmark_outputs": permissions.PublishingOutputs} {
+			switch {
+			case !slices.Contains(permissionStatuses, permission.Status):
+				return fmt.Errorf("permission %s is one of %s", name, strings.Join(permissionStatuses, ", "))
+			case strings.TrimSpace(permission.Note) == "" || len(permission.Note) > 512:
+				return fmt.Errorf("permission %s says why in at most 512 characters", name)
+			case permission.Status == PermissionUnknown && strings.TrimSpace(permission.Clause) == "":
+				return fmt.Errorf("permission %s is unknown, so it quotes the unclear clause", name)
+			case len(permission.Clause) > maxClause:
+				return fmt.Errorf("permission %s quotes at most %d characters", name, maxClause)
+			}
+		}
 	}
 	for index, use := range l.ReviewedFor {
 		if !slices.Contains(uses, use) || slices.Contains(l.ReviewedFor[:index], use) {

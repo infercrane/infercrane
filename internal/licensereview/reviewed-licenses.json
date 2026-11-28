@@ -1,15 +1,24 @@
 {
   "schema_version": "infercrane.dev/reviewed-licenses/v1",
-  "reviewed_at": "2026-11-26",
+  "reviewed_at": "2026-11-28",
   "licenses": [
     {
       "id": "Apache-2.0",
       "name": "Apache License 2.0",
       "text_url": "https://www.apache.org/licenses/LICENSE-2.0",
       "read_on": "2026-11-26",
-      "reviewed_for": ["model-weights", "teacher-outputs", "dataset-training", "dataset-evaluation"],
+      "reviewed_for": [
+        "model-weights",
+        "teacher-outputs",
+        "dataset-training",
+        "dataset-evaluation"
+      ],
       "obligations": [
-        {"id": "keep-notices", "when": "distribution", "text": "Keep the licence text and any NOTICE file with copies you give to others, and mark files you changed."}
+        {
+          "id": "keep-notices",
+          "when": "distribution",
+          "text": "Keep the licence text and any NOTICE file with copies you give to others, and mark files you changed."
+        }
       ]
     },
     {
@@ -17,9 +26,18 @@
       "name": "MIT License",
       "text_url": "https://opensource.org/license/mit",
       "read_on": "2026-11-26",
-      "reviewed_for": ["model-weights", "teacher-outputs", "dataset-training", "dataset-evaluation"],
+      "reviewed_for": [
+        "model-weights",
+        "teacher-outputs",
+        "dataset-training",
+        "dataset-evaluation"
+      ],
       "obligations": [
-        {"id": "keep-notice", "when": "distribution", "text": "Keep the copyright and permission notice with copies you give to others."}
+        {
+          "id": "keep-notice",
+          "when": "distribution",
+          "text": "Keep the copyright and permission notice with copies you give to others."
+        }
       ]
     },
     {
@@ -27,10 +45,23 @@
       "name": "BSD 3-Clause License",
       "text_url": "https://opensource.org/license/bsd-3-clause",
       "read_on": "2026-11-26",
-      "reviewed_for": ["model-weights", "teacher-outputs", "dataset-training", "dataset-evaluation"],
+      "reviewed_for": [
+        "model-weights",
+        "teacher-outputs",
+        "dataset-training",
+        "dataset-evaluation"
+      ],
       "obligations": [
-        {"id": "keep-notice", "when": "distribution", "text": "Keep the copyright notice, conditions, and disclaimer with copies you give to others."},
-        {"id": "no-endorsement", "when": "always", "text": "Do not use the copyright holder's or contributors' names to promote what you make without their permission."}
+        {
+          "id": "keep-notice",
+          "when": "distribution",
+          "text": "Keep the copyright notice, conditions, and disclaimer with copies you give to others."
+        },
+        {
+          "id": "no-endorsement",
+          "when": "always",
+          "text": "Do not use the copyright holder's or contributors' names to promote what you make without their permission."
+        }
       ]
     },
     {
@@ -38,9 +69,16 @@
       "name": "BSD 2-Clause License",
       "text_url": "https://opensource.org/license/bsd-2-clause",
       "read_on": "2026-11-26",
-      "reviewed_for": ["dataset-training", "dataset-evaluation"],
+      "reviewed_for": [
+        "dataset-training",
+        "dataset-evaluation"
+      ],
       "obligations": [
-        {"id": "keep-notice", "when": "distribution", "text": "Keep the copyright notice, conditions, and disclaimer with copies you give to others."}
+        {
+          "id": "keep-notice",
+          "when": "distribution",
+          "text": "Keep the copyright notice, conditions, and disclaimer with copies you give to others."
+        }
       ]
     },
     {
@@ -48,16 +86,26 @@
       "name": "Creative Commons Zero 1.0",
       "text_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
       "read_on": "2026-11-26",
-      "reviewed_for": ["dataset-training", "dataset-evaluation"]
+      "reviewed_for": [
+        "dataset-training",
+        "dataset-evaluation"
+      ]
     },
     {
       "id": "CC-BY-4.0",
       "name": "Creative Commons Attribution 4.0",
       "text_url": "https://creativecommons.org/licenses/by/4.0/legalcode",
       "read_on": "2026-11-26",
-      "reviewed_for": ["dataset-training", "dataset-evaluation"],
+      "reviewed_for": [
+        "dataset-training",
+        "dataset-evaluation"
+      ],
       "obligations": [
-        {"id": "attribution", "when": "distribution", "text": "Credit the creators, link the licence, and say whether you changed the material when you share it or material adapted from it."}
+        {
+          "id": "attribution",
+          "when": "distribution",
+          "text": "Credit the creators, link the licence, and say whether you changed the material when you share it or material adapted from it."
+        }
       ]
     },
     {
@@ -65,9 +113,16 @@
       "name": "Open Data Commons Attribution 1.0",
       "text_url": "https://opendatacommons.org/licenses/by/1-0/",
       "read_on": "2026-11-26",
-      "reviewed_for": ["dataset-training", "dataset-evaluation"],
+      "reviewed_for": [
+        "dataset-training",
+        "dataset-evaluation"
+      ],
       "obligations": [
-        {"id": "attribution", "when": "distribution", "text": "Attribute the database as its licence asks when you use it publicly or share it or a work produced from it."}
+        {
+          "id": "attribution",
+          "when": "distribution",
+          "text": "Attribute the database as its licence asks when you use it publicly or share it or a work produced from it."
+        }
       ]
     },
     {
@@ -75,10 +130,20 @@
       "name": "Creative Commons Attribution-ShareAlike 3.0",
       "text_url": "https://creativecommons.org/licenses/by-sa/3.0/legalcode",
       "read_on": "2026-11-26",
-      "reviewed_for": ["dataset-evaluation"],
+      "reviewed_for": [
+        "dataset-evaluation"
+      ],
       "obligations": [
-        {"id": "attribution", "when": "distribution", "text": "Credit the creators and link the licence when you share the material."},
-        {"id": "share-alike", "when": "distribution", "text": "Share adaptations of the material under the same licence. Whether a trained model is an adaptation is unsettled, so this set is reviewed for evaluation only."}
+        {
+          "id": "attribution",
+          "when": "distribution",
+          "text": "Credit the creators and link the licence when you share the material."
+        },
+        {
+          "id": "share-alike",
+          "when": "distribution",
+          "text": "Share adaptations of the material under the same licence. Whether a trained model is an adaptation is unsettled, so this set is reviewed for evaluation only."
+        }
       ]
     },
     {
@@ -86,11 +151,304 @@
       "name": "Creative Commons Attribution-ShareAlike 4.0",
       "text_url": "https://creativecommons.org/licenses/by-sa/4.0/legalcode",
       "read_on": "2026-11-26",
-      "reviewed_for": ["dataset-evaluation"],
+      "reviewed_for": [
+        "dataset-evaluation"
+      ],
       "obligations": [
-        {"id": "attribution", "when": "distribution", "text": "Credit the creators and link the licence when you share the material."},
-        {"id": "share-alike", "when": "distribution", "text": "Share adaptations of the material under the same licence. Whether a trained model is an adaptation is unsettled, so this set is reviewed for evaluation only."}
+        {
+          "id": "attribution",
+          "when": "distribution",
+          "text": "Credit the creators and link the licence when you share the material."
+        },
+        {
+          "id": "share-alike",
+          "when": "distribution",
+          "text": "Share adaptations of the material under the same licence. Whether a trained model is an adaptation is unsettled, so this set is reviewed for evaluation only."
+        }
       ]
+    },
+    {
+      "id": "LicenseRef-GLM-5.3",
+      "name": "GLM-5.3 License (Hugging Face tag glm-5.3)",
+      "text_url": "https://huggingface.co/zai-org/GLM-5.3/blob/ba32f8c19c8738e2c57c71798c601d477a7bf844/LICENSE",
+      "read_on": "2026-11-28",
+      "reviewed_for": [],
+      "obligations": [
+        {
+          "id": "keep-notice",
+          "when": "distribution",
+          "text": "Keep the copyright and permission notice in all copies or substantial portions (condition 1)."
+        },
+        {
+          "id": "comply-with-law",
+          "when": "always",
+          "text": "Use complies with applicable laws and regulations (condition 1)."
+        },
+        {
+          "id": "security-review",
+          "when": "above-usage-threshold",
+          "text": "A licensee whose group runs a Model as a Service business and had more than US$10 billion revenue over any 12 months passes Z.AI's security review before commercial use (condition 2).",
+          "record": "zai-security-review"
+        }
+      ],
+      "permissions": {
+        "customer_account_serving": {
+          "status": "allowed-with-conditions",
+          "note": "Use, deployment, and fine-tuning are granted. Keep the notice; a customer whose group runs a Model as a Service business above US$10 billion revenue over 12 months passes Z.AI's security review first (condition 2)."
+        },
+        "hosted_api": {
+          "status": "allowed-with-conditions",
+          "note": "A hosted API is a Model as a Service (condition 2). Allowed while InferCrane's group revenue stays at or below US$10 billion over 12 months; above it, Z.AI's security review comes first."
+        },
+        "publishing_benchmark_outputs": {
+          "status": "allowed",
+          "note": "The licence sets no condition on outputs; they are provided as is (condition 3)."
+        }
+      },
+      "disclaimer": "A reading of the licence text for InferCrane's own product decisions. It is not legal advice: customers read the licence themselves."
+    },
+    {
+      "id": "LicenseRef-MiniMax-Community",
+      "name": "MiniMax Community License (MiniMax-M3, Hugging Face tag minimax-community)",
+      "text_url": "https://huggingface.co/MiniMaxAI/MiniMax-M3/blob/8f11016727d9e05be3ca12d45ce8ad88ccb2bafe/LICENSE",
+      "read_on": "2026-11-28",
+      "reviewed_for": [],
+      "obligations": [
+        {
+          "id": "keep-notice",
+          "when": "distribution",
+          "text": "Keep the copyright and permission notice in all copies or substantial portions (condition 1)."
+        },
+        {
+          "id": "built-with-minimax",
+          "when": "serving",
+          "text": "Commercial use shows \"Built with MiniMax M3\" prominently on a related website, interface, blog post, about page, or documentation (condition 2.1)."
+        },
+        {
+          "id": "notice-or-authorization",
+          "when": "serving",
+          "text": "Commercial use sends MiniMax a one-time notice; above US$20 million yearly revenue from the products, MiniMax's prior written authorization comes first (condition 2.2).",
+          "record": "minimax-notice-or-authorization"
+        },
+        {
+          "id": "prohibited-uses",
+          "when": "always",
+          "text": "Use follows the licence's appendix of prohibited uses, which include any military purpose."
+        }
+      ],
+      "permissions": {
+        "customer_account_serving": {
+          "status": "unknown",
+          "note": "The grant is for non-commercial purposes, yet condition 2 sets terms for commercial use (attribution, and a notice or authorization). Whether commercial serving is granted on those terms is unclear.",
+          "clause": "to deal in the Software for non-commercial purposes"
+        },
+        "hosted_api": {
+          "status": "unknown",
+          "note": "Commercial Use includes commercial use of hosted APIs (definition 3), and the grant is for non-commercial purposes; whether a hosted API is permitted on condition 2's terms is unclear.",
+          "clause": "the commercial use of APIs provided by or for the Software"
+        },
+        "publishing_benchmark_outputs": {
+          "status": "unknown",
+          "note": "The licence says nothing about outputs; publishing them for a product's benefit may count as Commercial Use (definition 3).",
+          "clause": "primarily intended for commercial advantage or monetary compensation"
+        }
+      },
+      "disclaimer": "A reading of the licence text for InferCrane's own product decisions. It is not legal advice: customers read the licence themselves."
+    },
+    {
+      "id": "LicenseRef-Llama-4-Community",
+      "name": "Llama 4 Community License Agreement (Hugging Face tag llama4)",
+      "text_url": "https://github.com/meta-llama/llama-models/blob/0e0b8c519242d5833d8c11bffc1232b77ad7f301/models/llama4/LICENSE",
+      "read_on": "2026-11-28",
+      "reviewed_for": [],
+      "obligations": [
+        {
+          "id": "agreement-and-built-with-llama",
+          "when": "serving",
+          "text": "When you distribute or make available the model, or a product or service that contains it, provide a copy of the agreement and show \"Built with Llama\" prominently (section 1.b.i)."
+        },
+        {
+          "id": "notice-file",
+          "when": "distribution",
+          "text": "Keep the licence's attribution notice in a Notice file in copies you distribute (section 1.b.iii)."
+        },
+        {
+          "id": "llama-name",
+          "when": "naming-derivatives",
+          "text": "A model trained, fine-tuned, or improved with the model or its outputs, and distributed or made available, has a name that begins with \"Llama\" (section 1.b.i)."
+        },
+        {
+          "id": "acceptable-use",
+          "when": "always",
+          "text": "Use follows Meta's Acceptable Use Policy for this version, incorporated by reference (section 1.b.iv). The policy was not read in this review."
+        },
+        {
+          "id": "large-user-licence",
+          "when": "above-usage-threshold",
+          "text": "If the licensee's and affiliates' products had more than 700 million monthly active users in the month before this version's release, a licence from Meta comes first (section 2).",
+          "record": "meta-large-user-licence"
+        }
+      ],
+      "permissions": {
+        "customer_account_serving": {
+          "status": "allowed-with-conditions",
+          "note": "Use is granted (section 1.a). Making it available to others needs the agreement copy and \"Built with Llama\" (1.b.i); the Acceptable Use Policy applies (1.b.iv); the 700 million user threshold needs Meta's licence (section 2)."
+        },
+        "hosted_api": {
+          "status": "allowed-with-conditions",
+          "note": "A hosted API makes the model available as a service (1.b.i): the agreement copy, \"Built with Llama\", the Acceptable Use Policy, and the 700 million user threshold (section 2) apply."
+        },
+        "publishing_benchmark_outputs": {
+          "status": "allowed-with-conditions",
+          "note": "The agreement sets no condition on publishing outputs; their content falls under the Acceptable Use Policy, which this review did not read."
+        }
+      },
+      "disclaimer": "A reading of the licence text for InferCrane's own product decisions. It is not legal advice: customers read the licence themselves."
+    },
+    {
+      "id": "LicenseRef-Llama-3.3-Community",
+      "name": "Llama 3.3 Community License Agreement (Hugging Face tag llama3.3)",
+      "text_url": "https://github.com/meta-llama/llama-models/blob/0e0b8c519242d5833d8c11bffc1232b77ad7f301/models/llama3_3/LICENSE",
+      "read_on": "2026-11-28",
+      "reviewed_for": [],
+      "obligations": [
+        {
+          "id": "agreement-and-built-with-llama",
+          "when": "serving",
+          "text": "When you distribute or make available the model, or a product or service that contains it, provide a copy of the agreement and show \"Built with Llama\" prominently (section 1.b.i)."
+        },
+        {
+          "id": "notice-file",
+          "when": "distribution",
+          "text": "Keep the licence's attribution notice in a Notice file in copies you distribute (section 1.b.iii)."
+        },
+        {
+          "id": "llama-name",
+          "when": "naming-derivatives",
+          "text": "A model trained, fine-tuned, or improved with the model or its outputs, and distributed or made available, has a name that begins with \"Llama\" (section 1.b.i)."
+        },
+        {
+          "id": "acceptable-use",
+          "when": "always",
+          "text": "Use follows Meta's Acceptable Use Policy for this version, incorporated by reference (section 1.b.iv). The policy was not read in this review."
+        },
+        {
+          "id": "large-user-licence",
+          "when": "above-usage-threshold",
+          "text": "If the licensee's and affiliates' products had more than 700 million monthly active users in the month before this version's release, a licence from Meta comes first (section 2).",
+          "record": "meta-large-user-licence"
+        }
+      ],
+      "permissions": {
+        "customer_account_serving": {
+          "status": "allowed-with-conditions",
+          "note": "Use is granted (section 1.a). Making it available to others needs the agreement copy and \"Built with Llama\" (1.b.i); the Acceptable Use Policy applies (1.b.iv); the 700 million user threshold needs Meta's licence (section 2)."
+        },
+        "hosted_api": {
+          "status": "allowed-with-conditions",
+          "note": "A hosted API makes the model available as a service (1.b.i): the agreement copy, \"Built with Llama\", the Acceptable Use Policy, and the 700 million user threshold (section 2) apply."
+        },
+        "publishing_benchmark_outputs": {
+          "status": "allowed-with-conditions",
+          "note": "The agreement sets no condition on publishing outputs; their content falls under the Acceptable Use Policy, which this review did not read."
+        }
+      },
+      "disclaimer": "A reading of the licence text for InferCrane's own product decisions. It is not legal advice: customers read the licence themselves."
+    },
+    {
+      "id": "LicenseRef-Llama-3.1-Community",
+      "name": "Llama 3.1 Community License Agreement (Hugging Face tag llama3.1)",
+      "text_url": "https://github.com/meta-llama/llama-models/blob/0e0b8c519242d5833d8c11bffc1232b77ad7f301/models/llama3_1/LICENSE",
+      "read_on": "2026-11-28",
+      "reviewed_for": [],
+      "obligations": [
+        {
+          "id": "agreement-and-built-with-llama",
+          "when": "serving",
+          "text": "When you distribute or make available the model, or a product or service that contains it, provide a copy of the agreement and show \"Built with Llama\" prominently (section 1.b.i)."
+        },
+        {
+          "id": "notice-file",
+          "when": "distribution",
+          "text": "Keep the licence's attribution notice in a Notice file in copies you distribute (section 1.b.iii)."
+        },
+        {
+          "id": "llama-name",
+          "when": "naming-derivatives",
+          "text": "A model trained, fine-tuned, or improved with the model or its outputs, and distributed or made available, has a name that begins with \"Llama\" (section 1.b.i)."
+        },
+        {
+          "id": "acceptable-use",
+          "when": "always",
+          "text": "Use follows Meta's Acceptable Use Policy for this version, incorporated by reference (section 1.b.iv). The policy was not read in this review."
+        },
+        {
+          "id": "large-user-licence",
+          "when": "above-usage-threshold",
+          "text": "If the licensee's and affiliates' products had more than 700 million monthly active users in the month before this version's release, a licence from Meta comes first (section 2).",
+          "record": "meta-large-user-licence"
+        }
+      ],
+      "permissions": {
+        "customer_account_serving": {
+          "status": "allowed-with-conditions",
+          "note": "Use is granted (section 1.a). Making it available to others needs the agreement copy and \"Built with Llama\" (1.b.i); the Acceptable Use Policy applies (1.b.iv); the 700 million user threshold needs Meta's licence (section 2)."
+        },
+        "hosted_api": {
+          "status": "allowed-with-conditions",
+          "note": "A hosted API makes the model available as a service (1.b.i): the agreement copy, \"Built with Llama\", the Acceptable Use Policy, and the 700 million user threshold (section 2) apply."
+        },
+        "publishing_benchmark_outputs": {
+          "status": "allowed-with-conditions",
+          "note": "The agreement sets no condition on publishing outputs; their content falls under the Acceptable Use Policy, which this review did not read."
+        }
+      },
+      "disclaimer": "A reading of the licence text for InferCrane's own product decisions. It is not legal advice: customers read the licence themselves."
+    },
+    {
+      "id": "LicenseRef-Qwen-Community-1.0",
+      "name": "Qwen Community License 1.0 (Qwen3.8-Flash-Next, Hugging Face tag qwen-community-1.0)",
+      "text_url": "https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/812d96e10a0dd82b69d749e68693698cf6c36daa/LICENSE",
+      "read_on": "2026-11-28",
+      "reviewed_for": [],
+      "obligations": [
+        {
+          "id": "keep-notice",
+          "when": "distribution",
+          "text": "Keep the copyright and permission notice in all copies or substantial portions (condition 1)."
+        },
+        {
+          "id": "show-model-name",
+          "when": "above-usage-threshold",
+          "text": "A commercial product or service with more than 100 million monthly active users or US$20 million monthly revenue shows the model's name prominently in its interface (condition 1)."
+        },
+        {
+          "id": "maas-licence",
+          "when": "hosting-as-a-service",
+          "text": "A licensee whose group runs a Model as a Service or AI Work Assistant business gets Qwen's separate licence before any commercial use, except internal use that makes neither the model, its outputs, nor its capabilities available to any third party (condition 2).",
+          "record": "qwen-maas-licence"
+        },
+        {
+          "id": "comply-with-law",
+          "when": "always",
+          "text": "Use complies with applicable laws and does not infringe third parties' intellectual property."
+        }
+      ],
+      "permissions": {
+        "customer_account_serving": {
+          "status": "allowed-with-conditions",
+          "note": "Granted, including deployment and hosting, unless the customer's group runs a Model as a Service or AI Work Assistant business, which needs Qwen's separate licence first (condition 2). Internal use that exposes nothing to third parties is exempt."
+        },
+        "hosted_api": {
+          "status": "needs-licensor-agreement",
+          "note": "InferCrane's hosted API is a Model as a Service (condition 2): Qwen's separate licence comes before any commercial use."
+        },
+        "publishing_benchmark_outputs": {
+          "status": "needs-licensor-agreement",
+          "note": "InferCrane runs a hosted API, so its exemption covers only internal use that makes no outputs available to a third party (condition 2): published outputs need Qwen's licence. Internal benchmarks are exempt."
+        }
+      },
+      "disclaimer": "A reading of the licence text for InferCrane's own product decisions. It is not legal advice: customers read the licence themselves."
     }
   ]
 }
