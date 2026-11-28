@@ -26,6 +26,7 @@ type Server struct {
 
 	mu        sync.Mutex
 	proposals []optimizer.Proposal
+	endpoints []string
 	approved  map[string]float64
 	cancelled []string
 	reads     map[string]int
@@ -36,6 +37,14 @@ func (s *Server) Proposals() []optimizer.Proposal {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]optimizer.Proposal(nil), s.proposals...)
+}
+
+// TargetEndpoints returns the agent endpoint each created run names, in
+// order: empty for a run on fresh servers.
+func (s *Server) TargetEndpoints() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.endpoints...)
 }
 
 // Approved returns the spend cap each approved run was given.
@@ -92,6 +101,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		Proposal         optimizer.Proposal `json:"proposal"`
 		Intent           string             `json:"intent"`
 		TargetDeployment string             `json:"target_deployment"`
+		TargetEndpoint   string             `json:"target_endpoint"`
 	}
 	if r.Header.Get("Idempotency-Key") == "" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request) != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"code": "invalid_request", "message": "Idempotency-Key and a JSON body are required"}})
@@ -106,12 +116,21 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": map[string]any{"code": "invalid_optimization_proposal", "message": err.Error()}})
 		return
 	}
-	if request.Intent != "new_endpoint" || request.TargetDeployment != "" {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": map[string]any{"code": "invalid_optimization_intent", "message": "a two-setup comparison is a new_endpoint run"}})
+	// A two-setup run is on fresh servers, or on the agent endpoint whose
+	// own server its declared setup describes.
+	declared := ""
+	if setup := request.Proposal.Input.StartingSetup; setup != nil {
+		declared = setup.Endpoint
+	}
+	onFreshServers := request.Intent == "new_endpoint" && request.TargetEndpoint == "" && declared == ""
+	onAgentEndpoint := request.Intent == "evolve_endpoint" && request.TargetEndpoint != "" && declared == request.TargetEndpoint
+	if request.TargetDeployment != "" || !onFreshServers && !onAgentEndpoint {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": map[string]any{"code": "invalid_optimization_intent", "message": "a two-setup comparison is a new_endpoint run, or an evolve_endpoint run on the agent endpoint its declared setup names"}})
 		return
 	}
 	s.mu.Lock()
 	s.proposals = append(s.proposals, request.Proposal)
+	s.endpoints = append(s.endpoints, request.TargetEndpoint)
 	s.mu.Unlock()
 	id := CampaignID(s.onCreate())
 	writeJSON(w, http.StatusCreated, map[string]any{"campaign": s.view(id, "awaiting_approval", request.Proposal), "created": true, "provider_mutation": false})

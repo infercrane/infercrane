@@ -150,6 +150,12 @@ as held only when the lower end of the 95% interval lies above −1 point:
 | Lower end above −1 point | answers held within 1 point | passes |
 | Anything else | answers not shown to hold within 1 point | not promoted, whatever its speed |
 
+A model change in an [upgrade Proof](/features/upgrade-proof), another model revision or base model
+on the same engine and flags, is read by this rule and only on a task set of at least 100 items:
+with fewer, one item moves the score by more than a point, so the rule cannot be resolved. The
+command refuses one without such a task set, and so does the control plane when it reads the
+uploaded set. Other runs keep the size limits above.
+
 A setup whose answers were not shown to hold ends inconclusive (`quality_answers_not_shown_held`),
 never "no measurable difference", and the report says what it gained and why that is not enough,
 for example "faster by 62% (output throughput), but its answers were not shown to hold within 1

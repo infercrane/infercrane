@@ -47,6 +47,29 @@ func CompareSetups(comparison Comparison) (Proposal, error) {
 	if reflect.DeepEqual(measuredPart(current), measuredPart(proposed)) {
 		return Proposal{}, errors.New("the proposed setup changes nothing a run measures: model, engine, settings, accelerator, and scaling are the same")
 	}
+	return twoSetups(current, proposed, comparison, comparisonKind)
+}
+
+// twoSetupKind is what a two-setup proposal says it is: its algorithm, its
+// selection boundary, the profile names of its two setups, and, for a run on
+// an agent's endpoint, the setup its own server runs as its operator declared
+// it.
+type twoSetupKind struct {
+	algorithm, source, boundary string
+	proposedProfile             string
+	starting                    *StartingSetup
+	required, limitations       []string
+	upgrade                     *Upgrade
+}
+
+var comparisonKind = twoSetupKind{
+	algorithm: ComparisonAlgorithmVersion, source: "infercrane-setup-comparison", proposedProfile: "proposed-change",
+	boundary: "the current setup and one proposed change only; the run measures both in turns on one kind of machine and checks the proposed setup's answers against the current one's",
+}
+
+// twoSetups builds the proposal of a run of exactly two setups: current, the
+// run's control and starting point, and proposed.
+func twoSetups(current, proposed DeploymentDraft, comparison Comparison, kind twoSetupKind) (Proposal, error) {
 	request := Request{
 		ModelIdentity: current.Model.ID, ModelRevision: current.Model.Revision,
 		Provider: current.Provider.Cloud, Region: current.Provider.Region, GPU: current.Resources.GPU, GPUCount: current.Resources.GPUCount,
@@ -54,9 +77,13 @@ func CompareSetups(comparison Comparison) (Proposal, error) {
 		Objective: comparison.Objective, WorkloadProfile: comparison.WorkloadProfile, WorkloadFingerprint: comparison.WorkloadFingerprint,
 		MaxCandidates: 2, QualityCheck: comparison.QualityCheck, QualityEvalSet: comparison.QualityEvalSet,
 		ComputeConnectionID: current.ComputeConnectionID, ModelSecretReferenceID: current.ModelSecretReferenceID, ModelAdapters: current.Model.Adapters,
+		StartingSetup: kind.starting,
 	}
 	request = normalizeRequest(request)
 	if err := validateRequest(request); err != nil {
+		return Proposal{}, err
+	}
+	if err := startingSetupSource(request, kind.upgrade != nil); err != nil {
 		return Proposal{}, err
 	}
 	if err := ValidateMeasurable(request); err != nil {
@@ -68,14 +95,14 @@ func CompareSetups(comparison Comparison) (Proposal, error) {
 	}
 	sum := sha256.Sum256(input)
 	proposal := Proposal{
-		SchemaVersion: SchemaVersion, AlgorithmVersion: ComparisonAlgorithmVersion, Input: request, InputDigest: hex.EncodeToString(sum[:]), Mutation: "none",
-		SelectionBoundary: "the current setup and one proposed change only; the run measures both in turns on one kind of machine and checks the proposed setup's answers against the current one's",
+		SchemaVersion: SchemaVersion, AlgorithmVersion: kind.algorithm, Input: request, InputDigest: hex.EncodeToString(sum[:]), Mutation: "none",
+		SelectionBoundary: kind.boundary, Upgrade: kind.upgrade,
 	}
 	applyWorkloadBoundary(&proposal)
 	applyObjectiveMetric(&proposal)
 	proposal.Candidates = []Candidate{
-		comparisonCandidate(current, "current-setup", 1, request),
-		comparisonCandidate(proposed, "proposed-change", 2, request),
+		comparisonCandidate(current, "current-setup", 1, request, kind),
+		comparisonCandidate(proposed, kind.proposedProfile, 2, request, kind),
 	}
 	proposal.StartingPoint = &StartingPoint{
 		CandidateID: proposal.Candidates[0].ID, EvidenceState: EvidenceUnmeasured,
@@ -132,8 +159,8 @@ func measuredPart(draft DeploymentDraft) DeploymentDraft {
 	return draft
 }
 
-func comparisonCandidate(draft DeploymentDraft, profile string, rank int, request Request) Candidate {
-	source := SourceInfo{Name: "infercrane-setup-comparison", Version: ComparisonAlgorithmVersion, EvidenceClass: "configuration-unverified"}
+func comparisonCandidate(draft DeploymentDraft, profile string, rank int, request Request, kind twoSetupKind) Candidate {
+	source := SourceInfo{Name: kind.source, Version: kind.algorithm, EvidenceClass: "configuration-unverified"}
 	identity, _ := json.Marshal(struct {
 		Source     SourceInfo      `json:"source"`
 		Deployment DeploymentDraft `json:"deployment"`
@@ -141,8 +168,9 @@ func comparisonCandidate(draft DeploymentDraft, profile string, rank int, reques
 		Role       string          `json:"role"`
 	}{source, draft, request.WorkloadProfile, profile})
 	sum := sha256.Sum256(identity)
-	required := []string{"runtime readiness and exact served-model identity", "AIPerf " + request.WorkloadProfile + " workload measured in turns with the other setup", "semantic quality evidence"}
+	required := []string{"runtime readiness and exact served-model identity", "AIPerf " + request.WorkloadProfile + " workload measured on its own server, in the same time window as the other setup", "semantic quality evidence"}
 	limitations := []string{"Both setups come from the caller's DeploymentSpecs; InferCrane has not inferred GPU memory fit, license, or runtime compatibility."}
+	required, limitations = append(required, kind.required...), append(limitations, kind.limitations...)
 	required, limitations = requireCustomerReplay(request, required, limitations)
 	return Candidate{
 		ID: hex.EncodeToString(sum[:]), Rank: rank, Status: "proposed-unmeasured", EvidenceState: EvidenceUnmeasured,

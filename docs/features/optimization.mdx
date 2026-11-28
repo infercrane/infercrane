@@ -1742,6 +1742,10 @@ is acted on once: an engine release, model revision, or price is recorded when a
 While a proposed run waits for approval, a run is active, or the policy's cooldown runs, triggers
 stay pending and nothing is recorded; they fire once the run is decided.
 
+An engine-release or model-revision trigger proposes a run planned from the endpoint's setup. To
+measure the new release or model alone, against the setup that serves today with nothing else
+changed, run an [upgrade Proof](/features/upgrade-proof) yourself.
+
 ### What a check reads
 
 A check reads only the control plane's own records. Nothing comes from the dashboard.

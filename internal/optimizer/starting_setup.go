@@ -13,11 +13,14 @@ import (
 // StartingSetup is what the diagnosed endpoint runs now: the active revision
 // of the one deployment it routes to, which the control API reads with the
 // diagnosis. For an endpoint an InferCrane agent serves there is no revision
-// to read, so its operator declares the setup (DeclaredSetup) and the
-// control API records it with Endpoint set; a client cannot otherwise supply
-// it. With it the plan starts from the customer's own engine flags instead
-// of an untuned server, so a change such as fewer draft tokens can be
-// derived from them.
+// to read, so its operator declares the setup (DeclaredSetup) with Endpoint
+// set: the control API records the declaration with the diagnosis, or an
+// upgrade Proof's proposal carries it alone for the endpoint the run
+// targets, and the control API checks it as it checks a declaration. No
+// other proposal may carry a setup without its diagnosis
+// (startingSetupSource). With it the plan starts from the customer's own
+// engine flags instead of an untuned server, so a change such as fewer
+// draft tokens can be derived from them.
 type StartingSetup struct {
 	Deployment string `json:"deployment,omitempty"`
 	Revision   int    `json:"revision,omitempty"`
@@ -30,6 +33,18 @@ type StartingSetup struct {
 	Env      map[string]string `json:"env,omitempty"`
 	GPU      string            `json:"gpu,omitempty"`
 	GPUCount int               `json:"gpu_count,omitempty"`
+}
+
+// startingSetupSource checks where a request's starting setup came from. A
+// setup read from a revision comes with the endpoint's diagnosis. Only an
+// upgrade Proof carries one alone: what its operator declares an agent's
+// endpoint's own server runs.
+func startingSetupSource(request Request, upgrade bool) error {
+	setup := request.StartingSetup
+	if setup == nil || request.Diagnosis != nil || upgrade && setup.Endpoint != "" {
+		return nil
+	}
+	return errors.New("a starting setup comes with the endpoint's diagnosis; only an upgrade Proof declares one alone, for the agent's endpoint it measures")
 }
 
 func validateStartingSetup(setup StartingSetup) error {

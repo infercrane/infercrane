@@ -723,6 +723,31 @@ infercrane optimize approve RUN_ID --max-cost-usd 20 --expires-in 3h
 infercrane optimize gate RUN_ID --wait 3h
 ```
 
+`optimize upgrade CURRENT.yaml` proves an upgrade before it ships: the current setup against the same
+setup on a new engine release (`--engine-version VERSION`, or `--image IMAGE` for a setup that pins
+its own image), or with another model revision or base model (`--model OWNER/NAME@COMMIT`). The
+upgraded spec can be given as a second file instead, as a pull request has it. It is a two-setup run
+like `optimize compare`, and it refuses a pair that changes anything else, or the engine release and
+the model together. An engine upgrade must change the image that runs: a new version on the same
+image is refused. Each setup names its `runtime.version`, and a version or image given by flag is
+checked as a spec file would be. A model change needs a task set of at least 100 items:
+`--eval-set` takes its digest or its file, and the command refuses without one. `--endpoint ENDPOINT` runs it on an endpoint an InferCrane agent
+serves, against the endpoint's own server, with CURRENT.yaml as your declaration of what that server
+runs. `--plan` shows what the run would prove without contacting the control plane; with `--output
+json` it prints `change` (`engine`, `model`, `none`, or `other`, with the `reason`), so a script
+can skip a change that changes nothing and stop on one that is not an upgrade. `--max-cost-usd` also approves the run (`--expires-in`, default `3h`; `--yes` skips
+the question), and `--wait` also waits for the proof gate's verdict and exits non-zero on `BLOCK` or
+`UNKNOWN`. With `--output json`, approve and gate with their own commands. See
+[Prove an engine upgrade](/features/upgrade-proof).
+
+```bash
+infercrane optimize upgrade deploy/support-bot.yaml --engine-version 0.34.0 --endpoint support-bot --plan
+infercrane optimize upgrade deploy/support-bot.yaml --engine-version 0.34.0 --endpoint support-bot \
+  --objective throughput --max-cost-usd 5 --wait 3h
+infercrane optimize upgrade deploy/support-bot.yaml --model Qwen/Qwen3-8B@NEW_COMMIT \
+  --eval-set evals/support-tasks.json --max-cost-usd 20 --wait 3h
+```
+
 `inspect`, `results`, `approve`, `activate`, and `cancel` print a **Proposal warnings** block when
 the run's proposal recorded warnings, such as skipped speculative-decoding setups.
 `--output json` keeps `warnings` as the control API returned it: an empty list means none were
