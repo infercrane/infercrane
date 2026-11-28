@@ -12931,6 +12931,36 @@
           "primary_bottleneck": {
             "type": "string"
           },
+          "prior": {
+            "additionalProperties": false,
+            "description": "The measured results that changed the order of the rules' choices: the ranking's algorithm, the sha256 of every result it read, how many, and the techniques it added. Absent when measured results changed nothing, so the plan follows from its input alone.",
+            "properties": {
+              "added": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "algorithm": {
+                "type": "string"
+              },
+              "inputs": {
+                "pattern": "^sha256:[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "records": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "algorithm",
+              "inputs",
+              "records",
+              "added"
+            ],
+            "type": "object"
+          },
           "rules_version": {
             "type": "string"
           },
@@ -15606,6 +15636,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "inputs": {
+            "description": "The sha256 of the algorithm, its settings and every measured result the ranking read; the same results in any order give the same digest.",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
           "metric": {
             "type": "string"
           },
@@ -15697,6 +15732,7 @@
           "metric",
           "records",
           "cells",
+          "inputs",
           "ranked"
         ],
         "type": "object"

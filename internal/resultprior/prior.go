@@ -18,9 +18,13 @@ package resultprior
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/infercrane/infercrane/internal/gputrace"
@@ -105,11 +109,17 @@ type Ranked struct {
 
 // Ranking is the ordered candidates and what they were ranked from.
 type Ranking struct {
-	Algorithm string   `json:"algorithm"`
-	Metric    string   `json:"metric"`
-	Records   int      `json:"records"`
-	Cells     int      `json:"cells"`
-	Ranked    []Ranked `json:"ranked"`
+	Algorithm string `json:"algorithm"`
+	Metric    string `json:"metric"`
+	Records   int    `json:"records"`
+	Cells     int    `json:"cells"`
+	// Inputs is the sha256 of everything the ranking was decided from: the
+	// algorithm, its settings, and each record it read (InputsDigest). The
+	// same records in any order give the same digest; one more or less, or
+	// another setting, gives another. A plan ordered by a ranking names it,
+	// so it can be replayed from the plan's input and the same records.
+	Inputs string   `json:"inputs"`
+	Ranked []Ranked `json:"ranked"`
 }
 
 // Prior ranks candidates for a tenant. The planner calls it; it reads the
@@ -190,7 +200,7 @@ func collect(records []resultstore.Record, query Query) (map[string]*cell, []str
 // gain over the current setup in similar cells.
 func Rank(records []resultstore.Record, query Query, settings Settings) Ranking {
 	cells, order, read := collect(records, query)
-	ranking := Ranking{Algorithm: AlgorithmV1, Metric: query.Metric, Records: read, Cells: len(cells)}
+	ranking := Ranking{Algorithm: AlgorithmV1, Metric: query.Metric, Records: read, Cells: len(cells), Inputs: InputsDigest(records, query, settings)}
 	current := normal(query.Current)
 	for _, candidate := range query.Candidates {
 		knobs := normal(candidate.Knobs)
@@ -394,4 +404,36 @@ func percent(change float64) string {
 		return "output where the current setup had none"
 	}
 	return fmt.Sprintf("%+.1f%%", 100*change)
+}
+
+// InputsDigest is the sha256 of what a ranking for this query reads: the
+// algorithm and its settings, then one line per record of the query's
+// metric, sorted. A tenant's own record is its ID, which is derived from its
+// content; another tenant's shared record has no ID (Record.NumbersOnly), so
+// it is the sha256 of its numbers-only form.
+func InputsDigest(records []resultstore.Record, query Query, settings Settings) string {
+	var lines []string
+	for _, record := range records {
+		if record.Metric() != query.Metric {
+			continue
+		}
+		if record.ID != "" {
+			lines = append(lines, "record "+record.ID)
+			continue
+		}
+		body, err := json.Marshal(record)
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(body)
+		lines = append(lines, "shared "+hex.EncodeToString(sum[:]))
+	}
+	sort.Strings(lines)
+	head, _ := json.Marshal(struct {
+		Algorithm string   `json:"algorithm"`
+		Metric    string   `json:"metric"`
+		Settings  Settings `json:"settings"`
+	}{AlgorithmV1, query.Metric, settings})
+	sum := sha256.Sum256([]byte(string(head) + "\n" + strings.Join(lines, "\n")))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
