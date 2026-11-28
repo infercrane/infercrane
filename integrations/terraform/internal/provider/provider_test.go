@@ -46,9 +46,15 @@ func TestAccDeploymentCRUDImportAndInterruptedAdoption(t *testing.T) {
 	})
 }
 
+// The first apply's create must end by its own timeout, whatever the machine's load. The fixture
+// keeps that create's operation waiting until Terraform sends the create again, so no poll can
+// see it finish while the first apply is still waiting: its timeout is the only way out. (Before,
+// the operation finished on the second poll, and the 1 s poll and the 1 s timeout raced. The
+// context's deadline is delivered by a goroutine of its own, so under load the poll could win and
+// the first apply succeeded.)
 func TestAccInterruptedCreateAdoptsLogicalDeployment(t *testing.T) {
 	fixture := newControlFixture(t)
-	fixture.interruptFirst = true
+	fixture.holdFirstCreate = true
 	defer fixture.Close()
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){"infercrane": providerserver.NewProtocol6WithError(New("test"))},
@@ -57,6 +63,9 @@ func TestAccInterruptedCreateAdoptsLogicalDeployment(t *testing.T) {
 			{Config: terraformConfigWithTimeout(fixture.URL, "Qwen/Qwen3-8B", 1, 5), Check: func(*terraform.State) error {
 				fixture.mu.Lock()
 				defer fixture.mu.Unlock()
+				if fixture.heldPolls == 0 || !fixture.released {
+					return fmt.Errorf("the first apply did not wait on the held create (polls %d, released %t)", fixture.heldPolls, fixture.released)
+				}
 				if fixture.logicalCreates != 1 {
 					return fmt.Errorf("logical deployment created %d times", fixture.logicalCreates)
 				}
@@ -126,10 +135,15 @@ type controlFixture struct {
 	candidateModel    string
 	candidateMax      int
 	next              int
-	interruptFirst    bool
-	operationGets     int
-	logicalCreates    int
-	maxTTFT           *float64
+	// holdFirstCreate keeps the first create's operation waiting until the create is sent again
+	// (the next apply, replaying the same idempotency key), then answers it as finished.
+	holdFirstCreate bool
+	heldOperation   string
+	heldKey         string
+	heldPolls       int
+	released        bool
+	logicalCreates  int
+	maxTTFT         *float64
 }
 
 func newControlFixture(t *testing.T) *controlFixture {
@@ -178,7 +192,21 @@ func (f *controlFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 			f.logicalCreates++
 		}
 		f.exists, f.model, f.max, f.active = true, body.Model, body.Max, "rev-1"
-		f.operation(w, "create")
+		key := r.Header.Get("Idempotency-Key")
+		switch {
+		case f.holdFirstCreate && f.heldOperation == "":
+			f.next++
+			f.heldOperation, f.heldKey = fmt.Sprintf("op-%d", f.next), key
+			_ = json.NewEncoder(w).Encode(map[string]any{"operation": map[string]any{"id": f.heldOperation, "kind": "create", "status": "waiting", "progress": 55}})
+		case f.heldOperation != "" && !f.released:
+			if key == "" || key != f.heldKey {
+				t.Errorf("create sent again with idempotency key %q, first create had %q", key, f.heldKey)
+			}
+			f.released = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"operation": map[string]any{"id": f.heldOperation, "kind": "create", "status": "succeeded", "progress": 100}})
+		default:
+			f.operation(w, "create")
+		}
 	case r.Method == "GET" && path == "/deployments/qwen-prod":
 		if !f.exists {
 			f.notFound(w)
@@ -201,12 +229,13 @@ func (f *controlFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 	case r.Method == "POST" && (strings.HasSuffix(path, "/provision") || strings.HasSuffix(path, "/guard/evaluate")):
 		f.operation(w, "transition")
 	case r.Method == "GET" && strings.HasPrefix(path, "/operations/"):
-		f.operationGets++
+		id := strings.TrimPrefix(path, "/operations/")
 		status, progress := "succeeded", 100
-		if f.interruptFirst && f.operationGets == 1 {
+		if id == f.heldOperation && !f.released {
+			f.heldPolls++
 			status, progress = "waiting", 55
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": strings.TrimPrefix(path, "/operations/"), "kind": "fixture", "status": status, "progress": progress})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "kind": "fixture", "status": status, "progress": progress})
 	case r.Method == "DELETE" && path == "/deployments/qwen-prod":
 		f.exists = false
 		f.operation(w, "delete")
