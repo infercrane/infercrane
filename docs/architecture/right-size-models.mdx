@@ -156,7 +156,7 @@ account token, a non-root user, `backoffLimit: 0`, a deadline, and deletion afte
 | **Full SFT on teacher answers** | LoRA does not close enough of the gap on the held-out set | Any |
 | **On-policy distillation** (later) | The student writes, the teacher scores each token | Same tokenizer only |
 
-Tools, all open and licence-clean: Hugging Face Transformers, TRL (`SFTTrainer`, and its GKD
+Tools, all open source: Hugging Face Transformers, TRL (`SFTTrainer`, and its GKD
 trainer for on-policy distillation), PEFT for LoRA, and Accelerate (all Apache-2.0); PyTorch FSDP for
 multi-GPU full SFT (BSD-3-Clause). Exact versions are pinned in the trainer image and read from
 the package index on the day the image is built.
@@ -321,7 +321,7 @@ Nothing here makes the control plane read text, and nothing branches on a provid
   graded tool check first. Requests with images, audio, or tool results are not captured.
 - How fast a right-sized model's quality falls as traffic changes.
 - Legal: whether a closed API's terms allow training on its answers (default: not used); whether a
-  share-alike licence reaches model weights (default: such sets are evaluation only); your own
+  share-alike licence reaches model weights (not decided; no such set is registered today); your own
   data-processing obligations for captured prompts.
 
 ## First proof: the ladder

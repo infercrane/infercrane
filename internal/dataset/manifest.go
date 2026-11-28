@@ -96,8 +96,8 @@ const (
 // usually restrict training another model on it.
 const TermsClosedAPI = "closed-api"
 
-// Retention limits: from the creation time a manifest states, and from its
-// registration with the control plane (CheckRegistration).
+// Retention limits from the creation time a manifest states; CheckRegistration
+// refuses a creation time ahead of the control plane's clock.
 const (
 	MaxCaptureRetention = 30 * 24 * time.Hour
 	MaxKeptRetention    = 365 * 24 * time.Hour
@@ -249,20 +249,16 @@ func (m Manifest) Identity() (string, error) {
 }
 
 // CheckRegistration checks a manifest's dates against the control plane's
-// clock when it is registered: retention counts from now, never from the
-// creation time the manifest states. It was made no later than now, it has
-// not expired, and the customer's content expires within its limit from now.
+// clock when it is registered: it was made no later than now (within
+// MaxClockSkew) and has not expired. Validate keeps the expiry within its
+// limit from the creation time, so a manifest cannot be dated ahead to keep
+// a set longer.
 func (m Manifest) CheckRegistration(now time.Time) error {
 	if m.CreatedAt.After(now.Add(MaxClockSkew)) {
-		return fmt.Errorf("dataset %s was made after the control plane's time; check the clock where it was built", m.Name)
+		return fmt.Errorf("dataset %s was made after the control plane's clock; check the clock where it was built", m.Name)
 	}
 	if !m.ExpiresAt.IsZero() && !m.ExpiresAt.After(now) {
-		return fmt.Errorf("dataset %s has already expired", m.Name)
-	}
-	// A manifest made a few seconds before registration, on a clock a little
-	// ahead, still gets its full limit.
-	if limit := m.retentionLimit(); m.ExpiresAt.Sub(now) > limit+MaxClockSkew {
-		return fmt.Errorf("dataset %s: a %s may be kept at most %d days from its registration, by the control plane's clock", m.Name, m.Kind, int(limit.Hours()/24))
+		return fmt.Errorf("dataset %s has already expired by the control plane's clock", m.Name)
 	}
 	return nil
 }

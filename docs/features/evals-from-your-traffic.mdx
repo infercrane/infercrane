@@ -98,7 +98,7 @@ The build:
   `--train-location` writes that side too (`NAME.train.jsonl` and its manifest).
 - **Checks the result.** The set must pass the same decoder the answer check uses, and its manifest
   the [Data](/architecture/data-area) rules: your licence, an expiry (90 days by default, at most 365
-  with `--expires-days`, counted again from when InferCrane registers it), and evaluation only.
+  with `--expires-days`; InferCrane refuses a set dated after its own clock), and evaluation only.
 
 It writes `support-tasks.task-set.json` and `support-tasks.task-set.manifest.json` to `--out`,
 readable only by you, and never overwrites a file.

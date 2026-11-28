@@ -146,6 +146,7 @@ func TestDataCommandListsInspectsRegistersAndDeletes(t *testing.T) {
 	manifest := `{"schema":"infercrane.dev/dataset/v1","name":"support-tasks","version":"1","kind":"task_set","source":"customer_file","uses":["evaluation"],"location":{"kind":"agent-local","uri":"local:support-tasks"},"content_digest":"` + digest + `","records":32,"bytes":9000,"license":{"spdx":"LicenseRef-Customer-Owned"},"authorship":{"written_by":"people"},"created_at":"2026-11-28T09:00:00Z","expires_at":"2027-02-26T09:00:00Z"}`
 	view := `{"content_digest":"` + digest + `","name":"support-tasks","kind":"task_set","records":32,"manifest":` + manifest + `,"registered_at":"2026-11-28T10:00:00Z","expires_at":"2027-02-26T09:00:00Z","expired":false,"stored_by_infercrane":false}`
 	var calls []string
+	posts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
@@ -155,6 +156,12 @@ func TestDataCommandListsInspectsRegistersAndDeletes(t *testing.T) {
 		case r.Method == http.MethodGet:
 			_, _ = io.WriteString(w, `{"dataset":`+view+`}`)
 		case r.Method == http.MethodPost:
+			// The first registration is created; the same set again returns it.
+			posts++
+			if posts > 1 {
+				_, _ = io.WriteString(w, `{"dataset":`+view+`,"created":false}`)
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"dataset":`+view+`,"created":true}`)
 		case r.Method == http.MethodDelete:
@@ -178,6 +185,10 @@ func TestDataCommandListsInspectsRegistersAndDeletes(t *testing.T) {
 	registered, err := captureStdout(t, func() error { return dataCommand(context.Background(), cfg, []string{"register", path}) })
 	if err != nil || !strings.Contains(registered, "Registered support-tasks") || !strings.Contains(registered, "No text was sent") {
 		t.Fatalf("register = %q err=%v", registered, err)
+	}
+	again, err := captureStdout(t, func() error { return dataCommand(context.Background(), cfg, []string{"register", path}) })
+	if err != nil || !strings.HasPrefix(again, "Already registered support-tasks") || !strings.Contains(again, "Its first registration stands, and so does its expiry (2027-02-26).") || !strings.Contains(again, "No text was sent") {
+		t.Fatalf("register again = %q err=%v", again, err)
 	}
 	if err = os.WriteFile(path, []byte(strings.Replace(manifest, `"uses":["evaluation"]`, `"uses":["training"]`, 1)), 0o600); err != nil {
 		t.Fatal(err)

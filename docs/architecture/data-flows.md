@@ -263,8 +263,7 @@ Both return a target that follows the same runtime and reconciliation path as an
    graded request on is held out; requests before it whose user-visible words (system prompts left
    out) are an item's, share a run of 13 words with one, or hold a whole item of 4 to 12 words are
    dropped from the training side. The task set must pass
-   `qualitycheck.DecodeEvalSet`, and each manifest `dataset.Manifest.Validate` against the reviewed
-   licences.
+   `qualitycheck.DecodeEvalSet`, and each manifest `dataset.Manifest.Validate`.
 3. The set and its manifest are written to `--out` with mode `0600`; an existing file is never
    overwritten. Messages name a line in the input files, never its text.
 4. With `--register`, only the manifests go to `POST /api/v1/datasets`. The control API decodes

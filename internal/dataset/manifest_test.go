@@ -242,15 +242,12 @@ func TestRegistrationCountsRetentionFromTheControlPlanesClock(t *testing.T) {
 	if err := ahead.CheckRegistration(now); err != nil {
 		t.Fatalf("a capture made on a clock 4 minutes ahead: %v", err)
 	}
-	beyond := capture
-	beyond.ExpiresAt = now.Add(30*24*time.Hour + 6*time.Minute)
 	for name, test := range map[string]struct {
 		manifest Manifest
 		want     string
 	}{
-		"made after now":  {future, "made after the control plane's time"},
-		"already expired": {expired, "already expired"},
-		"a capture past 30 days by the server's clock": {beyond, "at most 30 days from its registration, by the control plane's clock"},
+		"made after now":  {future, "made after the control plane's clock"},
+		"already expired": {expired, "already expired by the control plane's clock"},
 	} {
 		if err := test.manifest.CheckRegistration(now); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: %v", name, err)

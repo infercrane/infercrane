@@ -3550,7 +3550,7 @@
             "type": "array"
           },
           "expires_at": {
-            "description": "Required for your own content: at most 30 days for a capture, 365 for any other set, from its creation and from its registration.",
+            "description": "Required for your own content: at most 30 days for a capture, 365 for any other set, from its creation. A creation time more than 5 minutes after the control plane's clock is refused.",
             "format": "date-time",
             "type": "string"
           },

@@ -24,10 +24,10 @@ This page is partly built. Licences below were read from the datasets' Hugging F
 
 ## Two rules
 
-- **Never scrape.** A set comes from your own traffic or files, or from a dataset its publisher
-  released under a licence. InferCrane does not crawl websites, forums, or another service's
-  outputs, and the catalog excludes a dataset that was itself scraped, even when its card names a
-  permissive licence: a card cannot grant rights its uploader did not have.
+- **Never scrape.** A set comes from your own traffic or files, or (planned) from a dataset its
+  publisher released under a licence. InferCrane does not crawl websites, forums, or another
+  service's outputs. The planned catalog review also asks whether a dataset was itself collected
+  that way; no catalog entry has a verdict yet.
 - **Your content stays in your account.** Captures, prompt sets, pairs, and graded sets built from
   your traffic live on your volume, in your bucket, or beside your agent. Jobs in your cluster read
   them. The control plane and the hosted dashboard never receive their text.
@@ -67,9 +67,18 @@ A graded set or task set is never trained on. The manifest check refuses `traini
 }
 ```
 
-`dataset.DecodeManifest` refuses unknown fields and anything over 64 KiB. Its fields are names,
-counts, digests, the licence identifier, times, and locations of at most 512 characters; it has no
-field for prompts or answers.
+`dataset.DecodeManifest` refuses unknown fields and anything over 64 KiB, and no field is free text:
+
+- `schema`, `kind`, `source`, `uses`, `location.kind`, and `authorship.written_by` take fixed values,
+  and `license.spdx` is `LicenseRef-Customer-Owned`.
+- `name`, `version`, `consent.endpoint`, `consent.capture_id`, and each generator's `model` and
+  `terms` are identifiers of at most 64 characters (128 for a model): letters, digits, and `._-`,
+  with `+` in terms and `/` or `:` in a model name.
+- `location.uri` is a path in its kind's form, at most 512 characters of letters, digits, and
+  `._-/`; `location.revision` is a 40-character commit.
+- `content_digest` and the `derived_from` list (at most 16) are sha256 digests.
+- `records`, `bytes`, and `consent.sample_rate` are numbers; `training_allowed` is true or false.
+- `created_at`, `expires_at`, and `consent.turned_on_at` are times.
 
 | Field | Rule |
 |---|---|
@@ -119,9 +128,9 @@ redacted counts, and a digest of the record IDs. No text.
 ## Retention
 
 A manifest of your own content must name its expiry, and the checks refuse one beyond its limit
-(built). The limit counts from the creation time the manifest states and again from the control
-plane's own time when it registers the manifest, so a manifest dated in the future or past cannot
-extend it. Deleting a registration and registering the set again starts a new window from the new
+(built). The limit counts from the creation time the manifest states. The control plane refuses a
+creation time more than 5 minutes after its own clock and an expiry already past, so a manifest
+dated in the future cannot extend the limit; one dated in the past only shortens it. Deleting a registration and registering the set again starts a new window from the new
 registration. Deleting expired files is planned for the agent; until then they are yours to delete.
 
 | What | Default | Limit |

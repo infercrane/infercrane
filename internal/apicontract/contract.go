@@ -1415,7 +1415,7 @@ func datasetManifestSchema() map[string]any {
 				"endpoint": map[string]any{"type": "string"}, "capture_id": map[string]any{"type": "string"}, "turned_on_at": map[string]any{"type": "string", "format": "date-time"}, "sample_rate": map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 1},
 			}},
 			"created_at":   map[string]any{"type": "string", "format": "date-time"},
-			"expires_at":   map[string]any{"type": "string", "format": "date-time", "description": "Required for your own content: at most 30 days for a capture, 365 for any other set, from its creation and from its registration."},
+			"expires_at":   map[string]any{"type": "string", "format": "date-time", "description": "Required for your own content: at most 30 days for a capture, 365 for any other set, from its creation. A creation time more than 5 minutes after the control plane's clock is refused."},
 			"derived_from": map[string]any{"type": "array", "maxItems": 16, "items": digest},
 		}}
 }
