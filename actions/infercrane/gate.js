@@ -55,7 +55,7 @@ function cliJSON(cli, args, env = process.env) {
   if (result.status === 0 && parsed !== undefined) return { value: parsed, status: 0, stderr };
   if (parsed?.schema_version === GATE_SCHEMA) return { value: parsed, status: result.status, stderr };
   let message = stderr.trim() || stdout.trim() || `InferCrane exited ${result.status}`;
-  if (/usage: infercrane optimize/.test(message) && ["gate", "compare"].includes(args[1]))
+  if (/usage: infercrane optimize/.test(message) && ["gate", "compare", "upgrade"].includes(args[1]))
     message += `\nThis InferCrane CLI has no "optimize ${args[1]}". The proof gate needs a release that includes it; set version or cli-path.`;
   throw new Error(message);
 }
@@ -182,11 +182,32 @@ async function proofGate({ input, cli, env = process.env, output, summary, warn 
     const maxCost = Number(input("max-cost-usd").trim());
     if (!(maxCost > 0))
       throw new Error("max-cost-usd is required to run a proof: it caps what both setups' GPU servers may spend");
+    const proof = (input("proof", "change").trim() || "change").toLowerCase();
+    if (!["change", "upgrade"].includes(proof)) throw new Error("proof must be change or upgrade");
+    const endpoint = input("endpoint").trim();
+    if (endpoint && proof !== "upgrade")
+      throw new Error("endpoint runs an upgrade Proof on your own servers: set proof: upgrade");
     const objective = input("objective", "interactive").trim() || "interactive";
-    const compareArgs = ["optimize", "compare", current, spec, "--objective", objective, "--output", "json"];
+    let compareArgs;
+    if (proof === "upgrade") {
+      // Ask first what the pull request upgrades, so a change that is no
+      // upgrade costs nothing; one that is something else fails here.
+      const planned = cliJSON(cli, ["optimize", "upgrade", current, spec, "--plan", "--output", "json"], env).value;
+      if (planned.change === "none" || planned.change === "other") {
+        output("result", "skipped");
+        output("conclusion", "skipped");
+        output("verdict", "");
+        summary(`## InferCrane proof gate · \`${commentKey}\`\n\n${spec} changes neither the engine release nor the model, so there is no upgrade to prove and nothing was spent.${planned.change === "other" ? " Prove its other change with proof: change." : ""}`);
+        return;
+      }
+      compareArgs = ["optimize", "upgrade", current, spec, "--objective", objective, "--output", "json"];
+      if (endpoint) compareArgs.push("--endpoint", endpoint);
+      if (input("quality-check").trim() && input("quality-check").trim() !== "builtin")
+        throw new Error("an upgrade Proof uses the built-in answer check; leave quality-check unset");
+    } else compareArgs = ["optimize", "compare", current, spec, "--objective", objective, "--output", "json"];
     for (const [name, flagName] of [["profile", "--profile"], ["workload-fingerprint", "--workload-fingerprint"], ["quality-check", "--quality-check"], ["eval-set", "--eval-set"]]) {
       const value = input(name).trim();
-      if (value) compareArgs.push(flagName, value);
+      if (value && !(proof === "upgrade" && name === "quality-check")) compareArgs.push(flagName, value);
     }
     // A retried step reuses its run; re-running the job measures again.
     compareArgs.push("--idempotency-key", idempotencyKey([env.GITHUB_REPOSITORY, number, env.GITHUB_RUN_ATTEMPT ?? "1", currentBytes, proposedBytes, ...compareArgs.slice(4)]));

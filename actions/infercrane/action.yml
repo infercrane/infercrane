@@ -1,5 +1,5 @@
 name: InferCrane delivery
-description: Plan and apply deployments, verify a released revision, and gate pull requests that change a model, engine setting, or serving setup on InferCrane's proof.
+description: Plan and apply deployments, verify a released revision, and gate pull requests that change a model, engine release, engine setting, or serving setup on InferCrane's proof.
 author: InferCrane contributors
 branding:
   icon: activity
@@ -47,6 +47,13 @@ inputs:
   base-ref:
     description: proof-gate only. Commit to read the current setup's spec from; defaults to the pull request's base
     required: false
+  proof:
+    description: proof-gate only. change (prove any change of the spec) or upgrade (prove a new engine release or another model, and skip a pull request that changes neither)
+    required: false
+    default: change
+  endpoint:
+    description: proof-gate only, with proof upgrade. Endpoint an InferCrane agent serves; the run measures its own server as the current setup, which the base commit's spec declares
+    required: false
   objective:
     description: proof-gate only. interactive, latency, throughput, or cost-efficiency
     required: false
@@ -61,7 +68,7 @@ inputs:
     description: proof-gate only. builtin (answers compared with the current setup's) or customer_evidence (your signed eval)
     required: false
   eval-set:
-    description: proof-gate only. Digest of an uploaded eval set for the built-in answer check
+    description: proof-gate only. Digest of an uploaded eval set for the built-in answer check; with proof upgrade also the path of the set's file. A model change needs a task set
     required: false
   max-cost-usd:
     description: proof-gate only. Required to run a proof. Hard cap on what both setups' GPU servers may spend

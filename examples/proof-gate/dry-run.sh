@@ -2,7 +2,8 @@
 # Dry run of the proof gate: the real CLI and the real GitHub Action against a
 # fake control plane. No GPU, no spend, no GitHub. It reads one finished run
 # per verdict, then proves current.yaml -> proposed.yaml the way a pull
-# request does, and verifies the signed report offline.
+# request does, proves the engine upgrade current.yaml -> upgraded.yaml with
+# proof: upgrade, and verifies the signed report offline.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
@@ -84,6 +85,21 @@ cp "$here/proposed.yaml" "$repo/deploy/qwen.yaml"
 (cd "$repo" && run_action pull-request INPUT_SPEC=deploy/qwen.yaml INPUT_BASE_REF="$base" INPUT_MAX_COST_USD=20 INPUT_APPROVAL_WINDOW=3h INPUT_OBJECTIVE=latency INPUT_PUBLIC_KEY="$public_key")
 expect pull-request 0
 grep -q '^run-pass$' "$work/pull-request.out"
+
+echo
+echo "== Prove an engine upgrade: vLLM 0.22.1 on the base commit, 0.34.0 at the head"
+cp "$here/upgraded.yaml" "$repo/deploy/qwen.yaml"
+(cd "$repo" && run_action upgrade INPUT_PROOF=upgrade INPUT_SPEC=deploy/qwen.yaml INPUT_BASE_REF="$base" INPUT_MAX_COST_USD=20 INPUT_APPROVAL_WINDOW=3h INPUT_OBJECTIVE=latency INPUT_PUBLIC_KEY="$public_key")
+expect upgrade 0
+grep -q '^run-pass$' "$work/upgrade.out"
+"$work/infercrane" optimize upgrade "$here/current.yaml" "$here/upgraded.yaml" --plan
+
+echo
+echo "== The upgrade gate skips a pull request that upgrades nothing, and spends nothing"
+cp "$here/proposed.yaml" "$repo/deploy/qwen.yaml"
+(cd "$repo" && run_action no-upgrade INPUT_PROOF=upgrade INPUT_SPEC=deploy/qwen.yaml INPUT_BASE_REF="$base" INPUT_MAX_COST_USD=20 INPUT_OBJECTIVE=latency)
+expect no-upgrade 0
+grep -q '^skipped$' "$work/no-upgrade.out"
 
 echo
 echo "== Check the saved report offline, without the control plane"
