@@ -783,6 +783,17 @@ func (d AgentDriver) Validate(ctx context.Context, candidateID string, candidate
 		}
 		return ValidationResult{Inconclusive: true, FailureCode: code}, nil
 	}
+	// A model change is judged on a task set large enough to resolve its
+	// rule; the agent's answers say which kind of eval set it asked, and on
+	// how many items.
+	if modelChange(campaign, candidate) {
+		if answers.Grading != qualitycheck.GradingAnswerLine {
+			return ValidationResult{Inconclusive: true, FailureCode: FailureQualityModelChangeNeedsTaskSet}, nil
+		}
+		if optimizer.ModelChangeTaskSetSize(min(len(answers.ReferenceScores), len(answers.CandidateScores))) != nil {
+			return ValidationResult{Inconclusive: true, FailureCode: FailureQualityModelChangeTaskSetTooSmall}, nil
+		}
+	}
 	reference := AgentServerID(campaign.AgentID, campaign.TargetEndpoint)
 	set := qualitycheck.RemoteSet(answers.EvalSetName, answers.EvalSetVersion, answers.EvalSetDigest, answers.Grading, answers.PairingDigest)
 	var options []qualitycheck.CompareOption

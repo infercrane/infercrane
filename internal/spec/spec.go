@@ -74,6 +74,15 @@ func Load(path string) (Deployment, error) {
 	if err = decoder.Decode(&out); err != nil {
 		return out, fmt.Errorf("parse deployment file: %w", err)
 	}
+	return Normalize(out)
+}
+
+// Normalize applies a DeploymentSpec file's defaults and checks to a spec
+// built in memory, as Load does to one read from a file. A built-in
+// runtime's image must be left empty, as in a file, so it is checked
+// against the pinned release instead of being taken for an image the
+// operator pinned.
+func Normalize(out Deployment) (Deployment, error) {
 	if out.APIVersion == "" {
 		out.APIVersion = "infercrane.dev/v1"
 	}

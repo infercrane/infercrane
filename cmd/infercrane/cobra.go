@@ -238,6 +238,9 @@ var commandExamples = map[string]string{
   # Roll out the winning setup of a run
   infercrane optimize activate RUN_ID --candidate SETUP_ID
 
+  # Prove a new engine release on your endpoint's own servers before it ships
+  infercrane optimize upgrade deploy/support-bot.yaml --engine-version 0.34.0 --endpoint support-bot --max-cost-usd 5 --wait 3h
+
   # Inspect a remote-derived, content-free public workload profile
   infercrane optimize workload-profile --file chutes-profile.json
 
@@ -268,6 +271,8 @@ answer quality. Nothing changes in production until you roll out a winner.
   create    save a run and its setups; it waits for your spend approval
   list      list runs
   inspect   show one run and every setup in it
+  upgrade   prove a new engine release or another model against your current
+            setup before it ships; a model change is judged on a task set
   approve   approve a spend cap and an expiry so the run can start
   watch     follow a run live
   results   show the measured comparison and the decision
@@ -749,6 +754,13 @@ func addHelpFlags(command *cobra.Command, name string) {
 		boolFlag("include-simulated", "include simulated compatibility")
 		boolFlag("allow-model-metadata-network", "allow reading the model's public config from Hugging Face to plan setups")
 		stringFlag("model-config", "", "local copy of the pinned config.json, to plan setups offline")
+		stringFlag("engine-version", "", "optimize upgrade: the engine release to prove, such as 0.34.0")
+		stringFlag("image", "", "optimize upgrade: the new release's image, for a setup that pins its own")
+		stringFlag("model", "", "optimize upgrade: the model to prove instead of the current one, as OWNER/NAME@COMMIT")
+		stringFlag("endpoint", "", "optimize upgrade: endpoint an InferCrane agent serves; its own server is the current setup")
+		stringFlag("eval-set", "", "eval set for the answer check: its digest, or for optimize upgrade its file")
+		stringFlag("wait", "", "optimize upgrade: also wait up to this long for the verdict")
+		boolFlag("plan", "optimize upgrade: show what the run would prove, without contacting the control plane")
 	case "passport":
 		stringFlag("revision", "", "revision ID; defaults to active")
 		stringFlag("file", "", "write the issued passport JSON to a file")
@@ -847,7 +859,7 @@ func completionFor(command string) func(*cobra.Command, []string, string) ([]str
 		"models":      {"--revision", "--secret", "--context-tokens", "--concurrency", "--spec", "--from", "--kind", "--base-model", "--output"},
 		"start":       {"--kind", "--peak", "--input-tokens", "--output-tokens", "--ttft-p95-ms", "--tpot-p95-ms", "--budget", "--closed-model", "--cloud", "--region", "--gpu", "--spec", "--output"},
 		"lab":         {"--objective", "--profile", "--max-ttft-p95-ms", "--workload-digest", "--output"},
-		"optimize":    {"--model-secret", "--adapter", "--provider", "--region", "--gpu", "--runtimes", "--objective", "--profile", "--source", "--target-concurrency", "--workload-fingerprint", "--aiconfigurator-python", "--allow-model-metadata-network", "--search", "--model-config", "--max-ttft-p95-ms", "--max-tpot-p95-ms", "--max-error-rate", "--min-goodput", "--min-output-tokens-second", "--max-hourly-cost", "--include-simulated", "--max-candidates", "--write-dir", "--file", "--idempotency-key", "--target-deployment", "--limit", "--max-cost-usd", "--expires-in", "--candidate", "--yes", "--output", "--once", "--html"},
+		"optimize":    {"--model-secret", "--adapter", "--provider", "--region", "--gpu", "--runtimes", "--objective", "--profile", "--source", "--target-concurrency", "--workload-fingerprint", "--aiconfigurator-python", "--allow-model-metadata-network", "--search", "--model-config", "--max-ttft-p95-ms", "--max-tpot-p95-ms", "--max-error-rate", "--min-goodput", "--min-output-tokens-second", "--max-hourly-cost", "--include-simulated", "--max-candidates", "--write-dir", "--file", "--idempotency-key", "--target-deployment", "--limit", "--max-cost-usd", "--expires-in", "--candidate", "--yes", "--output", "--once", "--html", "--engine-version", "--image", "--model", "--endpoint", "--eval-set", "--wait", "--plan"},
 		"passport":    {"--revision", "--file", "--output"},
 		"recommend":   {"--history", "--output"},
 		"slo":         {"--ttft-p95", "--latency-p95", "--error-rate", "--output-tokens-second", "--hourly-cost", "--output"},

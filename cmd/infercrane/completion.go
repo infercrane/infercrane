@@ -308,7 +308,7 @@ func campaignArgument(args []string) string {
 	return ""
 }
 
-var optimizeActions = []string{"propose", "create", "compare", "list", "inspect", "results", "watch", "report", "gate", "approve", "activate", "cancel", "doctor", "workload-profile", "band-verdict", "bands", "evidence", "kernel-run", "kernel-plan", "draft"}
+var optimizeActions = []string{"propose", "create", "compare", "upgrade", "list", "inspect", "results", "watch", "report", "gate", "approve", "activate", "cancel", "doctor", "workload-profile", "band-verdict", "bands", "evidence", "kernel-run", "kernel-plan", "draft"}
 
 var optimizeCampaignActions = map[string]bool{"inspect": true, "results": true, "watch": true, "report": true, "gate": true, "approve": true, "activate": true, "cancel": true}
 

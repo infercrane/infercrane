@@ -367,9 +367,12 @@ type Proposal struct {
 	StartingPoint      *StartingPoint `json:"starting_point,omitempty"`
 	PostDeployWorkflow []string       `json:"post_deploy_workflow,omitempty"`
 	// Diagnosis is present when the input carried a diagnosis.
-	Diagnosis         *DiagnosisPlan `json:"diagnosis,omitempty"`
-	Mutation          string         `json:"mutation"`
-	SelectionBoundary string         `json:"selection_boundary"`
+	Diagnosis *DiagnosisPlan `json:"diagnosis,omitempty"`
+	// Upgrade is present on an upgrade Proof: what the second setup changes
+	// from the current one, the engine release or the model (UpgradeSetups).
+	Upgrade           *Upgrade `json:"upgrade,omitempty"`
+	Mutation          string   `json:"mutation"`
+	SelectionBoundary string   `json:"selection_boundary"`
 }
 
 // Source creates candidate configurations. It may estimate or discover, but
@@ -386,6 +389,9 @@ func ValidateProposal(proposal Proposal) error {
 	}
 	request := normalizeRequest(proposal.Input)
 	if err := validateRequest(request); err != nil {
+		return err
+	}
+	if err := startingSetupSource(request, proposal.AlgorithmVersion == UpgradeAlgorithmVersion); err != nil {
 		return err
 	}
 	encoded, err := json.Marshal(request)
@@ -457,8 +463,12 @@ func ValidateProposal(proposal Proposal) error {
 			return errors.New("proposal starting point is incomplete or does not reference a candidate")
 		}
 	}
+	if err := validateUpgrade(proposal); err != nil {
+		return err
+	}
 	// A campaign measures every candidate against one control, so the
-	// candidates must serve one base model or artifacts built from it.
+	// candidates must serve one base model or artifacts built from it, or,
+	// in an upgrade Proof, the model that replaces it.
 	if _, err := ProposalLineage(proposal); err != nil {
 		return err
 	}
@@ -480,6 +490,9 @@ func NewCatalogSource(recipes []curatedrecipe.Entry, integrations integration.Sn
 func (s CatalogSource) Propose(_ context.Context, request Request) (Proposal, error) {
 	request = normalizeRequest(request)
 	if err := validateRequest(request); err != nil {
+		return Proposal{}, err
+	}
+	if err := startingSetupSource(request, false); err != nil {
 		return Proposal{}, err
 	}
 	if err := ValidateMeasurable(request); err != nil {
@@ -815,9 +828,7 @@ func validateRequest(request Request) error {
 		}
 	}
 	if request.StartingSetup != nil {
-		if request.Diagnosis == nil {
-			return errors.New("a starting setup comes with the endpoint's diagnosis")
-		}
+		// Where it may come from depends on the proposal (startingSetupSource).
 		if err := validateStartingSetup(*request.StartingSetup); err != nil {
 			return err
 		}
