@@ -1,6 +1,6 @@
 ---
 title: Migrate from a closed API
-description: Measure your OpenAI, Anthropic, or other closed-API workload as the baseline, compare open models you own on cost, speed, and graded quality, then switch in stages with the closed API as fallback.
+description: Measure your OpenAI, Anthropic, or other closed-API workload, or an open model you already serve, as the baseline; compare open models you own on cost, speed, and graded quality, then switch in stages with the baseline as fallback.
 ---
 
 # Migrate from a closed API
@@ -173,6 +173,42 @@ unavailable at the routing pass); a single failed request is not retried on the 
 
 A migration plan cannot be promoted to another environment: its verdict belongs to this endpoint.
 Run the migration there.
+
+## Migrate from an open model you already serve
+
+The baseline can also be an open model the endpoint serves today, for example a large model you want
+to replace with a smaller one. Name its deployment's binding instead of a closed API's:
+
+```bash
+infercrane migrate capture support-bot --binding current-model --window 24h
+infercrane optimize create Qwen/Qwen3-8B --provider kubernetes --gpu L40S \
+  --migrate-from support-bot/current-model \
+  --workload-fingerprint sha256:TRACE_DIGEST --eval-set sha256:EVAL_DIGEST
+```
+
+Everything above applies, with these differences:
+
+- **The graded check asks your current model on its own server.** InferCrane sends each graded
+  prompt to a healthy replica of the baseline deployment's active revision, as a model server, with
+  the credential that replica was started with. The answers are compared in memory and never stored.
+- **Cost stays unknown.** A rate card prices a closed API's tokens, and a deployment has none, so the
+  report's cost comparison for the current model is **unknown**. The candidates' measured cost is
+  shown as usual.
+- **The switch moves between the two deployments.** The canary sends at most 5% to the new model and
+  the rest to the current one; primary makes the new model first and keeps the current model as the
+  fallback; rollback returns to the current model alone. The verdict names the baseline binding it
+  judged, and a plan is admitted only between that binding and the judged revision.
+- **Retiring the current model is yours.** InferCrane does not scale it down. When the new model has
+  served as primary for as long as you want, scale the old deployment down yourself; until then you
+  pay for both.
+- **InferCrane's graded check only.** Your own evaluator's results (`--quality-check
+  customer_evidence`) are not accepted for an open-model baseline yet.
+
+<Warning>
+Endpoints served through the InferCrane agent in your own cloud are not covered yet. The control
+plane never reaches a server only an agent reaches, so it cannot ask that baseline the graded
+prompts. A migration naming such a baseline is refused with `migration_baseline_agent_served`.
+</Warning>
 
 ## Next
 

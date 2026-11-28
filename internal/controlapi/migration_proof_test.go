@@ -21,26 +21,63 @@ import (
 )
 
 // fakeMigrationStore holds one endpoint, support-bot, whose binding
-// "primary" routes a closed API.
+// "primary" routes a closed API and whose binding "qwen-32b" routes a
+// deployment it already serves.
 type fakeMigrationStore struct {
 	*fakeStore
-	ownership    string
-	captured     []string
-	card         *apibaseline.RateCard
-	evidence     []domain.BindingQualityEvidence
-	trace        domain.ReplayTrace
-	evalSet      string
-	stage        store.MigrationStage
-	stageErr     error
-	stagedWith   []string
-	recordedRows []domain.InferenceRecord
+	ownership string
+	// The deployment binding: its ownership (default lifecycle-managed),
+	// whether it has an active revision, and the endpoint's residency.
+	deploymentOwnership string
+	notServing          bool
+	residency           string
+	captured            []string
+	card                *apibaseline.RateCard
+	evidence            []domain.BindingQualityEvidence
+	trace               domain.ReplayTrace
+	evalSet             string
+	stage               store.MigrationStage
+	stageErr            error
+	stagedWith          []string
+	recordedRows        []domain.InferenceRecord
 }
 
 func (f *fakeMigrationStore) ResolveEndpointForTenant(_ context.Context, tenant, name string) (domain.ResolvedEndpoint, error) {
 	if tenant != "tenant-a" || name != "support-bot" {
 		return domain.ResolvedEndpoint{}, domain.ErrNotFound
 	}
-	return domain.ResolvedEndpoint{Endpoint: domain.Endpoint{ID: "endpoint-1", Name: name, LogicalModelID: "model-1", EnvironmentID: "env-1"}, Bindings: []domain.BackendBinding{{ID: "binding-1", Name: "primary", Kind: "external", TargetID: "target-1", OwnershipMode: f.ownership}}}, nil
+	deploymentOwnership := f.deploymentOwnership
+	if deploymentOwnership == "" {
+		deploymentOwnership = "lifecycle-managed"
+	}
+	return domain.ResolvedEndpoint{Endpoint: domain.Endpoint{ID: "endpoint-1", Name: name, LogicalModelID: "model-1", EnvironmentID: "env-1", Residency: f.residency}, Bindings: []domain.BackendBinding{
+		{ID: "binding-1", Name: "primary", Kind: "external", TargetID: "target-1", OwnershipMode: f.ownership},
+		{ID: "binding-2", Name: "qwen-32b", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: deploymentOwnership},
+	}}, nil
+}
+
+func (f *fakeMigrationStore) MigrationBaseline(ctx context.Context, tenant, endpoint, binding string) (domain.MigrationBaseline, error) {
+	resolved, err := f.ResolveEndpointForTenant(ctx, tenant, endpoint)
+	if err != nil {
+		return domain.MigrationBaseline{}, err
+	}
+	for _, found := range resolved.Bindings {
+		if found.Name != binding && found.ID != binding {
+			continue
+		}
+		baseline := domain.MigrationBaseline{Endpoint: resolved, Binding: found}
+		if found.Kind == "external" {
+			baseline.Target = domain.Target{ID: "target-1", UpstreamModel: "gpt-4.1-mini"}
+			return baseline, nil
+		}
+		baseline.Deployment = domain.Deployment{ID: "dep-big", Name: "qwen-32b", ActiveRevisionID: "rev-big"}
+		baseline.Spec = domain.DeploymentRevisionSpec{Model: "Qwen/Qwen3-32B"}
+		if f.notServing {
+			baseline.Deployment.ActiveRevisionID, baseline.Spec = "", domain.DeploymentRevisionSpec{}
+		}
+		return baseline, nil
+	}
+	return domain.MigrationBaseline{}, domain.ErrNotFound
 }
 
 func (f *fakeMigrationStore) ExternalBindingTarget(ctx context.Context, tenant, endpoint, binding string) (domain.ResolvedEndpoint, domain.BackendBinding, domain.Target, error) {
@@ -226,6 +263,27 @@ func TestMigrationCampaignChecksItsBaselineBeforeItIsStored(t *testing.T) {
 		"customer evidence": {func(s *fakeMigrationStore, r *optimizer.Request) {
 			s.evalSet, r.QualityCheck, r.QualityEvalSet = "", optimizer.QualityCheckCustomer, ""
 		}, ""},
+		"open model you serve": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID = "qwen-32b", "binding-2"
+		}, ""},
+		"open model on its own route": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.deploymentOwnership = "qwen-32b", "binding-2", "traffic-managed"
+		}, ""},
+		"open model, trace of the closed API": {func(_ *fakeMigrationStore, r *optimizer.Request) { r.Migration.Binding = "qwen-32b" }, "migration_workload_not_captured"},
+		"open model, observe-only": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.deploymentOwnership = "qwen-32b", "binding-2", "observe-only"
+		}, "migration_baseline_observe_only"},
+		"open model, not serving": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.notServing = "qwen-32b", "binding-2", true
+		}, "migration_baseline_not_serving"},
+		"open model, own evaluator": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID = "qwen-32b", "binding-2"
+			s.evalSet, r.QualityCheck, r.QualityEvalSet = "", optimizer.QualityCheckCustomer, ""
+		}, "migration_baseline_customer_evidence"},
+		"agent-managed binding": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.deploymentOwnership = "qwen-32b", "binding-2", "agent-managed"
+		}, "migration_baseline_agent_served"},
+		"customer-cloud endpoint": {func(s *fakeMigrationStore, _ *optimizer.Request) { s.residency = "customer-cloud" }, "migration_baseline_agent_served"},
 	} {
 		proofStore, _ := migrationAPI(t)
 		proofStore.evalSet = graded(30)

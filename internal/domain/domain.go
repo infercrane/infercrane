@@ -963,6 +963,18 @@ type QualityEvalSet struct {
 	CreatedAt                                            time.Time
 }
 
+// MigrationBaseline is what a migration on an endpoint is measured against:
+// a closed API behind an external binding (Target), or an open model the
+// customer already serves behind a deployment binding (Deployment, and the
+// active revision's Spec).
+type MigrationBaseline struct {
+	Endpoint   ResolvedEndpoint
+	Binding    BackendBinding
+	Target     Target
+	Deployment Deployment
+	Spec       DeploymentRevisionSpec
+}
+
 type EnvironmentPromotion struct {
 	ID, TenantID, SourceEndpointID, SourcePlanID             string
 	DestinationEndpointID, DestinationPlanID, IdempotencyKey string

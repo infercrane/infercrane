@@ -304,32 +304,42 @@ type replicaLister interface {
 	ReplicasForDeployment(context.Context, string, string) ([]domain.Replica, error)
 }
 
-// directReplica is shared by measurement and the built-in answer check, so
-// both address the same exact revision with the same credential.
-func directReplica(ctx context.Context, store replicaLister, backends map[string]BenchmarkBackend, candidate domain.OptimizationCandidateRun, deployment domain.Deployment, draft optimizer.DeploymentDraft) (armTarget, string, error) {
-	replicas, err := store.ReplicasForDeployment(ctx, candidate.TenantID, deployment.ID)
+// liveReplica selects the lowest-ordinal healthy ready replica of one exact
+// revision and the credential it was started with.
+func liveReplica(ctx context.Context, store replicaLister, backends map[string]BenchmarkBackend, tenant string, deployment domain.Deployment, revisionID string) (domain.Replica, BenchmarkBackend, string, error) {
+	replicas, err := store.ReplicasForDeployment(ctx, tenant, deployment.ID)
 	if err != nil {
-		return armTarget{}, "", err
+		return domain.Replica{}, BenchmarkBackend{}, "", err
 	}
 	var selected domain.Replica
 	ordinal := int(^uint(0) >> 1)
 	for _, replica := range replicas {
-		if replica.RevisionID == candidate.RevisionID && replica.Endpoint != "" && replica.Health == "healthy" && (replica.LifecycleState == "ready" || replica.LifecycleState == "active") && replica.Ordinal < ordinal {
+		if replica.RevisionID == revisionID && replica.Endpoint != "" && replica.Health == "healthy" && (replica.LifecycleState == "ready" || replica.LifecycleState == "active") && replica.Ordinal < ordinal {
 			selected, ordinal = replica, replica.Ordinal
 		}
 	}
-	endpoint, provider, replicaID := selected.Endpoint, selected.Provider, selected.ID
-	if endpoint == "" || provider == "" {
-		return armTarget{}, "", fmt.Errorf("candidate %w", errNoDirectEndpoint)
+	if selected.Endpoint == "" || selected.Provider == "" {
+		return domain.Replica{}, BenchmarkBackend{}, "", errNoDirectEndpoint
 	}
-	backend, ok := backends[provider]
+	backend, ok := backends[selected.Provider]
 	// The replica is sent the credential it was started with and no other: its
 	// address belongs to the workload, which may be the tenant's own image in
 	// the tenant's own account.
 	apiKey := backend.workerCredential(deployment, selected)
 	if !ok || apiKey == "" {
-		return armTarget{}, "", fmt.Errorf("%w: benchmark credential is unavailable for provider %s", errNoDirectEndpoint, provider)
+		return domain.Replica{}, BenchmarkBackend{}, "", fmt.Errorf("%w: benchmark credential is unavailable for provider %s", errNoDirectEndpoint, selected.Provider)
 	}
+	return selected, backend, apiKey, nil
+}
+
+// directReplica is shared by measurement and the built-in answer check, so
+// both address the same exact revision with the same credential.
+func directReplica(ctx context.Context, store replicaLister, backends map[string]BenchmarkBackend, candidate domain.OptimizationCandidateRun, deployment domain.Deployment, draft optimizer.DeploymentDraft) (armTarget, string, error) {
+	selected, backend, apiKey, err := liveReplica(ctx, store, backends, candidate.TenantID, deployment, candidate.RevisionID)
+	if err != nil {
+		return armTarget{}, "", fmt.Errorf("candidate %w", err)
+	}
+	endpoint, provider, replicaID := selected.Endpoint, selected.Provider, selected.ID
 	// The runtime contract declares a Prometheus path only when the server
 	// exposes one; without it, runtime metrics stay unknown. A built-in
 	// runtime's draft carries no workload, so read the contract the replica

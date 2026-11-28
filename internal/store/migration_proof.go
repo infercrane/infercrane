@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/apibaseline"
@@ -33,6 +35,45 @@ func (s *Store) ExternalBindingTarget(ctx context.Context, tenant, endpointName,
 	}
 	target, err := s.TargetForTenantByID(ctx, tenant, found.TargetID)
 	return resolved, found, target, err
+}
+
+// MigrationBaseline returns what a migration on an endpoint is measured
+// against: the closed API behind an external binding, or the open model a
+// deployment binding serves, with that deployment's active revision. Callers
+// refuse a binding the agent serves: the control plane never dials it.
+func (s *Store) MigrationBaseline(ctx context.Context, tenant, endpointName, binding string) (domain.MigrationBaseline, error) {
+	resolved, err := s.ResolveEndpointForTenant(ctx, tenant, endpointName)
+	if err != nil {
+		return domain.MigrationBaseline{}, err
+	}
+	found, ok := endpointBinding(resolved, binding)
+	if !ok {
+		return domain.MigrationBaseline{}, domain.ErrNotFound
+	}
+	baseline := domain.MigrationBaseline{Endpoint: resolved, Binding: found}
+	switch found.Kind {
+	case "external":
+		baseline.Target, err = s.TargetForTenantByID(ctx, tenant, found.TargetID)
+		return baseline, err
+	case "deployment":
+		var created, updated, spec string
+		deployment := &baseline.Deployment
+		err = s.QueryRowContext(ctx, `SELECT d.id,d.tenant_id,d.name,d.model,d.runtime,d.routing_strategy,d.desired_state,d.observed_state,d.min_replicas,d.max_replicas,d.autoscaling_enabled,COALESCE(d.active_revision_id,''),COALESCE(d.candidate_revision_id,''),COALESCE(dc.compute_connection_id,''),d.created_at,d.updated_at,COALESCE(r.spec_json::text,'') FROM deployments d LEFT JOIN deployment_compute_connections dc ON dc.tenant_id=d.tenant_id AND dc.deployment_id=d.id LEFT JOIN deployment_revisions r ON r.id=d.active_revision_id WHERE d.tenant_id=? AND d.id=? AND d.desired_state<>'deleted'`, tenant, found.DeploymentID).Scan(&deployment.ID, &deployment.TenantID, &deployment.Name, &deployment.Model, &deployment.Runtime, &deployment.RoutingStrategy, &deployment.DesiredState, &deployment.ObservedState, &deployment.MinReplicas, &deployment.MaxReplicas, &deployment.AutoscalingEnabled, &deployment.ActiveRevisionID, &deployment.CandidateRevisionID, &deployment.ComputeConnectionID, &created, &updated, &spec)
+		if errors.Is(err, sql.ErrNoRows) {
+			return baseline, domain.ErrNotFound
+		}
+		if err != nil {
+			return baseline, err
+		}
+		deployment.CreatedAt, deployment.UpdatedAt = parseTime(created), parseTime(updated)
+		if spec != "" {
+			if err = json.Unmarshal([]byte(spec), &baseline.Spec); err != nil {
+				return baseline, fmt.Errorf("decode the active revision of %s: %w", deployment.Name, err)
+			}
+		}
+		return baseline, nil
+	}
+	return baseline, domain.ErrNotFound
 }
 
 // RecordBindingRateCard records what a closed API behind an external binding
@@ -114,12 +155,17 @@ func scanBindingQuality(row interface{ Scan(...any) error }) (domain.BindingQual
 	return item, err
 }
 
-// RecordBindingQualityEvidence stores verified evidence for a closed API's
-// binding. Recording the same signed payload twice returns the first row.
+// RecordBindingQualityEvidence stores verified evidence for a migration
+// baseline's binding: a closed API's, or a deployment's the customer already
+// serves. Recording the same signed payload twice returns the first row.
 func (s *Store) RecordBindingQualityEvidence(ctx context.Context, tenant, endpointName, binding string, evidence domain.BindingQualityEvidence) (domain.BindingQualityEvidence, bool, error) {
-	resolved, found, err := s.externalBinding(ctx, tenant, endpointName, binding)
+	resolved, err := s.ResolveEndpointForTenant(ctx, tenant, endpointName)
 	if err != nil {
 		return evidence, false, err
+	}
+	found, ok := endpointBinding(resolved, binding)
+	if !ok {
+		return evidence, false, domain.ErrNotFound
 	}
 	if evidence.Source != domain.QualityEvidenceSourceCustomer && evidence.Source != domain.QualityEvidenceSourceInferCrane {
 		return evidence, false, errors.New("binding quality evidence needs a source")

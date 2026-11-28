@@ -83,16 +83,23 @@ func newMigrationFixture(t *testing.T, ctx context.Context, s *Store) migrationF
 
 func (f migrationFixture) verdict(t *testing.T, ctx context.Context, s *Store, outcome, revision string) domain.MigrationQualityVerdict {
 	t.Helper()
+	return f.verdictAgainst(t, ctx, s, f.closedAPI, outcome, revision)
+}
+
+// verdictAgainst signs a verdict that judged the owned deployment's revision
+// against baseline.
+func (f migrationFixture) verdictAgainst(t *testing.T, ctx context.Context, s *Store, baseline domain.BackendBinding, outcome, revision string) domain.MigrationQualityVerdict {
+	t.Helper()
 	_, key, err := passport.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := qualityevidence.MigrationVerdict{Schema: qualityevidence.MigrationVerdictSchema, CampaignID: f.campaign.ID, Endpoint: f.endpoint.Name, BindingID: f.closedAPI.ID, CandidateDeployment: f.deployment.Name, CandidateRevisionID: revision, ReferenceEvidenceDigest: "sha256:" + strings.Repeat("a", 64), CandidateEvidenceDigest: "sha256:" + strings.Repeat("b", 64), Suite: "support", SuiteVersion: "1@sha256:x", Evaluator: "infercrane-graded", EvaluatorVersion: "1", MarginPercent: 5, Verdict: outcome, Code: "fixture", CandidateScore: 0.9, EvaluatedAt: time.Now().UTC().Truncate(time.Second)}
+	payload := qualityevidence.MigrationVerdict{Schema: qualityevidence.MigrationVerdictSchema, CampaignID: f.campaign.ID, Endpoint: f.endpoint.Name, BindingID: baseline.ID, CandidateDeployment: f.deployment.Name, CandidateRevisionID: revision, ReferenceEvidenceDigest: "sha256:" + strings.Repeat("a", 64), CandidateEvidenceDigest: "sha256:" + strings.Repeat("b", 64), Suite: "support", SuiteVersion: "1@sha256:x", Evaluator: "infercrane-graded", EvaluatorVersion: "1", MarginPercent: 5, Verdict: outcome, Code: "fixture", CandidateScore: 0.9, EvaluatedAt: time.Now().UTC().Truncate(time.Second)}
 	envelope, err := passport.Sign(payload, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := s.RecordMigrationVerdict(ctx, "global", f.deployment.Name, domain.MigrationQualityVerdict{CampaignID: f.campaign.ID, CandidateRunID: f.campaign.Candidates[0].ID, EndpointID: f.endpoint.ID, BindingID: f.closedAPI.ID, RevisionID: revision, Verdict: outcome, Code: "fixture", MarginPercent: 5, PayloadJSON: envelope.PayloadJSON, PayloadDigest: envelope.Digest, Signature: envelope.Signature, PublicKey: envelope.PublicKey, Algorithm: envelope.Algorithm, KeyID: envelope.KeyID, EvaluatedAt: payload.EvaluatedAt})
+	stored, err := s.RecordMigrationVerdict(ctx, "global", f.deployment.Name, domain.MigrationQualityVerdict{CampaignID: f.campaign.ID, CandidateRunID: f.campaign.Candidates[0].ID, EndpointID: f.endpoint.ID, BindingID: baseline.ID, RevisionID: revision, Verdict: outcome, Code: "fixture", MarginPercent: 5, PayloadJSON: envelope.PayloadJSON, PayloadDigest: envelope.Digest, Signature: envelope.Signature, PublicKey: envelope.PublicKey, Algorithm: envelope.Algorithm, KeyID: envelope.KeyID, EvaluatedAt: payload.EvaluatedAt})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,5 +283,103 @@ func TestEndpointReplayRateCardAndBindingEvidence(t *testing.T) {
 	rows, err := s.BindingQualityEvidence(ctx, "global", f.closedAPI.ID, 10)
 	if err != nil || len(rows) != 1 || rows[0].Score != 0.9 || rows[0].BindingID != f.closedAPI.ID {
 		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+}
+
+// A migration's baseline may be an open model the endpoint already serves:
+// the switch then moves between that deployment's binding and the owned one,
+// named by the verdict, and rolls back to it.
+func TestMigrationSwitchFromAnOpenModelYouServe(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	f := newMigrationFixture(t, ctx, s)
+	bigTarget, err := s.AddTarget(ctx, domain.Target{Name: "big-" + f.suffix, URL: "http://big-" + f.suffix, Provider: "existing", Runtime: "llama.cpp", UpstreamModel: "qwen-big"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetTargetHealth(ctx, bigTarget.ID, "healthy"); err != nil {
+		t.Fatal(err)
+	}
+	bigDeployment, err := s.CreateDeployment(ctx, domain.Deployment{Name: "qwen-big-" + strings.ReplaceAll(f.suffix, ".", ""), Model: "Qwen/Qwen3-32B", Runtime: "llama.cpp"}, []string{bigTarget.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	big, err := s.CreateBackendBinding(ctx, "global", domain.BackendBinding{EndpointID: f.endpoint.ID, Name: "current-model", Kind: "deployment", OwnershipMode: "traffic-managed", DeploymentID: bigDeployment.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bigPlan, err := s.CreateServingPlan(ctx, "global", domain.ServingPlan{EndpointID: f.endpoint.ID, RoutingPolicy: "manual", Bindings: []domain.ServingPlanBinding{{BindingID: big.ID, Weight: 100}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetEndpointPlan(ctx, "global", f.endpoint.Name, bigPlan.ID, "active"); err != nil {
+		t.Fatal(err)
+	}
+
+	baseline, err := s.MigrationBaseline(ctx, "global", f.endpoint.Name, "current-model")
+	if err != nil || baseline.Binding.ID != big.ID || baseline.Deployment.ID != bigDeployment.ID || baseline.Deployment.ActiveRevisionID == "" || baseline.Spec.Model != "Qwen/Qwen3-32B" {
+		t.Fatalf("open-model baseline = %+v err=%v", baseline, err)
+	}
+	closed, err := s.MigrationBaseline(ctx, "global", f.endpoint.Name, "primary")
+	if err != nil || closed.Target.UpstreamModel != "gpt-4.1-mini" || closed.Deployment.ID != "" {
+		t.Fatalf("closed-API baseline = %+v err=%v", closed, err)
+	}
+	if _, err = s.MigrationBaseline(ctx, "global", f.endpoint.Name, "missing"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("an unknown binding: %v", err)
+	}
+
+	owned, err := s.CreateBackendBinding(ctx, "global", domain.BackendBinding{EndpointID: f.endpoint.ID, Name: "owned", Kind: "deployment", OwnershipMode: "traffic-managed", DeploymentID: f.deployment.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := f.verdictAgainst(t, ctx, s, big, releaseguard.QualityPass, f.deployment.ActiveRevisionID)
+	// The verdict names the large model: a plan between the owned model and
+	// the closed API, or the owned model and itself, is not admitted on it.
+	for name, bindings := range map[string][]domain.ServingPlanBinding{
+		"another baseline": {{BindingID: owned.ID, Priority: 0, Weight: 1}, {BindingID: f.closedAPI.ID, Priority: 1, Weight: 19}},
+		"no baseline":      {{BindingID: owned.ID, Priority: 0, Weight: 1}},
+	} {
+		if _, err = s.CreateServingPlan(ctx, "global", domain.ServingPlan{EndpointID: f.endpoint.ID, RoutingPolicy: "weighted", MigrationVerdictID: pass.ID, Bindings: bindings}); !errors.Is(err, ErrConflict) {
+			t.Errorf("%s: a plan was admitted on a verdict that judged another baseline: %v", name, err)
+		}
+	}
+	if _, err = s.CreateServingPlan(ctx, "global", domain.ServingPlan{EndpointID: f.endpoint.ID, RoutingPolicy: "primary-fallback", MigrationVerdictID: pass.ID, Bindings: []domain.ServingPlanBinding{{BindingID: big.ID, Priority: 0, Weight: 100}, {BindingID: owned.ID, Priority: 1, Weight: 100}}}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a primary-fallback plan with the baseline first was admitted: %v", err)
+	}
+
+	canary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !canary.Activated || canary.Evaluation.Decision != "PASS" {
+		t.Fatalf("canary=%+v", canary)
+	}
+	resolved, err := s.ResolveEndpointForTenant(ctx, "global", f.endpoint.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.ActivePlan.RoutingPolicy != "weighted" || resolved.ActivePlan.Bindings[0].BindingID != owned.ID || resolved.ActivePlan.Bindings[1].BindingID != big.ID || resolved.ActivePlan.Bindings[0].Weight != 1 || resolved.ActivePlan.Bindings[1].Weight != 19 {
+		t.Fatalf("canary plan=%+v", resolved.ActivePlan)
+	}
+	if !strings.Contains(canary.Evaluation.MetricsJSON, `"baseline_binding":"current-model"`) || strings.Contains(canary.Evaluation.MetricsJSON, "closed_api_binding") {
+		t.Fatalf("the canary's topology names the baseline, not a closed API: %s", canary.Evaluation.MetricsJSON)
+	}
+
+	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rollback.Activated || !strings.Contains(rollback.Evaluation.ReasonCodesJSON, "migration_rollback_to_baseline") {
+		t.Fatalf("rollback=%+v", rollback.Evaluation)
+	}
+	resolved, _ = s.ResolveEndpointForTenant(ctx, "global", f.endpoint.Name)
+	if resolved.ActivePlan.RoutingPolicy != "manual" || len(resolved.ActivePlan.Bindings) != 1 || resolved.ActivePlan.Bindings[0].BindingID != big.ID {
+		t.Fatalf("rollback returns to the large model alone: %+v", resolved.ActivePlan)
+	}
+
+	// The graded check's evidence for the baseline is kept on its binding.
+	evidence := domain.BindingQualityEvidence{Source: domain.QualityEvidenceSourceInferCrane, Suite: "support", SuiteVersion: "1@sha256:x", Evaluator: "infercrane-graded", EvaluatorVersion: "1", Score: 0.9, SampleCount: 30, PayloadJSON: "{}", PayloadDigest: "sha256:" + strings.Repeat("c", 64), Signature: "s", PublicKey: "p", Algorithm: "Ed25519-SHA256", KeyID: "k", EvaluatedAt: time.Now().UTC()}
+	if stored, created, err := s.RecordBindingQualityEvidence(ctx, "global", f.endpoint.Name, "current-model", evidence); err != nil || !created || stored.BindingID != big.ID {
+		t.Fatalf("baseline evidence = %+v created=%v err=%v", stored, created, err)
 	}
 }
