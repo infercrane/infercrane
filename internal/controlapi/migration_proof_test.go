@@ -3,6 +3,7 @@ package controlapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -30,16 +31,20 @@ type fakeMigrationStore struct {
 	// whether it has an active revision, and the endpoint's residency.
 	deploymentOwnership string
 	notServing          bool
-	residency           string
-	captured            []string
-	card                *apibaseline.RateCard
-	evidence            []domain.BindingQualityEvidence
-	trace               domain.ReplayTrace
-	evalSet             string
-	stage               store.MigrationStage
-	stageErr            error
-	stagedWith          []string
-	recordedRows        []domain.InferenceRecord
+	// noReadyReplica: the baseline deployment has no ready replica;
+	// readyErr: reading its replicas fails.
+	noReadyReplica bool
+	readyErr       error
+	residency      string
+	captured       []string
+	card           *apibaseline.RateCard
+	evidence       []domain.BindingQualityEvidence
+	trace          domain.ReplayTrace
+	evalSet        string
+	stage          store.MigrationStage
+	stageErr       error
+	stagedWith     []string
+	recordedRows   []domain.InferenceRecord
 }
 
 func (f *fakeMigrationStore) ResolveEndpointForTenant(_ context.Context, tenant, name string) (domain.ResolvedEndpoint, error) {
@@ -134,6 +139,13 @@ func (f *fakeMigrationStore) MigrationVerdictsForCampaign(context.Context, strin
 	return []domain.MigrationQualityVerdict{{ID: "verdict-1", CandidateRunID: "fast", Verdict: "PASS", PayloadJSON: `{"candidate_score":0.95}`}}, nil
 }
 
+func (f *fakeMigrationStore) MigrationBindingReady(_ context.Context, tenant string, binding domain.BackendBinding) (bool, error) {
+	if tenant != "tenant-a" {
+		return false, nil
+	}
+	return !f.noReadyReplica, f.readyErr
+}
+
 func (f *fakeMigrationStore) StageMigration(_ context.Context, tenant, endpoint, step, verdict string, canary int, window time.Duration) (store.MigrationStage, error) {
 	f.stagedWith = append(f.stagedWith, fmt.Sprintf("%s/%s/%s/%s/%d/%s", tenant, endpoint, step, verdict, canary, window))
 	return f.stage, f.stageErr
@@ -201,6 +213,16 @@ func TestMigrationStepNeedsAVerdictAndReportsGuardRefusal(t *testing.T) {
 	proofStore.stageErr = fmt.Errorf("%w: the migration verdict is BLOCK, not PASS", domain.ErrConflict)
 	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"canary","verdict_id":"blocked"}`); response.Code != http.StatusConflict {
 		t.Fatalf("blocked verdict status=%d", response.Code)
+	}
+	// A verdict that cannot be read is a server error, never a refusal.
+	proofStore.stageErr = fmt.Errorf("%w: read the migration verdict: connection reset", store.ErrMigrationRead)
+	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"rollback"}`); response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "connection reset") {
+		t.Fatalf("an unreadable verdict status=%d body=%s", response.Code, response.Body.String())
+	}
+	proofStore.stageErr = nil
+	proofStore.stage = store.MigrationStage{Step: "finish", Activated: true}
+	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"finish"}`); response.Code != http.StatusOK || proofStore.stagedWith[len(proofStore.stagedWith)-1] != "tenant-a/support-bot/finish//0/1h0m0s" {
+		t.Fatalf("finish status=%d body=%s staged=%v", response.Code, response.Body.String(), proofStore.stagedWith)
 	}
 }
 
@@ -276,6 +298,13 @@ func TestMigrationCampaignChecksItsBaselineBeforeItIsStored(t *testing.T) {
 		"open model, not serving": {func(s *fakeMigrationStore, r *optimizer.Request) {
 			r.Migration.Binding, s.trace.BindingID, s.notServing = "qwen-32b", "binding-2", true
 		}, "migration_baseline_not_serving"},
+		"open model, no ready replica": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.noReadyReplica = "qwen-32b", "binding-2", true
+		}, "migration_baseline_not_serving"},
+		"open model, replicas unreadable": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.readyErr = "qwen-32b", "binding-2", errors.New("connection reset")
+		}, "internal"},
+		"closed API, readiness not asked": {func(s *fakeMigrationStore, _ *optimizer.Request) { s.noReadyReplica = true }, ""},
 		"open model, own evaluator": {func(s *fakeMigrationStore, r *optimizer.Request) {
 			r.Migration.Binding, s.trace.BindingID = "qwen-32b", "binding-2"
 			s.evalSet, r.QualityCheck, r.QualityEvalSet = "", optimizer.QualityCheckCustomer, ""

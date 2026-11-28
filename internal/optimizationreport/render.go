@@ -68,12 +68,22 @@ type View struct {
 	Signals                           []ViewSignal
 	Winner, Baseline                  []ViewField
 	WinnerTitle, BaselineTitle        string
-	// CurrentAPI is the closed API a migration campaign compares with; empty
-	// for any other campaign.
-	CurrentAPI []ViewField
-	Evidence   []ViewField
-	Unknown    []ViewField
-	Digest     string
+	// BaselineColumn heads the setup every other one is compared with, in the
+	// outcome table and the engine signals; VersusColumn heads each setup's
+	// comparison with it.
+	BaselineColumn, VersusColumn string
+	// CurrentAPI is the baseline a migration campaign compares with, headed
+	// by CurrentAPITitle; both are empty for any other campaign.
+	CurrentAPI      []ViewField
+	CurrentAPITitle string
+	// ServedBaseline: the migration's baseline is an open model the endpoint
+	// already serves. The run's own baseline is then the new model's starting
+	// setup, not that model, and ComparisonNote says so under the outcomes.
+	ServedBaseline bool
+	ComparisonNote string
+	Evidence       []ViewField
+	Unknown        []ViewField
+	Digest         string
 	// Signature says who signed the report and how to verify it, or why it
 	// is not signed.
 	Signature string
@@ -89,15 +99,31 @@ type ViewRow struct {
 }
 
 // lead fills the card values. A card leads with the chosen setup; when the
-// run chose none it leads with the current setup, so measured values
-// stay visible instead of a large "unknown".
-func (row *ViewRow) lead(chosen bool) {
+// run chose none it leads with the current setup, which baseline names, so
+// measured values stay visible instead of a large "unknown".
+func (row *ViewRow) lead(chosen bool, baseline string) {
 	if chosen {
-		row.Lead, row.LeadNote = row.Winner, "current setup: "+row.Baseline
+		row.Lead, row.LeadNote = row.Winner, baseline+": "+row.Baseline
 		return
 	}
-	row.Lead, row.LeadNote = row.Baseline, "current setup"
+	row.Lead, row.LeadNote = row.Baseline, baseline
 }
+
+// setupWords name the setup every other one is measured against. In a
+// migration from a model the endpoint already serves, that setup is the new
+// model's starting setup, so no label may read as the model served today.
+type setupWords struct {
+	column, versusColumn, card, role, versus, title string
+}
+
+var (
+	currentSetupWords  = setupWords{column: "Current setup", versusColumn: "Against your current setup", card: "current setup", role: "current setup", versus: "against your current setup", title: "Your current setup"}
+	startingSetupWords = setupWords{column: "New model, starting setup", versusColumn: "Against the new model's starting setup", card: "new model, starting setup", role: "starting setup", versus: "against the new model's starting setup", title: "New model, starting setup"}
+)
+
+// servedBaselineNote goes under the outcomes of a migration from a model the
+// endpoint already serves.
+const servedBaselineNote = "These rows compare setups of the new model with each other, not with the model you serve today; its cost is unknown because a deployment has no rate card."
 
 // ViewCandidate is one measured setup. Measured joins the known measurements;
 // TokensPerSecond, TTFTP95, CostPerMillion, ErrorRate, and
@@ -125,20 +151,25 @@ type ViewField struct {
 func NewView(d Document) View {
 	r := d.Report
 	v := View{Title: "Optimization result", Subtitle: subtitle(r), Banner: r.Banner, Headline: r.Outcome.Headline, Kind: r.Outcome.Kind, Warnings: r.Warnings, Digest: r.ReportDigest, Signature: signatureLine(d)}
+	words := currentSetupWords
+	if r.CurrentAPI != nil {
+		v.CurrentAPI, v.CurrentAPITitle = currentAPIFields(*r.CurrentAPI), r.CurrentAPI.words().title
+		if r.CurrentAPI.servedModel() {
+			words, v.ServedBaseline, v.ComparisonNote = startingSetupWords, true, servedBaselineNote
+		}
+	}
+	v.BaselineColumn, v.VersusColumn = words.column, words.versusColumn
 	for _, metric := range r.Metrics {
 		v.Rows = append(v.Rows, metricRow(metric))
 	}
 	v.Rows = append(v.Rows, qualityRow(r.Quality), monthlyRow(r.Monthly))
 	chosen := r.Outcome.Kind == OutcomeWinnerSelected || r.Outcome.Kind == OutcomeBaselineKept
 	for index := range v.Rows {
-		v.Rows[index].lead(chosen)
+		v.Rows[index].lead(chosen, words.card)
 	}
 	v.Measurement = measurementLines(r)
-	if r.CurrentAPI != nil {
-		v.CurrentAPI = currentAPIFields(*r.CurrentAPI)
-	}
 	for _, candidate := range r.Candidates {
-		v.Candidates = append(v.Candidates, candidateView(candidate))
+		v.Candidates = append(v.Candidates, candidateView(candidate, words))
 	}
 	if r.Bottleneck.State != BasisUnknown {
 		v.SignalsNote = "What the serving engine reported while each setup was measured. GPU telemetry: " + strings.ReplaceAll(r.Bottleneck.GPUTelemetry, "_", " ") + "."
@@ -149,11 +180,11 @@ func NewView(d Document) View {
 	if r.Appendix.Winner != nil {
 		v.WinnerTitle, v.Winner = "Winning setup", setupFields(*r.Appendix.Winner)
 		if r.Outcome.Kind == OutcomeBaselineKept {
-			v.WinnerTitle = "Your current setup (kept)"
+			v.WinnerTitle = words.title + " (kept)"
 		}
 	}
 	if r.Appendix.Baseline != nil && (r.Appendix.Winner == nil || r.Appendix.Baseline.CandidateID != r.Appendix.Winner.CandidateID) {
-		v.BaselineTitle, v.Baseline = "Your current setup", setupFields(*r.Appendix.Baseline)
+		v.BaselineTitle, v.Baseline = words.title, setupFields(*r.Appendix.Baseline)
 	}
 	for _, entry := range r.Appendix.Evidence {
 		value := entry.Digest
@@ -372,7 +403,7 @@ func measurementLines(r Report) []string {
 	return lines
 }
 
-func candidateView(candidate CandidateResult) ViewCandidate {
+func candidateView(candidate CandidateResult, words setupWords) ViewCandidate {
 	result := ViewCandidate{Label: candidate.Label, Status: candidateStatus(candidate), State: candidate.State}
 	result.TokensPerSecond = orUnknown(candidate.OutputTokensPerSecond, tokens)
 	result.TTFTP95 = orUnknown(candidate.TTFTP95MS, ms)
@@ -384,9 +415,9 @@ func candidateView(candidate CandidateResult) ViewCandidate {
 	result.OutputTokensPerRequest = orUnknown(candidate.OutputTokensPerRequest, tokens)
 	switch candidate.Role {
 	case "baseline":
-		result.Role = "current setup"
+		result.Role = words.role
 	case "baseline_kept":
-		result.Role = "current setup, kept"
+		result.Role = words.role + ", kept"
 	case "winner":
 		result.Role = "winner"
 	}
@@ -412,7 +443,7 @@ func candidateView(candidate CandidateResult) ViewCandidate {
 	result.Measured = strings.Join(parts, " · ")
 	if candidate.VersusBaseline != nil {
 		comparison := candidate.VersusBaseline
-		result.Versus = fmt.Sprintf("%s %s against your current setup (noise ±%.1f%%): %s", metricName(comparison.Metric), signedPercent(comparison.ChangePercent), comparison.NoiseFloorPercent, decisionWords[comparison.Decision])
+		result.Versus = fmt.Sprintf("%s %s %s (noise ±%.1f%%): %s", metricName(comparison.Metric), signedPercent(comparison.ChangePercent), words.versus, comparison.NoiseFloorPercent, decisionWords[comparison.Decision])
 		result.Tone = tone(comparison.Decision)
 	} else if candidate.Reason != "" && candidate.Role != "baseline" && candidate.Role != "baseline_kept" {
 		result.Versus = candidate.Reason
@@ -506,11 +537,11 @@ func unknownReason(r Report, field string) string {
 	case field == "bottleneck":
 		return "Bottleneck signals: " + emptyAs(r.Bottleneck.Reason, "missing input")
 	case strings.HasPrefix(field, "current_api.cost") && r.CurrentAPI != nil:
-		return "Your current API's cost: " + emptyAs(r.CurrentAPI.Cost.Reason, "missing input")
+		return r.CurrentAPI.words().cost + ": " + emptyAs(r.CurrentAPI.Cost.Reason, "missing input")
 	case field == "current_api.latency" && r.CurrentAPI != nil:
-		return "Your current API's latency: " + emptyAs(r.CurrentAPI.Latency.Reason, "missing input")
+		return r.CurrentAPI.words().latency + ": " + emptyAs(r.CurrentAPI.Latency.Reason, "missing input")
 	case field == "current_api.quality" && r.CurrentAPI != nil:
-		return "Answer quality against your current API: " + emptyAs(r.CurrentAPI.Quality.Reason, "missing input")
+		return r.CurrentAPI.words().quality + ": " + emptyAs(r.CurrentAPI.Quality.Reason, "missing input")
 	}
 	return "missing input"
 }
@@ -742,10 +773,11 @@ func Text(d Document) string {
 	for _, row := range v.Rows {
 		labelWidth = max(labelWidth, len([]rune(row.Label)))
 	}
+	baselineWidth := max(14, len([]rune(v.BaselineColumn))+1)
 	columns := func(label, baseline, winner, change, rest string) string {
-		return fmt.Sprintf("%s  %-14s %-14s %-19s %s", pad(label, labelWidth), baseline, winner, change, rest)
+		return fmt.Sprintf("%s  %-*s %-14s %-19s %s", pad(label, labelWidth), baselineWidth, baseline, winner, change, rest)
 	}
-	b.WriteString(strings.TrimRight(columns("", "Current setup", winnerColumn(v.Kind), "Change", ""), " ") + "\n")
+	b.WriteString(strings.TrimRight(columns("", v.BaselineColumn, winnerColumn(v.Kind), "Change", ""), " ") + "\n")
 	for _, row := range v.Rows {
 		rest := strings.TrimSpace(row.Decision + "  " + row.Noise)
 		b.WriteString(strings.TrimRight(columns(row.Label, row.Baseline, row.Winner, row.Change, rest), " ") + "\n")
@@ -753,8 +785,11 @@ func Text(d Document) string {
 			b.WriteString(pad("", labelWidth) + "  └ " + row.Reason + "\n")
 		}
 	}
+	if v.ComparisonNote != "" {
+		b.WriteString(v.ComparisonNote + "\n")
+	}
 	if len(v.CurrentAPI) > 0 {
-		b.WriteString("\nYour current API\n")
+		b.WriteString("\n" + v.CurrentAPITitle + "\n")
 		for _, field := range v.CurrentAPI {
 			b.WriteString("  " + field.Name + ": " + field.Value + "\n")
 		}
@@ -779,8 +814,12 @@ func Text(d Document) string {
 	}
 	if len(v.Signals) > 0 {
 		b.WriteString("\nBottleneck signals\n  " + v.SignalsNote + "\n")
+		baseline := "current"
+		if v.ServedBaseline {
+			baseline = "starting"
+		}
 		for _, signal := range v.Signals {
-			b.WriteString(fmt.Sprintf("  %-44s %-5s current %-10s winner %s\n", signal.Name, signal.Stat, signal.Baseline, signal.Winner))
+			b.WriteString(fmt.Sprintf("  %-44s %-5s %s %-10s winner %s\n", signal.Name, signal.Stat, baseline, signal.Baseline, signal.Winner))
 		}
 	}
 	for _, block := range []struct {

@@ -14,19 +14,24 @@ import (
 )
 
 // MigrationVerdictSchema is the signed verdict that a candidate answers a
-// graded suite as well as the closed API it would replace. A staged switch
-// from that closed API to the candidate's deployment cites it in place of a
-// same-model check.
+// graded suite as well as the baseline it would replace: a closed API, or an
+// open model the endpoint already serves. A staged switch from that baseline
+// to the candidate's deployment cites it in place of a same-model check.
 const MigrationVerdictSchema = "infercrane.dev/migration-quality-verdict/v1"
 
 // MigrationVerdict is the signed payload. It binds both evidence rows it was
 // computed from by their payload digests, the policy that decided it, and
 // the result.
 type MigrationVerdict struct {
-	Schema                  string                            `json:"schema"`
-	CampaignID              string                            `json:"campaign_id"`
-	Endpoint                string                            `json:"endpoint"`
-	BindingID               string                            `json:"binding_id"`
+	Schema     string `json:"schema"`
+	CampaignID string `json:"campaign_id"`
+	Endpoint   string `json:"endpoint"`
+	BindingID  string `json:"binding_id"`
+	// BaselineDeploymentID and BaselineRevisionID name what an open-model
+	// baseline served when it answered the graded check. They are empty for
+	// a closed API, and in verdicts signed before they existed.
+	BaselineDeploymentID    string                            `json:"baseline_deployment_id,omitempty"`
+	BaselineRevisionID      string                            `json:"baseline_revision_id,omitempty"`
 	CandidateDeployment     string                            `json:"candidate_deployment"`
 	CandidateRevisionID     string                            `json:"candidate_revision_id"`
 	ReferenceEvidenceDigest string                            `json:"reference_evidence_digest"`
@@ -53,6 +58,9 @@ func (v MigrationVerdict) Validate() error {
 		if strings.TrimSpace(value) == "" || len(value) > 256 {
 			return fmt.Errorf("migration verdict %s must be non-empty and at most 256 characters", name)
 		}
+	}
+	if (v.BaselineDeploymentID == "") != (v.BaselineRevisionID == "") || len(v.BaselineDeploymentID) > 256 || len(v.BaselineRevisionID) > 256 {
+		return errors.New("migration verdict names both the baseline deployment and its revision, or neither")
 	}
 	for name, value := range map[string]string{"reference_evidence_digest": v.ReferenceEvidenceDigest, "candidate_evidence_digest": v.CandidateEvidenceDigest} {
 		if !sha256Pattern.MatchString(value) {

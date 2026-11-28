@@ -1,7 +1,9 @@
 package optimizationreport
 
 import (
+	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/infercrane/infercrane/internal/apibaseline"
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/modelapicatalog"
+	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/qualityevidence"
 	"github.com/infercrane/infercrane/internal/releaseguard"
 )
@@ -71,6 +74,221 @@ func TestReportComparesTheWinnerWithTheCurrentAPI(t *testing.T) {
 	}
 	if html, err := HTML(Document{Report: report}); err != nil || !strings.Contains(string(html), "Your current API") {
 		t.Fatalf("html err=%v", err)
+	}
+	assertClosedAPILabels(t, report)
+}
+
+// assertClosedAPILabels checks that a closed-API baseline keeps the words it
+// had before a deployment could be a baseline, in every rendering.
+func assertClosedAPILabels(t *testing.T, report Report) {
+	t.Helper()
+	if report.CurrentAPI == nil || report.CurrentAPI.BaselineKind != "" {
+		t.Fatalf("closed API carries a baseline kind: %+v", report.CurrentAPI)
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(encoded), "baseline_kind") {
+		t.Fatalf("closed-API JSON names a baseline kind (err=%v)", err)
+	}
+	text := Text(Document{Report: report})
+	page, err := HTML(Document{Report: report})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if header := tableHeader(t, text); !strings.Contains(header, " Current setup  ") {
+		t.Fatalf("closed-API table header = %q", header)
+	}
+	for _, want := range []string{"\nYour current API\n", "[current setup]", "against your current setup"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("closed-API text lacks %q:\n%s", want, text)
+		}
+	}
+	for _, want := range []string{"<h2>Your current API</h2>", "<th>Against your current setup</th>", "<th>Current setup</th>", "current setup: "} {
+		if !strings.Contains(string(page), want) {
+			t.Fatalf("closed-API HTML lacks %q", want)
+		}
+	}
+	for _, wrong := range []string{"The model you serve today", "New model, starting setup", servedBaselineNote} {
+		if strings.Contains(text, wrong) || strings.Contains(string(page), wrong) {
+			t.Fatalf("closed-API report says %q", wrong)
+		}
+	}
+}
+
+// tableHeader is the text rendering's outcome table header line.
+func tableHeader(t *testing.T, text string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.HasSuffix(line, "  Change") {
+			return line
+		}
+	}
+	t.Fatalf("no table header in:\n%s", text)
+	return ""
+}
+
+// signedChange matches a signed dollar amount or percentage as the renderers
+// write them: "+" (escaped in HTML) or "−", or a plain minus that starts a
+// number, which a hyphen inside a model name does not.
+var signedChange = regexp.MustCompile(`(\+|&#43;|−|(^|[\s(])-)\$?[0-9]`)
+
+// between returns the text from start up to end.
+func between(t *testing.T, text, start, end string) string {
+	t.Helper()
+	_, after, found := strings.Cut(text, start)
+	section, _, closed := strings.Cut(after, end)
+	if !found || !closed {
+		t.Fatalf("no section from %q to %q in:\n%s", start, end, text)
+	}
+	return section
+}
+
+// A migration from an open model the endpoint already serves: the baseline is
+// a deployment, which has no rate card. The run's own starting setup of the
+// new model has a monthly cost, and the report must not present the change
+// from it as a saving against the model served today.
+func TestADeploymentBaselineShowsNoSavingAgainstTheModelServedToday(t *testing.T) {
+	evidence := migrationEvidence(t, nil)
+	evidence.CurrentAPI.BindingKind, evidence.CurrentAPI.Model = BaselineKindDeployment, "Qwen/Qwen2.5-14B-Instruct"
+	report := Assemble(evidence)
+	if report.Monthly.BaselineUSD == nil || report.Monthly.WinnerUSD == nil || report.Monthly.ChangeUSD == nil {
+		t.Fatalf("the fixture needs a monthly cost for the starting setup and the winner: %+v", report.Monthly)
+	}
+	current := report.CurrentAPI
+	if current == nil || current.BaselineKind != BaselineKindDeployment || current.Model != "Qwen/Qwen2.5-14B-Instruct" {
+		t.Fatalf("current = %+v", current)
+	}
+	cost := current.Cost
+	if cost.Basis != BasisUnknown || cost.MonthlyUSD != nil || cost.WinnerMonthlyUSD != nil || cost.MonthlyChangeUSD != nil || cost.MonthlyChangePercent != nil || !strings.Contains(cost.Reason, "a deployment has no rate card") {
+		t.Fatalf("deployment cost = %+v", cost)
+	}
+	assertUnknown(t, report, "current_api.cost")
+	encoded, err := json.Marshal(report)
+	if err != nil || !strings.Contains(string(encoded), `"baseline_kind":"deployment"`) {
+		t.Fatalf("JSON lacks the baseline kind (err=%v)", err)
+	}
+
+	text := Text(Document{Report: report})
+	header := tableHeader(t, text)
+	if !strings.Contains(header, " New model, starting setup  ") || strings.Contains(header, "Current setup") {
+		t.Fatalf("table header = %q", header)
+	}
+	orderedIn(t, text, "Monthly cost at your traffic", "\n"+servedBaselineNote+"\n", "\nThe model you serve today\n", "How it was measured")
+	section := between(t, text, "\nThe model you serve today\n", "\nHow it was measured\n")
+	if strings.Contains(section, "$") || signedChange.MatchString(section) {
+		t.Fatalf("the section about the model served today shows a cost or a change:\n%s", section)
+	}
+	for _, want := range []string{"Cost: unknown: a deployment has no rate card, so no saving against it is shown", "PASS · current model 0.950, chosen setup 0.940", "Cost of the model you serve today: a deployment has no rate card", "[starting setup]", "against the new model's starting setup", "\nNew model, starting setup\n"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("text lacks %q:\n%s", want, text)
+		}
+	}
+	for _, wrong := range []string{"Your current API", "current API", "[current setup]", "against your current setup", "\nYour current setup\n"} {
+		if strings.Contains(text, wrong) {
+			t.Fatalf("text says %q:\n%s", wrong, text)
+		}
+	}
+
+	page, err := HTML(Document{Report: report})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(page)
+	orderedIn(t, html, `<section aria-label="Outcomes"`, `<p class="note">`+servedBaselineNote+`</p>`, "<h2>The model you serve today</h2>", "<h2>How it was measured</h2>")
+	section = between(t, html, "<h2>The model you serve today</h2>", "<h2>How it was measured</h2>")
+	if strings.Contains(section, "$") || signedChange.MatchString(section) {
+		t.Fatalf("the HTML section about the model served today shows a cost or a change:\n%s", section)
+	}
+	for _, want := range []string{"<th>Against the new model&#39;s starting setup</th>", "<th>New model, starting setup</th>", "new model, starting setup: "} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("HTML lacks %q", want)
+		}
+	}
+	for _, wrong := range []string{"Your current API", "current API", "<th>Current setup</th>", "Against your current setup", "current setup: "} {
+		if strings.Contains(html, wrong) {
+			t.Fatalf("HTML says %q", wrong)
+		}
+	}
+
+	// The same evidence with a closed API keeps every closed-API word.
+	closed := migrationEvidence(t, nil)
+	closedReport := Assemble(closed)
+	assertClosedAPILabels(t, closedReport)
+	if reason := unknownReason(closedReport, "current_api.cost"); reason != "Your current API's cost: no rate card is recorded for the current API" {
+		t.Fatalf("closed-API cost reason = %q", reason)
+	}
+}
+
+// A deployment baseline never reads as the current API in a reason, and a
+// rate card recorded for it by mistake prices nothing.
+func TestADeploymentBaselineNamesTheModelServedTodayInEveryReason(t *testing.T) {
+	evidence := migrationEvidence(t, rateCard())
+	evidence.CurrentAPI.BindingKind, evidence.CurrentAPI.Verdicts = BaselineKindDeployment, nil
+	report := Assemble(evidence)
+	if cost := report.CurrentAPI.Cost; cost.MonthlyUSD != nil || cost.BlendedUSDPerMillionTokens != nil || cost.MonthlyChangeUSD != nil || cost.Reason != deploymentCostReason {
+		t.Fatalf("a deployment was priced: %+v", cost)
+	}
+	for path, want := range map[string]string{
+		"current_api.cost":    "Cost of the model you serve today: " + deploymentCostReason,
+		"current_api.quality": "Answer quality against the model you serve today: the winning setup has no signed verdict against the current model",
+	} {
+		assertUnknown(t, report, path)
+		if got := unknownReason(report, path); got != want {
+			t.Fatalf("%s reason = %q, want %q", path, got, want)
+		}
+	}
+	evidence.Replay = nil
+	report = Assemble(evidence)
+	if got := unknownReason(report, "current_api.latency"); got != "Latency of the model you serve today: the replayed traffic record was not found" {
+		t.Fatalf("latency reason = %q", got)
+	}
+}
+
+// baselineStore serves a migration campaign's baseline binding.
+type baselineStore struct {
+	*fakeStore
+	baseline domain.MigrationBaseline
+}
+
+func (s *baselineStore) MigrationBaseline(_ context.Context, tenant, endpoint, binding string) (domain.MigrationBaseline, error) {
+	if tenant != s.owner || endpoint != "support-bot" || binding != "primary" {
+		return domain.MigrationBaseline{}, domain.ErrNotFound
+	}
+	return s.baseline, nil
+}
+
+func (s *baselineStore) BindingRateCard(context.Context, string, string) (*apibaseline.RateCard, error) {
+	return nil, nil
+}
+
+func (s *baselineStore) MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error) {
+	return nil, nil
+}
+
+func TestLoadCarriesTheBaselineKind(t *testing.T) {
+	evidence := winnerFixture().evidence()
+	var proposal optimizer.Proposal
+	if err := json.Unmarshal([]byte(evidence.Campaign.ProposalJSON), &proposal); err != nil {
+		t.Fatal(err)
+	}
+	proposal.Input.Migration = &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "primary"}
+	encoded, _ := json.Marshal(proposal)
+	evidence.Campaign.ProposalJSON = string(encoded)
+	for kind, want := range map[string]struct{ baselineKind, model string }{
+		"deployment": {BaselineKindDeployment, "Qwen/Qwen2.5-14B-Instruct"},
+		"external":   {"", "gpt-4.1-mini"},
+	} {
+		store := &baselineStore{fakeStore: &fakeStore{evidence: evidence, owner: "tenant-a"}, baseline: domain.MigrationBaseline{
+			Binding: domain.BackendBinding{ID: "binding-1", Name: "primary", Kind: kind},
+			Target:  domain.Target{UpstreamModel: "gpt-4.1-mini"},
+			Spec:    domain.DeploymentRevisionSpec{Model: "Qwen/Qwen2.5-14B-Instruct"},
+		}}
+		report, err := Load(t.Context(), store, "tenant-a", "campaign-1", Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current := report.CurrentAPI; current == nil || current.BaselineKind != want.baselineKind || current.Model != want.model {
+			t.Fatalf("%s baseline loaded as %+v", kind, current)
+		}
 	}
 }
 

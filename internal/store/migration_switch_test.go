@@ -26,8 +26,8 @@ func plan(policy, verdict string, bindings ...string) domain.ServingPlan {
 // The baseline of a migration is the binding its verdict names, a closed
 // API's or a deployment's. A change is a migration step only when it moves
 // between that baseline and one owned deployment in the order canary,
-// primary, rollback; anything else is not a step and gets the ordinary
-// guard.
+// primary, then rollback or finish; anything else is not a step and gets the
+// ordinary guard.
 func TestMigrationTransitionFindsTheBaselineByItsVerdict(t *testing.T) {
 	bindings := []domain.BackendBinding{
 		{ID: "closed", Kind: "external"},
@@ -54,7 +54,9 @@ func TestMigrationTransitionFindsTheBaselineByItsVerdict(t *testing.T) {
 		// Lookalikes that must not pass as steps.
 		{"canary leaving the baseline out", plan("manual", "", "big"), plan("weighted", "v-big", "small", "other"), "", "", ""},
 		{"canary from another binding", plan("manual", "", "other"), plan("weighted", "v-big", "small", "big"), "", "", ""},
-		{"rollback to the owned model", plan("primary-fallback", "v-big", "small", "big"), plan("manual", "", "small"), "", "", ""},
+		{"finish on the owned model", plan("primary-fallback", "v-big", "small", "big"), plan("manual", "", "small"), MigrationStepFinish, "small", "big"},
+		{"closed API finish", plan("primary-fallback", "v-closed", "small", "closed"), plan("manual", "", "small"), MigrationStepFinish, "small", "closed"},
+		{"finish from a canary", plan("weighted", "v-big", "small", "big"), plan("manual", "", "small"), "", "", ""},
 		{"rollback to another deployment", plan("primary-fallback", "v-big", "small", "big"), plan("manual", "", "other"), "", "", ""},
 		{"primary swapping the baseline", plan("weighted", "v-big", "small", "big"), plan("primary-fallback", "v-closed", "small", "closed"), "", "", ""},
 		{"verdict without a baseline", plan("manual", "", "big"), plan("weighted", "v-unknown", "small", "big"), "", "", ""},

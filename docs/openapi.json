@@ -4143,7 +4143,8 @@
             "enum": [
               "canary",
               "primary",
-              "rollback"
+              "rollback",
+              "finish"
             ],
             "type": "string"
           },
@@ -11530,8 +11531,15 @@
           },
           "current_api": {
             "additionalProperties": false,
-            "description": "Present only for a migration campaign: the closed API the setups would replace, measured by its rate card at your replayed traffic, its observed live latency, and the chosen setup's signed quality verdict against it.",
+            "description": "Present only for a migration campaign: the baseline the setups would replace, a closed API measured by its rate card at your replayed traffic (an open model you serve has no rate card, so its cost is unknown), its observed live latency, and the chosen setup's signed quality verdict against it.",
             "properties": {
+              "baseline_kind": {
+                "description": "Set when the baseline is an open model the endpoint already serves; absent for a closed API. A deployment has no rate card, so its cost and any change against it stay null.",
+                "enum": [
+                  "deployment"
+                ],
+                "type": "string"
+              },
               "binding": {
                 "type": "string"
               },
@@ -25438,7 +25446,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Take one step of the staged switch from a closed API to an owned deployment: canary, primary with the closed API as fallback, or rollback",
+        "summary": "Take one step of the staged switch from a baseline (a closed API, or a deployment you serve) to an owned deployment: canary, primary with the baseline as fallback, rollback to the baseline, or finish (the owned deployment alone; rollback ends)",
         "tags": [
           "Migration Proof"
         ]

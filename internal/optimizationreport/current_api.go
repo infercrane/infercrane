@@ -21,30 +21,64 @@ const (
 	// CurrentAPILatencyNote says why the closed API's latency is not a
 	// controlled comparison with the setups'.
 	CurrentAPILatencyNote = "Observed on your live traffic while it was captured, a different window from the setups' measurements; not a side-by-side run."
+	// BaselineKindDeployment marks a migration whose baseline is an open model
+	// the endpoint already serves, behind a deployment binding. A deployment
+	// has no rate card, so its cost stays unknown and no change against it is
+	// computed.
+	BaselineKindDeployment = "deployment"
+	// deploymentCostReason is why a deployment baseline's cost is unknown.
+	deploymentCostReason = "a deployment has no rate card, so no saving against it is shown"
 )
 
 // CurrentAPIEvidence is what a migration campaign's report reads about the
-// closed API it would replace. Now is when the rate card's validity is
-// judged.
+// baseline it would replace: a closed API, or an open model the endpoint
+// already serves. BindingKind is the baseline binding's kind. Now is when the
+// rate card's validity is judged.
 type CurrentAPIEvidence struct {
 	Endpoint, Binding, BindingID, Model string
+	BindingKind                         string
 	RateCard                            *apibaseline.RateCard
 	Verdicts                            []domain.MigrationQualityVerdict
 	Reason                              string
 	Now                                 time.Time
 }
 
-// CurrentAPI is the closed API a migration campaign compares the open-model
+// CurrentAPI is the baseline a migration campaign compares the open-model
 // setups with: its cost from its rate card at the replayed volume, its
 // latency as observed on live traffic, and the winner's quality verdict
 // against it. Every pointer is null when its evidence is missing.
+// BaselineKind is BaselineKindDeployment when the baseline is an open model
+// the endpoint already serves; it is empty for a closed API. A deployment has
+// no rate card, so its cost and every change against it stay unknown.
 type CurrentAPI struct {
-	Endpoint string            `json:"endpoint"`
-	Binding  string            `json:"binding"`
-	Model    string            `json:"model"`
-	Cost     CurrentAPICost    `json:"cost"`
-	Latency  CurrentAPILatency `json:"latency"`
-	Quality  CurrentAPIQuality `json:"quality"`
+	Endpoint     string            `json:"endpoint"`
+	Binding      string            `json:"binding"`
+	Model        string            `json:"model"`
+	BaselineKind string            `json:"baseline_kind,omitempty"`
+	Cost         CurrentAPICost    `json:"cost"`
+	Latency      CurrentAPILatency `json:"latency"`
+	Quality      CurrentAPIQuality `json:"quality"`
+}
+
+// servedModel reports whether the baseline is an open model the endpoint
+// already serves rather than a closed API.
+func (current CurrentAPI) servedModel() bool {
+	return current.BaselineKind == BaselineKindDeployment
+}
+
+// baselineWords name the baseline of a migration report in every renderer:
+// the closed API, or the open model the endpoint already serves.
+type baselineWords struct {
+	// title heads the section; cost, latency, and quality lead the reasons a
+	// field is unknown; score names the baseline's quality score.
+	title, cost, latency, quality, score string
+}
+
+func (current CurrentAPI) words() baselineWords {
+	if current.servedModel() {
+		return baselineWords{title: "The model you serve today", cost: "Cost of the model you serve today", latency: "Latency of the model you serve today", quality: "Answer quality against the model you serve today", score: "current model"}
+	}
+	return baselineWords{title: "Your current API", cost: "Your current API's cost", latency: "Your current API's latency", quality: "Answer quality against your current API", score: "current API"}
 }
 
 // CurrentAPICost is the closed API's measured cost. WinnerMonthlyUSD is the
@@ -108,6 +142,9 @@ func currentAPI(e Evidence, report Report) *CurrentAPI {
 		Cost:    CurrentAPICost{Basis: BasisUnknown},
 		Latency: CurrentAPILatency{Basis: BasisUnknown, Note: CurrentAPILatencyNote},
 		Quality: CurrentAPIQuality{Verdict: releaseguard.QualityUnknown, Basis: BasisUnknown}}
+	if evidence.BindingKind == BaselineKindDeployment {
+		result.BaselineKind = BaselineKindDeployment
+	}
 	if evidence.Reason != "" {
 		result.Cost.Reason, result.Latency.Reason, result.Quality.Reason = evidence.Reason, evidence.Reason, evidence.Reason
 		return result
@@ -119,11 +156,17 @@ func currentAPI(e Evidence, report Report) *CurrentAPI {
 	}
 	currentAPICost(&result.Cost, evidence, e.Replay, e.ReplayReason, report.Monthly)
 	currentAPILatency(&result.Latency, e.Replay, e.ReplayReason)
-	currentAPIQuality(&result.Quality, evidence, report.Outcome.WinnerCandidateID)
+	currentAPIQuality(&result.Quality, evidence, report.Outcome.WinnerCandidateID, "the "+result.words().score)
 	return result
 }
 
 func currentAPICost(cost *CurrentAPICost, evidence CurrentAPIEvidence, trace *domain.ReplayTrace, replayReason string, monthly Monthly) {
+	if evidence.BindingKind == BaselineKindDeployment {
+		// The model the endpoint serves has no rate card, so neither its cost
+		// nor a change against it is computed, even when one is recorded.
+		cost.Reason = deploymentCostReason
+		return
+	}
 	if trace == nil {
 		cost.Reason = replayReason
 		if cost.Reason == "" {
@@ -207,9 +250,11 @@ func currentAPILatency(latency *CurrentAPILatency, trace *domain.ReplayTrace, re
 	}
 }
 
-func currentAPIQuality(quality *CurrentAPIQuality, evidence CurrentAPIEvidence, winnerID string) {
+// currentAPIQuality reads the winner's verdict against the baseline, which
+// subject names in a reason.
+func currentAPIQuality(quality *CurrentAPIQuality, evidence CurrentAPIEvidence, winnerID, subject string) {
 	if winnerID == "" {
-		quality.Reason = "no setup was chosen, so no verdict compares one with the current API"
+		quality.Reason = "no setup was chosen, so no verdict compares one with " + subject
 		return
 	}
 	for _, verdict := range evidence.Verdicts {
@@ -232,7 +277,7 @@ func currentAPIQuality(quality *CurrentAPIQuality, evidence CurrentAPIEvidence, 
 		}
 		return
 	}
-	quality.Reason = "the winning setup has no signed verdict against the current API"
+	quality.Reason = "the winning setup has no signed verdict against " + subject
 }
 
 // currentAPIFields formats the current API section for every renderer.
@@ -275,7 +320,7 @@ func currentAPIFields(current CurrentAPI) []ViewField {
 	}
 	quality := current.Quality
 	if quality.Basis == BasisMigrationVerdict {
-		line := quality.Verdict + " · current API " + orUnknown(quality.CurrentAPIScore, score) + ", chosen setup " + orUnknown(quality.WinnerScore, score)
+		line := quality.Verdict + " · " + current.words().score + " " + orUnknown(quality.CurrentAPIScore, score) + ", chosen setup " + orUnknown(quality.WinnerScore, score)
 		if quality.IntervalUpperPercent != nil && quality.MarginPercent != nil {
 			line += " · quality drop at most " + percent(math.Max(0, *quality.IntervalUpperPercent)) + " (95% interval) against a " + percent(*quality.MarginPercent) + " margin"
 		}

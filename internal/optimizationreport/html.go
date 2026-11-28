@@ -74,9 +74,10 @@ footer p{margin:0 0 6px}
 {{if .Noise}}<div class="note">{{.Noise}}</div>{{end}}
 {{if .Reason}}<div class="note">{{.Reason}}</div>{{end}}
 </div>
-{{end}}</section>
+{{end}}</section>{{if .ComparisonNote}}
+<p class="note">{{.ComparisonNote}}</p>{{end}}
 
-{{if .CurrentAPI}}<h2>Your current API</h2>
+{{if .CurrentAPI}}<h2>{{.CurrentAPITitle}}</h2>
 <div class="panel"><dl>
 {{range .CurrentAPI}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>
 {{end}}</dl></div>{{end}}
@@ -88,14 +89,14 @@ footer p{margin:0 0 6px}
 
 {{if .Candidates}}<h2>Every setup measured</h2>
 <div class="panel scroll"><table>
-<thead><tr><th>Setup</th><th>Result</th><th>Measured</th><th>Against your current setup</th></tr></thead>
+<thead><tr><th>Setup</th><th>Result</th><th>Measured</th><th>{{.VersusColumn}}</th></tr></thead>
 <tbody>
 {{range .Candidates}}<tr><td>{{.Label}}{{if .Role}}<br><span class="pill neutral">{{.Role}}</span>{{end}}</td><td>{{.Status}}</td><td>{{.Measured}}</td><td>{{if .Versus}}<span class="{{.Tone}}">{{.Versus}}</span>{{end}}</td></tr>
 {{end}}</tbody></table></div>{{end}}
 
 {{if .Signals}}<h2>Bottleneck signals</h2>
 <div class="panel scroll"><p class="note">{{.SignalsNote}}</p><table>
-<thead><tr><th>Engine metric</th><th>Statistic</th><th>Current setup</th><th>Winner</th></tr></thead>
+<thead><tr><th>Engine metric</th><th>Statistic</th><th>{{.BaselineColumn}}</th><th>Winner</th></tr></thead>
 <tbody>
 {{range .Signals}}<tr><td class="mono">{{.Name}}</td><td>{{.Stat}}</td><td>{{.Baseline}}</td><td>{{.Winner}}</td></tr>
 {{end}}</tbody></table></div>{{end}}

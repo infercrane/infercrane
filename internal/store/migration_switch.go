@@ -20,11 +20,41 @@ const (
 	MigrationStepCanary   = "canary"
 	MigrationStepPrimary  = "primary"
 	MigrationStepRollback = "rollback"
+	// MigrationStepFinish keeps the owned deployment alone and ends the
+	// migration: the baseline is no longer a fallback, and rollback ends.
+	MigrationStepFinish = "finish"
 	// MaxMigrationCanaryBasisPoints is the largest share of an endpoint's
 	// traffic a canary sends to the owned deployment before Release Guard
 	// has measured it on that endpoint: 5%.
 	MaxMigrationCanaryBasisPoints = 500
 )
+
+// ErrMigrationRead marks a failure to read what a migration step depends on.
+// It is a server error, never a refusal.
+var ErrMigrationRead = errors.New("the migration's state could not be read")
+
+// MigrationBindingReady reports whether a migration baseline (or the owned
+// deployment) can serve now; see migrationBindingReady.
+func (s *Store) MigrationBindingReady(ctx context.Context, tenant string, binding domain.BackendBinding) (bool, error) {
+	return migrationBindingReady(ctx, s, tenant, binding)
+}
+
+// migrationRollbackEndpoint names an endpoint whose active plan is a
+// migration that would roll back to the deployment, or "" when none would.
+func migrationRollbackEndpoint(ctx context.Context, q queryRower, tenant, deploymentID string) (string, error) {
+	var endpoint string
+	err := q.QueryRowContext(ctx, `SELECT e.name FROM endpoints e JOIN serving_plans p ON p.id=e.active_serving_plan_id AND p.tenant_id=e.tenant_id JOIN migration_quality_verdicts v ON v.id=(p.spec_json::jsonb->>'migration_verdict_id') AND v.tenant_id=e.tenant_id JOIN backend_bindings b ON b.id=v.binding_id AND b.tenant_id=e.tenant_id WHERE e.tenant_id=? AND e.desired_state<>'deleted' AND b.kind='deployment' AND b.deployment_id=? ORDER BY e.name LIMIT 1`, tenant, deploymentID).Scan(&endpoint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return endpoint, err
+}
+
+// migrationRollbackTargetError explains why a deployment that a migration
+// would roll back to cannot stop serving yet.
+func migrationRollbackTargetError(deployment, endpoint, action string) error {
+	return fmt.Errorf("%w: deployment %s is the rollback target of endpoint %s's migration, so it cannot be %s while the migration is on; roll back (infercrane migrate rollback %s) or finish the migration (infercrane migrate finish %s) first", ErrConflict, deployment, endpoint, action, endpoint, endpoint)
+}
 
 // migrationVerdictEnvelope rebuilds the signed envelope of a stored verdict.
 func migrationVerdictEnvelope(verdict domain.MigrationQualityVerdict) passport.Envelope {
@@ -33,22 +63,56 @@ func migrationVerdictEnvelope(verdict domain.MigrationQualityVerdict) passport.E
 
 // checkMigrationVerdict verifies a stored verdict's signature, that the
 // signed payload says what the row says, and that it is a PASS for this
-// endpoint. It returns why not otherwise.
-func checkMigrationVerdict(verdict domain.MigrationQualityVerdict, endpointID string) error {
+// endpoint. It returns the signed payload, or why not.
+func checkMigrationVerdict(verdict domain.MigrationQualityVerdict, endpointID string) (qualityevidence.MigrationVerdict, error) {
 	payload, err := qualityevidence.DecodeMigrationVerdict(migrationVerdictEnvelope(verdict))
 	if err != nil {
-		return err
+		return payload, err
 	}
 	if payload.BindingID != verdict.BindingID || payload.CandidateRevisionID != verdict.RevisionID || payload.Verdict != verdict.Verdict || payload.CampaignID != verdict.CampaignID {
-		return errors.New("the stored migration verdict does not match its signed payload")
+		return payload, errors.New("the stored migration verdict does not match its signed payload")
 	}
 	if verdict.EndpointID != endpointID {
-		return errors.New("the migration verdict belongs to another endpoint")
+		return payload, errors.New("the migration verdict belongs to another endpoint")
 	}
 	if verdict.Verdict != releaseguard.QualityPass {
-		return fmt.Errorf("the migration verdict is %s, not PASS", verdict.Verdict)
+		return payload, fmt.Errorf("the migration verdict is %s, not PASS", verdict.Verdict)
+	}
+	return payload, nil
+}
+
+// checkMigrationBaseline compares what a verdict judged with what its
+// baseline binding serves now. A closed API is named by its binding alone.
+// An open model is pinned to the deployment and revision that answered the
+// graded check; another revision there, or a verdict that does not name one,
+// needs a new Proof.
+func checkMigrationBaseline(payload qualityevidence.MigrationVerdict, kind, deploymentID, activeRevision string) error {
+	if kind != "deployment" {
+		return nil
+	}
+	if payload.BaselineDeploymentID == "" || payload.BaselineRevisionID == "" {
+		return errors.New("the migration verdict does not name the baseline revision it judged; run a new Proof")
+	}
+	if payload.BaselineDeploymentID != deploymentID || payload.BaselineRevisionID != activeRevision {
+		return errors.New("the baseline now serves another revision than the one the migration verdict judged; run a new Proof")
 	}
 	return nil
+}
+
+// migrationBindingReady reports whether a binding can serve now: a healthy
+// closed-API target, or a live deployment with a healthy target or a ready,
+// healthy replica of its active revision.
+func migrationBindingReady(ctx context.Context, q queryRower, tenant string, binding domain.BackendBinding) (bool, error) {
+	var ready int
+	if binding.Kind == "external" {
+		err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM targets WHERE id=? AND health='healthy'`, binding.TargetID).Scan(&ready)
+		return ready > 0, err
+	}
+	err := q.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM deployment_targets dt JOIN targets t ON t.id=dt.target_id WHERE dt.deployment_id=d.id AND t.health='healthy')+(SELECT COUNT(*) FROM replicas r WHERE r.revision_id=d.active_revision_id AND r.lifecycle_state IN ('ready','active') AND r.health='healthy') FROM deployments d WHERE d.id=? AND d.tenant_id=? AND d.desired_state<>'deleted'`, binding.DeploymentID, tenant).Scan(&ready)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return ready > 0, err
 }
 
 type queryRower interface {
@@ -75,7 +139,8 @@ func validateMigrationPlan(ctx context.Context, tx *tx, tenant string, plan doma
 	if err != nil {
 		return err
 	}
-	if err = checkMigrationVerdict(verdict, plan.EndpointID); err != nil {
+	payload, err := checkMigrationVerdict(verdict, plan.EndpointID)
+	if err != nil {
 		return fmt.Errorf("%w: %v", ErrConflict, err)
 	}
 	baseline, owned := -1, -1
@@ -90,6 +155,9 @@ func validateMigrationPlan(ctx context.Context, tx *tx, tenant string, plan doma
 		}
 		switch {
 		case planned.BindingID == verdict.BindingID && (kind == "external" || kind == "deployment" && deploymentID != verdict.DeploymentID):
+			if err = checkMigrationBaseline(payload, kind, deploymentID, activeRevision); err != nil {
+				return fmt.Errorf("%w: %v", ErrConflict, err)
+			}
 			baseline = index
 		case kind == "deployment" && planned.BindingID != verdict.BindingID && deploymentID == verdict.DeploymentID && activeRevision == verdict.RevisionID:
 			owned = index
@@ -115,6 +183,8 @@ func validateMigrationPlan(ctx context.Context, tx *tx, tenant string, plan doma
 //   - primary:  canary -> primary-fallback [owned, baseline] over the same two
 //     bindings, guarded by per-binding metrics from the canary.
 //   - rollback: any migration plan -> [baseline] on its own.
+//   - finish:   primary -> [owned] on its own, without a verdict. The
+//     baseline stops being a fallback and rollback ends.
 func migrationTransition(resolved domain.ResolvedEndpoint, baselineOf func(domain.ServingPlan) string) (step, owned, baseline string) {
 	active, candidate := resolved.ActivePlan, resolved.CandidatePlan
 	if candidate == nil {
@@ -156,27 +226,40 @@ func migrationTransition(resolved domain.ResolvedEndpoint, baselineOf func(domai
 		}
 	case active.MigrationVerdictID != "" && candidate.MigrationVerdictID == "" && candidate.RoutingPolicy == "manual" && len(candidate.Bindings) == 1:
 		ownedID, baselineID, ok := pair(active)
-		if ok && candidate.Bindings[0].BindingID == baselineID {
+		switch {
+		case ok && candidate.Bindings[0].BindingID == baselineID:
 			return MigrationStepRollback, ownedID, baselineID
+		case ok && candidate.Bindings[0].BindingID == ownedID && active.RoutingPolicy == "primary-fallback":
+			return MigrationStepFinish, ownedID, baselineID
 		}
 	}
 	return "", "", ""
 }
 
 // migrationBaselines names a migration plan's baseline binding from its
-// verdict. A verdict that cannot be read falls back to the plan's one closed
+// verdict. A verdict that is not found falls back to the plan's one closed
 // API binding, which is how plans were read before a baseline could be an
-// open model; the verdict is checked again before any step is admitted.
-func (s *Store) migrationBaselines(ctx context.Context, tenant string, resolved domain.ResolvedEndpoint) func(domain.ServingPlan) string {
+// open model; the verdict is checked again before any step is admitted. A
+// verdict that cannot be read is an error, returned by the second function,
+// never a plan without a baseline.
+func (s *Store) migrationBaselines(ctx context.Context, tenant string, resolved domain.ResolvedEndpoint) (func(domain.ServingPlan) string, func() error) {
 	read := map[string]string{}
+	var readErr error
 	return func(plan domain.ServingPlan) string {
 		if plan.MigrationVerdictID != "" {
 			if id, ok := read[plan.MigrationVerdictID]; ok {
 				return id
 			}
-			if verdict, err := s.MigrationVerdict(ctx, tenant, plan.MigrationVerdictID); err == nil && verdict.BindingID != "" {
+			verdict, err := s.MigrationVerdict(ctx, tenant, plan.MigrationVerdictID)
+			switch {
+			case err == nil && verdict.BindingID != "":
 				read[plan.MigrationVerdictID] = verdict.BindingID
 				return verdict.BindingID
+			case err != nil && !errors.Is(err, domain.ErrNotFound):
+				if readErr == nil {
+					readErr = err
+				}
+				return ""
 			}
 		}
 		external := ""
@@ -189,7 +272,7 @@ func (s *Store) migrationBaselines(ctx context.Context, tenant string, resolved 
 			}
 		}
 		return external
-	}
+	}, func() error { return readErr }
 }
 
 func planBinding(resolved domain.ResolvedEndpoint, id string) domain.BackendBinding {
@@ -218,7 +301,11 @@ func canaryBasisPoints(plan domain.ServingPlan, owned string) int {
 // evaluateMigrationGuard decides a migration step. It returns ok=false when
 // the endpoint's change is not a migration step.
 func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resolved domain.ResolvedEndpoint, policy domain.EndpointReleaseGuardPolicy, window time.Duration) (domain.EndpointReleaseGuardEvaluation, bool, error) {
-	step, ownedID, baselineID := migrationTransition(resolved, s.migrationBaselines(ctx, tenant, resolved))
+	baselineOf, readErr := s.migrationBaselines(ctx, tenant, resolved)
+	step, ownedID, baselineID := migrationTransition(resolved, baselineOf)
+	if err := readErr(); err != nil {
+		return domain.EndpointReleaseGuardEvaluation{}, true, fmt.Errorf("%w: read the migration verdict: %v", ErrMigrationRead, err)
+	}
 	if step == "" {
 		return domain.EndpointReleaseGuardEvaluation{}, false, nil
 	}
@@ -236,20 +323,42 @@ func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resol
 		return evaluation, true, recordErr
 	}
 	if step == MigrationStepRollback {
-		// Going back to the baseline that served before is always allowed.
+		// Going back to the baseline that served before is allowed while it
+		// can still serve. A baseline scaled down or deleted would leave the
+		// endpoint without a route, so traffic stays where it is.
+		ready, readyErr := migrationBindingReady(ctx, s, tenant, external)
+		if readyErr != nil {
+			return domain.EndpointReleaseGuardEvaluation{}, true, fmt.Errorf("%w: %v", ErrMigrationRead, readyErr)
+		}
+		if !ready {
+			return record("REJECT", []string{"migration_rollback_baseline_not_ready"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
+		}
 		reason := "migration_rollback_to_closed_api"
 		if external.Kind != "external" {
 			reason = "migration_rollback_to_baseline"
 		}
 		return record("PASS", []string{reason}, map[string]any{"active": externalMetrics, "plan_topology": topology})
 	}
+	if step == MigrationStepFinish {
+		// The owned deployment already leads; finishing removes the fallback,
+		// so it must be able to serve on its own.
+		ready, readyErr := migrationBindingReady(ctx, s, tenant, owned)
+		if readyErr != nil {
+			return domain.EndpointReleaseGuardEvaluation{}, true, fmt.Errorf("%w: %v", ErrMigrationRead, readyErr)
+		}
+		if !ready {
+			return record("REJECT", []string{"migration_finish_owned_not_ready"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
+		}
+		return record("PASS", []string{"migration_finished"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
+	}
 	verdict, err := s.MigrationVerdict(ctx, tenant, resolved.CandidatePlan.MigrationVerdictID)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return domain.EndpointReleaseGuardEvaluation{}, true, err
 	}
 	verdictErr := err
+	var payload qualityevidence.MigrationVerdict
 	if verdictErr == nil {
-		verdictErr = checkMigrationVerdict(verdict, resolved.Endpoint.ID)
+		payload, verdictErr = checkMigrationVerdict(verdict, resolved.Endpoint.ID)
 	}
 	if verdictErr == nil {
 		var activeRevision string
@@ -260,6 +369,13 @@ func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resol
 			verdictErr = errors.New("the owned deployment no longer serves the revision the verdict judged")
 		}
 	}
+	if verdictErr == nil && external.Kind == "deployment" {
+		var baselineRevision string
+		if err = s.QueryRowContext(ctx, `SELECT COALESCE(active_revision_id,'') FROM deployments WHERE id=? AND tenant_id=? AND desired_state<>'deleted'`, external.DeploymentID, tenant).Scan(&baselineRevision); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return domain.EndpointReleaseGuardEvaluation{}, true, err
+		}
+		verdictErr = checkMigrationBaseline(payload, external.Kind, external.DeploymentID, baselineRevision)
+	}
 	topology["migration_verdict_id"] = resolved.CandidatePlan.MigrationVerdictID
 	if verdictErr != nil {
 		topology["migration_verdict"] = verdictErr.Error()
@@ -269,6 +385,18 @@ func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resol
 		if share := canaryBasisPoints(*resolved.CandidatePlan, ownedID); share > MaxMigrationCanaryBasisPoints {
 			topology["canary_basis_points"] = share
 			return record("REJECT", []string{"migration_canary_too_large"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
+		}
+		// A weighted plan publishes only the routes that are ready. Without
+		// the baseline's route the canary would take all traffic, so it waits
+		// until the baseline is routed (the endpoint serves on it alone) and
+		// ready.
+		ready, readyErr := migrationBindingReady(ctx, s, tenant, external)
+		if readyErr != nil {
+			return domain.EndpointReleaseGuardEvaluation{}, true, fmt.Errorf("%w: %v", ErrMigrationRead, readyErr)
+		}
+		if resolved.Endpoint.ObservedState != "serving" || !ready {
+			topology["endpoint_state"] = resolved.Endpoint.ObservedState
+			return record("REJECT", []string{"migration_canary_baseline_not_routed"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
 		}
 		// The owned deployment has served nothing on this endpoint yet. The
 		// signed quality verdict admits a canary of at most 5%; its traffic
@@ -353,13 +481,37 @@ func (s *Store) StageMigration(ctx context.Context, tenant, endpointName, step, 
 		if active.MigrationVerdictID == "" {
 			return stage, fmt.Errorf("%w: the endpoint is not on a migration plan", ErrConflict)
 		}
-		baselineID := s.migrationBaselines(ctx, tenant, resolved)(active)
+		baselineOf, readErr := s.migrationBaselines(ctx, tenant, resolved)
+		baselineID := baselineOf(active)
+		if err = readErr(); err != nil {
+			return stage, fmt.Errorf("%w: read the migration verdict: %v", ErrMigrationRead, err)
+		}
 		if baselineID == "" {
 			return stage, fmt.Errorf("%w: the migration plan names no baseline to roll back to", ErrConflict)
 		}
 		plan = domain.ServingPlan{EndpointID: resolved.Endpoint.ID, RoutingPolicy: "manual", Bindings: []domain.ServingPlanBinding{{BindingID: baselineID, Priority: 0, Weight: 100}}}
+	case MigrationStepFinish:
+		active := resolved.ActivePlan
+		if active.MigrationVerdictID == "" || active.RoutingPolicy != "primary-fallback" {
+			return stage, fmt.Errorf("%w: the endpoint is not on a migration's primary step", ErrConflict)
+		}
+		baselineOf, readErr := s.migrationBaselines(ctx, tenant, resolved)
+		baselineID := baselineOf(active)
+		if err = readErr(); err != nil {
+			return stage, fmt.Errorf("%w: read the migration verdict: %v", ErrMigrationRead, err)
+		}
+		ownedID := ""
+		for _, planned := range active.Bindings {
+			if planned.BindingID != baselineID {
+				ownedID = planned.BindingID
+			}
+		}
+		if baselineID == "" || ownedID == "" || len(active.Bindings) != 2 {
+			return stage, fmt.Errorf("%w: the migration plan names no baseline and owned deployment", ErrConflict)
+		}
+		plan = domain.ServingPlan{EndpointID: resolved.Endpoint.ID, RoutingPolicy: "manual", Bindings: []domain.ServingPlanBinding{{BindingID: ownedID, Priority: 0, Weight: 100}}}
 	default:
-		return stage, errors.New("step must be canary, primary, or rollback")
+		return stage, errors.New("step must be canary, primary, rollback, or finish")
 	}
 	if plan, err = s.findOrCreatePlan(ctx, tenant, resolved, plan); err != nil {
 		return stage, err

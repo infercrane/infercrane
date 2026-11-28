@@ -122,9 +122,9 @@ func loadCurrentAPI(ctx context.Context, store Store, tenant string, campaign do
 		return current, fmt.Errorf("read the current API: %w", err)
 	}
 	// An open model the endpoint serves has no rate card, so its cost stays
-	// unknown in the report.
-	current.BindingID, current.Model = baseline.Binding.ID, baseline.Target.UpstreamModel
-	if baseline.Binding.Kind == "deployment" {
+	// unknown in the report, which says so.
+	current.BindingID, current.Model, current.BindingKind = baseline.Binding.ID, baseline.Target.UpstreamModel, baseline.Binding.Kind
+	if baseline.Binding.Kind == BaselineKindDeployment {
 		current.Model = baseline.Spec.Model
 	}
 	if current.RateCard, err = reader.BindingRateCard(ctx, tenant, baseline.Binding.ID); err != nil {

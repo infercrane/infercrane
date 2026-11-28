@@ -183,8 +183,8 @@ See [The proof](#the-proof). Nothing switches without a signed PASS.
 |---|---|---|
 | canary | weighted: the student at most 5%, the current model the rest | The signed PASS for that student's revision |
 | primary | primary-fallback: the student first, the current model as fallback | Release Guard on the two bindings' requests from the canary |
-| retire | the student alone; the current model's deployment scaled to zero | The operator, after the hold period (default 7 days at primary with Release Guard healthy) |
-| rollback | the current model alone | Always; from retire, after the current model is started again |
+| retire | the student alone (`infercrane migrate finish`, built), then the current model's deployment scaled down by you | The operator, after primary while the student is ready (built); a hold period (default 7 days at primary with Release Guard healthy) is planned |
+| rollback | the current model alone | While the current model can still serve (built). After finish there is no rollback step: going back is a new migration |
 
 Savings begin at **retire**, when the large model's GPUs are released. Until then you pay for
 both. After retire, a scheduled check re-runs the graded set on new traffic; a BLOCK there raises a
@@ -289,7 +289,8 @@ cost after retire, which is measured, not estimated.
 1. **The rest of the open-model baseline for the Migration Proof.** A deployment you serve on the
    endpoint can be the baseline when the control plane reaches it (built). Still to build: a
    baseline served through the agent in your own cloud, its price from its GPU hours (its cost is
-   unknown today), and a **retire** step (today you scale it down yourself).
+   unknown today), and scaling the current model down after `migrate finish` (today you do that
+   yourself).
 2. **Capture in the agent's data plane**, shared with trained drafts, and the
    [Data area](/architecture/data-area).
 3. **Two Job specs and a trainer image**: teacher answers and fine-tuning, bounded like

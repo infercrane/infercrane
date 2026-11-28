@@ -175,6 +175,13 @@ func renderStyledReport(v optimizationreport.View, t theme) string {
 		b.WriteString("\n")
 	}
 	b.WriteString(renderOutcomeCards(v, t))
+	// With an open-model baseline the cards compare the new model's own
+	// setups, not the model served today; the note says so.
+	if v.ComparisonNote != "" {
+		for _, line := range wrapWords(v.ComparisonNote, t.width-2) {
+			b.WriteString("  " + t.muted(line) + "\n")
+		}
+	}
 	b.WriteString("\n" + t.section("How it was measured") + "\n")
 	names, values := make([]string, 0, len(v.Measurement)), make([]string, 0, len(v.Measurement))
 	nameWidth := 0
@@ -200,7 +207,11 @@ func renderStyledReport(v optimizationreport.View, t theme) string {
 		for _, signal := range v.Signals {
 			rows = append(rows, []string{signal.Name, signal.Stat, signal.Baseline, signal.Winner})
 		}
-		b.WriteString(t.table(2, []column{{header: "Signal", wrap: true}, {header: "Stat"}, {header: "Current", right: true}, {header: "Winner", right: true}}, rows, func(_, _ int, text string) string {
+		baselineHeader := "Current"
+		if v.ServedBaseline {
+			baselineHeader = "Starting"
+		}
+		b.WriteString(t.table(2, []column{{header: "Signal", wrap: true}, {header: "Stat"}, {header: baselineHeader, right: true}, {header: "Winner", right: true}}, rows, func(_, _ int, text string) string {
 			if text == "unknown" {
 				return t.muted(text)
 			}

@@ -41,6 +41,14 @@ func (s *Store) ScaleTo(ctx context.Context, deploymentID string, desired int) e
 	if desired < minReplicas || desired > maxReplicas {
 		return fmt.Errorf("desired replicas %d outside %d..%d", desired, minReplicas, maxReplicas)
 	}
+	if desired == 0 {
+		// A migration that would roll back to this deployment needs it serving.
+		if endpoint, guardErr := migrationRollbackEndpoint(ctx, tx, tenant, deploymentID); guardErr != nil {
+			return guardErr
+		} else if endpoint != "" {
+			return migrationRollbackTargetError(name, endpoint, "scaled to zero")
+		}
+	}
 	var existingDesired int
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE((request_json->>'desired_replicas')::integer,0) FROM operations WHERE resource_type='deployment' AND resource_name=? AND tenant_id=? AND kind=? AND status IN ('pending','leased','running','waiting','cancelling') ORDER BY created_at DESC LIMIT 1`, name, tenant, workflows.ScaleKind).Scan(&existingDesired)
 	if err == nil {

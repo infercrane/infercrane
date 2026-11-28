@@ -36,6 +36,7 @@ type migrationProofStore interface {
 	BindingQualityEvidence(context.Context, string, string, int) ([]domain.BindingQualityEvidence, error)
 	MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error)
 	StageMigration(context.Context, string, string, string, string, int, time.Duration) (store.MigrationStage, error)
+	MigrationBindingReady(context.Context, string, domain.BackendBinding) (bool, error)
 	QualityEvalSet(context.Context, string, string) (domain.QualityEvalSet, error)
 	RecordRequest(context.Context, domain.InferenceRecord) error
 }
@@ -398,6 +399,10 @@ func (a API) stageEndpointMigration(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
 	stage, err := proofStore.StageMigration(r.Context(), actor.TenantID, r.PathValue("name"), request.Step, strings.TrimSpace(request.VerdictID), request.CanaryBasisPoints, time.Duration(request.WindowSeconds)*time.Second)
+	if errors.Is(err, store.ErrMigrationRead) {
+		writeError(w, http.StatusInternalServerError, "internal", "the migration's state could not be read")
+		return
+	}
 	if writeEndpointMutationError(w, err) {
 		return
 	}
@@ -452,6 +457,19 @@ func (a API) validMigrationCampaign(w http.ResponseWriter, r *http.Request, tena
 	case binding.Kind == "deployment" && input.QualityCheck == optimizer.QualityCheckCustomer:
 		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_customer_evidence", "a migration from an open model you serve is checked by InferCrane's graded check; your own evaluator's results for it are not supported yet")
 		return false
+	}
+	if binding.Kind == "deployment" {
+		// The graded check asks a ready replica of the baseline; without one
+		// every setup would end "reference unavailable" after it was paid for.
+		ready, readyErr := proofStore.MigrationBindingReady(r.Context(), tenant, binding)
+		if readyErr != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "the baseline's replicas could not be read")
+			return false
+		}
+		if !ready {
+			writeError(w, http.StatusUnprocessableEntity, "migration_baseline_not_serving", "the baseline deployment has no ready replica to answer the graded check; start the run when it serves")
+			return false
+		}
 	}
 	digest := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(input.WorkloadFingerprint)), "sha256:")
 	trace, err := proofStore.ReplayTraceByDigest(r.Context(), tenant, digest)

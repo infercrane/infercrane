@@ -15,7 +15,7 @@ import (
 	"github.com/infercrane/infercrane/internal/config"
 )
 
-const migrateUsage = "usage: infercrane migrate capture ENDPOINT [--binding NAME] | migrate price ENDPOINT BINDING --authority list_price|contract --input-usd N --output-usd N [--cached-input-usd N] --valid-until DATE | migrate verdicts RUN | migrate canary ENDPOINT --verdict ID | migrate primary ENDPOINT | migrate rollback ENDPOINT"
+const migrateUsage = "usage: infercrane migrate capture ENDPOINT [--binding NAME] | migrate price ENDPOINT BINDING --authority list_price|contract --input-usd N --output-usd N [--cached-input-usd N] --valid-until DATE | migrate verdicts RUN | migrate canary ENDPOINT --verdict ID | migrate primary ENDPOINT | migrate rollback ENDPOINT | migrate finish ENDPOINT"
 
 // migrateCommand runs the migration Proof from a baseline, a closed API or a
 // deployment the endpoint serves: capture its traffic, record a closed API's
@@ -111,7 +111,7 @@ func migrateCommand(ctx context.Context, cfg config.Config, args []string) error
 			fmt.Printf("%v  %v  setup %v  current API %v  setup %v\n", item["id"], item["verdict"], item["candidate_id"], scoreText(item["reference_score"]), scoreText(item["candidate_score"]))
 		}
 		return nil
-	case "canary", "primary", "rollback":
+	case "canary", "primary", "rollback", "finish":
 		body := map[string]any{"step": action}
 		if action == "canary" {
 			if *verdict == "" {
@@ -158,6 +158,7 @@ var migrationStepWords = map[string]string{
 	"canary":   "the canary",
 	"primary":  "your deployment first, the baseline as fallback",
 	"rollback": "the baseline alone",
+	"finish":   "your deployment alone; the migration is finished and rollback has ended",
 }
 
 func rateCardBody(authority, input, cached, output, validUntil, source string) (map[string]any, error) {

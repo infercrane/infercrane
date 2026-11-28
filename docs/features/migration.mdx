@@ -150,16 +150,25 @@ Anything missing stays in the report's `unknown` list with the reason.
 infercrane migrate verdicts RUN            # the signed PASS verdict of the setup to switch to
 infercrane migrate canary support-bot --verdict VERDICT_ID
 infercrane migrate primary support-bot     # after the canary has served enough traffic
-infercrane migrate rollback support-bot    # at any time
+infercrane migrate rollback support-bot    # while the baseline can still serve
+infercrane migrate finish support-bot      # your deployment alone; rollback ends
 ```
 
 Approving the run's winner with `infercrane optimize activate` takes the canary step for you.
 
 | Step | Plan | Admitted on |
 |---|---|---|
-| canary | weighted: your deployment at most 5%, the closed API the rest | the signed PASS verdict for that deployment's active revision |
-| primary | primary-fallback: your deployment first, the closed API as fallback | endpoint Release Guard comparing the two bindings' requests from the canary |
-| rollback | the closed API alone | always |
+| canary | weighted: your deployment at most 5%, the baseline the rest | the signed PASS verdict for that deployment's active revision, while the endpoint serves on the baseline and the baseline is ready |
+| primary | primary-fallback: your deployment first, the baseline as fallback | endpoint Release Guard comparing the two bindings' requests from the canary |
+| rollback | the baseline alone | while the baseline is ready: a healthy closed-API target, or a ready replica of the deployment |
+| finish | your deployment alone | after primary, while your deployment is ready. The baseline stops being a fallback and rollback ends |
+
+The canary waits for a routed, ready baseline. A weighted plan publishes only the routes that are
+ready, so without the baseline's route the canary would take all of the endpoint's traffic.
+
+Rollback is refused when the baseline cannot serve, and traffic stays where it is. While a migration
+plan can roll back to a deployment, deleting that deployment or scaling it to zero is refused; finish
+the migration first.
 
 The canary interleaves: at 5% it sends one request in every 20 to your deployment, not a first
 run of requests.
@@ -197,11 +206,15 @@ Everything above applies, with these differences:
   shown as usual.
 - **The switch moves between the two deployments.** The canary sends at most 5% to the new model and
   the rest to the current one; primary makes the new model first and keeps the current model as the
-  fallback; rollback returns to the current model alone. The verdict names the baseline binding it
-  judged, and a plan is admitted only between that binding and the judged revision.
+  fallback; rollback returns to the current model alone while it can still serve. The verdict names
+  the baseline binding it judged and the revision of the current model that answered. A plan is
+  admitted only between that binding and the judged revision of the new model, and only while the
+  current model still serves the revision that was judged: after a new revision there, run a new
+  Proof.
 - **Retiring the current model is yours.** InferCrane does not scale it down. When the new model has
-  served as primary for as long as you want, scale the old deployment down yourself; until then you
-  pay for both.
+  served as primary for as long as you want, run `infercrane migrate finish` and then scale the old
+  deployment down or delete it. Finishing ends the rollback path. Until then you pay for both, and
+  deleting the current model or scaling it to zero is refused.
 - **InferCrane's graded check only.** Your own evaluator's results (`--quality-check
   customer_evidence`) are not accepted for an open-model baseline yet.
 

@@ -75,6 +75,10 @@ func newMigrationFixture(t *testing.T, ctx context.Context, s *Store) migrationF
 	if err = s.SetEndpointPlan(ctx, "global", f.endpoint.Name, f.closedPlan.ID, "active"); err != nil {
 		t.Fatal(err)
 	}
+	// Reconcile has published the endpoint's route.
+	if err = s.SetEndpointState(ctx, "global", f.endpoint.ID, "serving"); err != nil {
+		t.Fatal(err)
+	}
 	f.campaign, _, err = s.CreateOptimizationCampaign(ctx, domain.OptimizationCampaign{TenantID: "global", IdempotencyKey: "migration-" + f.suffix, InputDigest: strings.Repeat("9", 64), ModelIdentity: "Qwen/Qwen3-0.6B", Objective: "interactive", Source: "fixture", Intent: optimizationcampaign.IntentNewEndpoint, ProposalJSON: `{"schema_version":"infercrane.optimizer.proposal/v1"}`}, []domain.OptimizationCandidateRun{{ProposalCandidateID: strings.Repeat("8", 64), Rank: 1, EvidenceState: "unmeasured", DeploymentSpecJSON: `{"name":"qwen"}`, PredictedEvidenceJSON: `{}`, ActualEvidenceJSON: `{}`}})
 	if err != nil {
 		t.Fatal(err)
@@ -98,13 +102,26 @@ func (f migrationFixture) verdictAgainst(t *testing.T, ctx context.Context, s *S
 	return stored
 }
 
+// recordVerdict signs a verdict as the graded check does: an open-model
+// baseline is pinned to the revision its deployment serves now.
 func (f migrationFixture) recordVerdict(t *testing.T, ctx context.Context, s *Store, baseline domain.BackendBinding, outcome, revision string) (domain.MigrationQualityVerdict, error) {
+	t.Helper()
+	pinDeployment, pinRevision := "", ""
+	if baseline.Kind == "deployment" {
+		if err := s.QueryRowContext(ctx, `SELECT id,COALESCE(active_revision_id,'') FROM deployments WHERE id=?`, baseline.DeploymentID).Scan(&pinDeployment, &pinRevision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f.recordPinnedVerdict(t, ctx, s, baseline, outcome, revision, pinDeployment, pinRevision)
+}
+
+func (f migrationFixture) recordPinnedVerdict(t *testing.T, ctx context.Context, s *Store, baseline domain.BackendBinding, outcome, revision, pinDeployment, pinRevision string) (domain.MigrationQualityVerdict, error) {
 	t.Helper()
 	_, key, err := passport.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := qualityevidence.MigrationVerdict{Schema: qualityevidence.MigrationVerdictSchema, CampaignID: f.campaign.ID, Endpoint: f.endpoint.Name, BindingID: baseline.ID, CandidateDeployment: f.deployment.Name, CandidateRevisionID: revision, ReferenceEvidenceDigest: "sha256:" + strings.Repeat("a", 64), CandidateEvidenceDigest: "sha256:" + strings.Repeat("b", 64), Suite: "support", SuiteVersion: "1@sha256:x", Evaluator: "infercrane-graded", EvaluatorVersion: "1", MarginPercent: 5, Verdict: outcome, Code: "fixture", CandidateScore: 0.9, EvaluatedAt: time.Now().UTC().Truncate(time.Second)}
+	payload := qualityevidence.MigrationVerdict{Schema: qualityevidence.MigrationVerdictSchema, CampaignID: f.campaign.ID, Endpoint: f.endpoint.Name, BindingID: baseline.ID, BaselineDeploymentID: pinDeployment, BaselineRevisionID: pinRevision, CandidateDeployment: f.deployment.Name, CandidateRevisionID: revision, ReferenceEvidenceDigest: "sha256:" + strings.Repeat("a", 64), CandidateEvidenceDigest: "sha256:" + strings.Repeat("b", 64), Suite: "support", SuiteVersion: "1@sha256:x", Evaluator: "infercrane-graded", EvaluatorVersion: "1", MarginPercent: 5, Verdict: outcome, Code: "fixture", CandidateScore: 0.9, EvaluatedAt: time.Now().UTC().Truncate(time.Second)}
 	envelope, err := passport.Sign(payload, key)
 	if err != nil {
 		t.Fatal(err)

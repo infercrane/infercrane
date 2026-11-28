@@ -91,6 +91,11 @@ func (c MigrationQualityCheck) CheckMigration(ctx context.Context, campaign doma
 		return MigrationResult{}, fmt.Errorf("resolve the migration baseline: %w", err)
 	}
 	resolved, binding := baseline.Endpoint, baseline.Binding
+	if binding.Kind == "deployment" && customer != nil {
+		// An open-model baseline is judged only by the graded check: no
+		// customer evidence for it is accepted, so this would wait forever.
+		return MigrationResult{}, operations.Permanent("migration_baseline_customer_evidence", errors.New("this candidate revision has your own signed evaluation, which cannot be compared with an open-model baseline: InferCrane's graded check judges that migration; start the run on a revision without your evaluation attached, or migrate from a closed API"))
+	}
 	if verdict, found, verdictErr := c.recordedVerdict(ctx, campaign, candidate, binding.ID, customer); verdictErr != nil || found {
 		return verdict, verdictErr
 	}
@@ -221,7 +226,13 @@ func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domai
 	if err != nil {
 		return MigrationResult{}, err
 	}
-	return c.recordVerdict(ctx, campaign, candidate, migration, resolved, binding, referenceEnvelope.Digest, evidence, verdict)
+	pinned := domain.MigrationBaseline{Endpoint: resolved, Binding: binding}
+	if binding.Kind == "deployment" {
+		// The verdict names the revision that answered, so a later revision
+		// on the baseline needs a new Proof.
+		pinned.Deployment = domain.Deployment{ID: baseline.Deployment.ID, ActiveRevisionID: baseline.Deployment.ActiveRevisionID}
+	}
+	return c.recordVerdict(ctx, campaign, candidate, migration, pinned, referenceEnvelope.Digest, evidence, verdict)
 }
 
 // customerVerdict compares the customer's signed evidence for the candidate
@@ -249,7 +260,7 @@ func (c MigrationQualityCheck) customerVerdict(ctx context.Context, campaign dom
 			continue
 		}
 		verdict := qualitycheck.MigrationVerdict(referencePayload, candidatePayload, migration.MaxQualityRegressionPercent)
-		return c.recordVerdict(ctx, campaign, candidate, migration, resolved, binding, row.PayloadDigest, *customer, verdict)
+		return c.recordVerdict(ctx, campaign, candidate, migration, domain.MigrationBaseline{Endpoint: resolved, Binding: binding}, row.PayloadDigest, *customer, verdict)
 	}
 	return MigrationResult{}, ErrMigrationEvidencePending
 }
@@ -258,9 +269,11 @@ func (c MigrationQualityCheck) customerVerdict(ctx context.Context, campaign dom
 // verdict needs, for the candidate or for the closed API, is not attached yet.
 var ErrMigrationEvidencePending = errors.New("attach signed evaluations of the candidate revision and of the closed API (binding:<id>) from the same suite")
 
-func (c MigrationQualityCheck) recordVerdict(ctx context.Context, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, migration optimizer.MigrationBaseline, resolved domain.ResolvedEndpoint, binding domain.BackendBinding, referenceDigest string, evidence domain.QualityEvidence, eval releaseguard.QualityEval) (MigrationResult, error) {
+func (c MigrationQualityCheck) recordVerdict(ctx context.Context, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, migration optimizer.MigrationBaseline, baseline domain.MigrationBaseline, referenceDigest string, evidence domain.QualityEvidence, eval releaseguard.QualityEval) (MigrationResult, error) {
+	resolved, binding := baseline.Endpoint, baseline.Binding
 	payload := qualityevidence.MigrationVerdict{
 		Schema: qualityevidence.MigrationVerdictSchema, CampaignID: campaign.ID, Endpoint: resolved.Endpoint.Name, BindingID: binding.ID,
+		BaselineDeploymentID: baseline.Deployment.ID, BaselineRevisionID: baseline.Deployment.ActiveRevisionID,
 		CandidateDeployment: candidate.DeploymentName, CandidateRevisionID: candidate.RevisionID,
 		ReferenceEvidenceDigest: referenceDigest, CandidateEvidenceDigest: evidence.PayloadDigest,
 		Suite: evidence.Suite, SuiteVersion: evidence.SuiteVersion, Evaluator: evidence.Evaluator, EvaluatorVersion: evidence.EvaluatorVersion,

@@ -108,7 +108,7 @@ type Report struct {
 	Noise                Noise    `json:"noise"`
 	Monthly              Monthly  `json:"monthly"`
 	// CurrentAPI is set for a migration campaign: the closed API the setups
-	// would replace.
+	// would replace, or the open model the endpoint already serves.
 	CurrentAPI *CurrentAPI       `json:"current_api,omitempty"`
 	Workload   Workload          `json:"workload"`
 	Candidates []CandidateResult `json:"candidates"`
@@ -401,7 +401,8 @@ type Evidence struct {
 	// one and was found. ReplayReason says why it is absent.
 	Replay       *domain.ReplayTrace
 	ReplayReason string
-	// CurrentAPI is the closed API of a migration campaign; nil otherwise.
+	// CurrentAPI is the baseline of a migration campaign: a closed API, or an
+	// open model the endpoint already serves; nil otherwise.
 	CurrentAPI *CurrentAPIEvidence
 	// ManagedCompute says the control plane sells managed compute (InferCrane
 	// Cloud). A setup it measured without the tenant's own compute connection

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/operations"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
@@ -173,6 +174,10 @@ func TestMigrationCheckPassesACandidateThatAnswersLikeTheClosedAPI(t *testing.T)
 	if err != nil || payload.CandidateEvidenceDigest != candidate.PayloadDigest || payload.ReferenceEvidenceDigest != run.store.closed[0].PayloadDigest || payload.Bootstrap == nil {
 		t.Fatalf("signed verdict = %+v err=%v", payload, err)
 	}
+	// A closed API is named by its binding alone, as before.
+	if payload.BaselineDeploymentID != "" || strings.Contains(verdict.PayloadJSON, "baseline_") {
+		t.Fatalf("a closed-API verdict names a baseline deployment: %s", verdict.PayloadJSON)
+	}
 
 	// A retry adopts the signed verdict instead of asking again.
 	calls := run.completer.calls
@@ -284,11 +289,42 @@ func TestMigrationCheckAsksAnOpenModelYouServeAsTheBaseline(t *testing.T) {
 	if run.completer.keys[baselineSubject] != "worker-key" || run.completer.dialects[baselineSubject] != qualitycheck.DialectModelServer {
 		t.Fatalf("the baseline must be asked as a model server with its replica's credential: keys=%v dialects=%v", run.completer.keys, run.completer.dialects)
 	}
-	if verdict := run.store.verdicts[0]; verdict.Verdict != releaseguard.QualityPass || verdict.BindingID != "binding-2" {
+	verdict := run.store.verdicts[0]
+	if verdict.Verdict != releaseguard.QualityPass || verdict.BindingID != "binding-2" {
 		t.Fatalf("verdict = %+v", verdict)
+	}
+	// The verdict names the revision of the current model that answered.
+	payload, err := qualityevidence.DecodeMigrationVerdict(passport.Envelope{PayloadJSON: verdict.PayloadJSON, Digest: verdict.PayloadDigest, Signature: verdict.Signature, PublicKey: verdict.PublicKey, Algorithm: verdict.Algorithm, KeyID: verdict.KeyID})
+	if err != nil || payload.BaselineDeploymentID != "dep-big" || payload.BaselineRevisionID != "rev-big" {
+		t.Fatalf("signed verdict = %+v err=%v", payload, err)
 	}
 	if len(run.store.closed) != 1 || run.store.closed[0].Source != domain.QualityEvidenceSourceInferCrane {
 		t.Fatalf("baseline evidence = %+v", run.store.closed)
+	}
+}
+
+// An open-model baseline is judged by the graded check only. Your own signed
+// evaluation of the candidate revision cannot be compared with it, so the
+// check ends with a code that says so instead of waiting for evidence the
+// baseline never accepts.
+func TestMigrationFromAnOpenModelRefusesCustomerEvidenceInsteadOfWaiting(t *testing.T) {
+	run := newMigrationCampaign(t, "", func(p qualitycheck.Prompt) string { return p.Expected[0] })
+	run.store.binding = domain.BackendBinding{ID: "binding-2", Name: "primary", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: "lifecycle-managed"}
+	run.store.deployment = domain.Deployment{ID: "dep-big", Name: "qwen-32b", ActiveRevisionID: "rev-big"}
+	run.store.spec = domain.DeploymentRevisionSpec{Model: "Qwen/Qwen3-32B"}
+	scores := make([]float64, 40)
+	for i := range scores {
+		scores[i] = 1
+	}
+	_, key, _ := passport.GenerateKey()
+	payload := qualityevidence.Payload{Schema: qualityevidence.Schema, Deployment: "qwen-opt-fast", RevisionID: "rev-fast", Suite: "support", SuiteVersion: "7", Evaluator: "acme-eval", EvaluatorVersion: "3", Score: 1, Passed: true, SampleCount: 40, ArtifactDigest: "sha256:" + strings.Repeat("e", 64), EvaluatedAt: time.Now().UTC().Truncate(time.Second), Distribution: &qualityevidence.Distribution{Schema: qualityevidence.DistributionSchema, Kind: "paired_scores", PairingDigest: "sha256:" + strings.Repeat("d", 64), Scores: scores}}
+	row, _ := qualityevidence.Record(payload, signedPayload(t, key, payload))
+	row.ID, row.Source = "customer-1", domain.QualityEvidenceSourceCustomer
+	run.store.evidence = map[string][]domain.QualityEvidence{"qwen-opt-fast": {row}}
+	validated, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate)
+	var failure operations.Failure
+	if !errors.As(err, &failure) || failure.Code != "migration_baseline_customer_evidence" || failure.Retryable || errors.Is(err, ErrMigrationEvidencePending) || validated.Passed || len(run.store.verdicts) != 0 {
+		t.Fatalf("validation = %+v err=%v", validated, err)
 	}
 }
 
