@@ -4991,7 +4991,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	for kind, handler := range workflows.RolloutHandlers(s) {
 		handlers[kind] = handler
 	}
-	for kind, handler := range workflows.ReleaseGuardHandlers(s) {
+	for kind, handler := range workflows.ReleaseGuardHandlers(s, cfg.ManagedDeploymentsEnabled) {
 		handlers[kind] = handler
 	}
 	capacity := provision.RunPodAvailability{APIKey: cfg.RunPodAPIKey}

@@ -104,14 +104,19 @@ Cost metadata names where its price came from in `price_origin`: `tenant_recorde
 you recorded, `tenant_connection` for an optimization run's quote through your own compute connection,
 and `operator_catalog` for a quote from the control plane operator's price catalog. No InferCrane price
 is served. On a control plane that sells managed compute (`INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED=true`,
-InferCrane Cloud), an `operator_catalog` price is InferCrane's, so every reader of the benchmark sees
-`{"available": false, "withheld": "infercrane_rate", "reason": "priced at InferCrane's rate, not shown"}`
-instead: the benchmark history, inference passports (left out before signing, so they verify), the
-Inference Lab (which then neither ranks on nor limits with that price), recommendations (a
-`max_hourly_cost` limit reads `trustworthy_hourly_cost` missing), and the FinOps report's benchmark
-fallback. A row recorded before `price_origin` counts as `tenant_recorded` when its evidence class is
-`measured`, and as `operator_catalog` otherwise. Your own prices, and every price on a self-hosted
-control plane, are served as recorded. Optimization run reports follow the same rule
+InferCrane Cloud), an `operator_catalog` price is InferCrane's. The rule fails closed: cost metadata is
+served as recorded only when it is a JSON object whose price is yours, or that carries no price at all
+(no `hourly`, `source`, `resource` or other key that could hold one). Anything else, including
+metadata that does not parse, reaches every reader as
+`{"available": false, "withheld": "infercrane_rate", "reason": "priced at InferCrane's rate, not shown"}`.
+Those readers are the benchmark history, inference passports (left out before signing, so they verify),
+the Inference Lab (which then neither ranks on nor limits with that price), recommendations (a
+`max_hourly_cost` limit reads `trustworthy_hourly_cost` missing), the FinOps report's benchmark
+fallback, and an optimization run's candidate evidence (`actual_evidence.cost`). The [Release
+Guard](/features/release-guard) leaves the price out of its comparison too. A row recorded before
+`price_origin` counts as `tenant_recorded` when its evidence class is `measured`, and as
+`operator_catalog` otherwise. Your own prices, and every price on a self-hosted control plane, are
+served as recorded. Optimization run reports follow the same rule
 ([Runs on InferCrane's managed compute](/features/optimization#runs-on-infercrane%E2%80%99s-managed-compute)).
 
 ## What “fast” means

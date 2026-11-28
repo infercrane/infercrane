@@ -1,6 +1,7 @@
 package controlapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -128,6 +129,48 @@ func TestRecommendationsLeaveInferCranesRateOut(t *testing.T) {
 		unchecked := strings.Contains(body, "trustworthy_hourly_cost")
 		if states == managed || unchecked != managed {
 			t.Fatalf("managed=%v: states the rate %v, cost limit unchecked %v: %s", managed, states, unchecked, body)
+		}
+	}
+}
+
+// guardEvaluationStore serves recorded Release Guard evaluations.
+type guardEvaluationStore struct {
+	*fakeStore
+	evaluations []domain.ReleaseGuardEvaluation
+}
+
+func (s *guardEvaluationStore) ReleaseGuardEvaluations(context.Context, string, string, int) ([]domain.ReleaseGuardEvaluation, error) {
+	return s.evaluations, nil
+}
+
+// A benchmark's price is also copied into a campaign candidate's measured
+// evidence and into the Release Guard's comparison of two revisions. Both
+// serve InferCrane's rate only off a managed control plane; the tenant's own
+// price, the measurements, the percentage and the decision always stay.
+func TestCopiesOfABenchmarkPriceWithholdInferCranesRate(t *testing.T) {
+	evidence := `{"benchmark_id":"bench-operator","ttft_p95_ms":180,"cost":{"available":true,"hourly":0.83,"source":"https://api.runpod.io/graphql","price_origin":"operator_catalog"}}`
+	campaign := domain.OptimizationCampaign{ID: "campaign-1", Candidates: []domain.OptimizationCandidateRun{{ID: "candidate-1", DeploymentSpecJSON: `{}`, PredictedEvidenceJSON: `{}`, ActualEvidenceJSON: evidence}}}
+	metrics := `{"active":{"requests":100,"sourced_hourly_cost":0.44,"sourced_hourly_cost_origin":"tenant_recorded"},"candidate":{"requests":100,"sourced_hourly_cost":0.83,"sourced_hourly_cost_origin":"operator_catalog"}}`
+	reasons := `[{"code":"cost_regression","metric":"sourced_hourly_cost","active":0.44,"candidate":0.83,"limit":10,"message":"Candidate sourced cost regression 88.6% exceeds policy"}]`
+	for _, managed := range []bool{false, true} {
+		policy := managedbilling.DeploymentPolicy{Enabled: managed}
+		states := func(body string) bool {
+			return strings.Contains(body, "0.83") || strings.Contains(body, "api.runpod.io")
+		}
+
+		served, err := json.Marshal(optimizationCampaignResponse((API{ManagedDeployments: policy}).servedCampaign(campaign), campaignQualityInputs{}))
+		if err != nil || states(string(served)) != !managed || !strings.Contains(string(served), `"ttft_p95_ms":180`) || campaign.Candidates[0].ActualEvidenceJSON != evidence {
+			t.Fatalf("managed=%v campaign: %v %s", managed, err, served)
+		}
+
+		store := &guardEvaluationStore{fakeStore: &fakeStore{resolved: domain.ResolvedDeployment{Deployment: domain.Deployment{ID: "deployment", Name: "qwen"}}}, evaluations: []domain.ReleaseGuardEvaluation{{ID: "guard-1", Decision: "REJECT", MetricsJSON: metrics, ReasonCodesJSON: reasons, PolicyJSON: `{}`}}}
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/qwen", nil)
+		request.Header.Set("Authorization", "Bearer secret")
+		response := httptest.NewRecorder()
+		(API{Store: store, APIKey: "secret", ManagedDeployments: policy}).Handler().ServeHTTP(response, request)
+		body := response.Body.String()
+		if response.Code != http.StatusOK || states(body) != !managed || !strings.Contains(body, `"sourced_hourly_cost":0.44`) || !strings.Contains(body, "88.6%") || !strings.Contains(body, `"decision":"REJECT"`) || strings.Contains(body, pricewithheld.Marker) != managed {
+			t.Fatalf("managed=%v deployment: %d %s", managed, response.Code, body)
 		}
 	}
 }

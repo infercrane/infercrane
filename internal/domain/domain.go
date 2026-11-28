@@ -890,19 +890,23 @@ type RevisionMetrics struct {
 	// OutputTokensPerSecond is, for request telemetry, the median successful
 	// request's output tokens per second of request time, so revisions that
 	// serve different shares of traffic compare on speed, not demand.
-	OutputTokensPerSecond *float64  `json:"output_tokens_per_second"`
-	SourcedHourlyCost     *float64  `json:"sourced_hourly_cost,omitempty"`
-	Compatible            *bool     `json:"compatible,omitempty"`
-	CompatibilityEvidence string    `json:"compatibility_evidence,omitempty"`
-	SyntheticValidation   bool      `json:"synthetic_validation"`
-	QualityScore          *float64  `json:"quality_score,omitempty"`
-	QualityPassed         *bool     `json:"quality_passed,omitempty"`
-	QualityComparable     *bool     `json:"quality_comparable,omitempty"`
-	QualityEvidenceID     string    `json:"quality_evidence_id,omitempty"`
-	QualitySuite          string    `json:"quality_suite,omitempty"`
-	QualitySampleCount    int       `json:"quality_sample_count,omitempty"`
-	QualityPairingDigest  string    `json:"quality_pairing_digest,omitempty"`
-	QualityScores         []float64 `json:"quality_scores,omitempty"`
+	OutputTokensPerSecond *float64 `json:"output_tokens_per_second"`
+	SourcedHourlyCost     *float64 `json:"sourced_hourly_cost,omitempty"`
+	// SourcedHourlyCostOrigin is where that price came from (pricewithheld
+	// origins), so a reader that may not see InferCrane's rate is served only
+	// the tenant's own.
+	SourcedHourlyCostOrigin string    `json:"sourced_hourly_cost_origin,omitempty"`
+	Compatible              *bool     `json:"compatible,omitempty"`
+	CompatibilityEvidence   string    `json:"compatibility_evidence,omitempty"`
+	SyntheticValidation     bool      `json:"synthetic_validation"`
+	QualityScore            *float64  `json:"quality_score,omitempty"`
+	QualityPassed           *bool     `json:"quality_passed,omitempty"`
+	QualityComparable       *bool     `json:"quality_comparable,omitempty"`
+	QualityEvidenceID       string    `json:"quality_evidence_id,omitempty"`
+	QualitySuite            string    `json:"quality_suite,omitempty"`
+	QualitySampleCount      int       `json:"quality_sample_count,omitempty"`
+	QualityPairingDigest    string    `json:"quality_pairing_digest,omitempty"`
+	QualityScores           []float64 `json:"quality_scores,omitempty"`
 }
 
 // QualityEvalEvidence pairs the newest signed candidate evidence for one

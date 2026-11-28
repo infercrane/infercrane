@@ -76,6 +76,13 @@ validation, sourced cost regression, and a bounded post-promotion automatic roll
 evaluation snapshots the exact policy, active and candidate metrics, reason codes, and revision
 identities. Repeating an explanation therefore produces the same answer from stored evidence.
 
+Each side's sourced hourly cost records where its price came from (`sourced_hourly_cost_origin`). On
+a control plane that sells managed compute, a price that is not yours is InferCrane's rate, and no
+served evaluation states it. That covers the deployment view and the evaluate operation's result:
+the side shows `sourced_hourly_cost_withheld: infercrane_rate` instead, and a cost reason drops both
+dollar figures but keeps its percentage limit and message. An evaluation recorded before the origin
+counts as not yours. The decision is unchanged ([Benchmarking](/features/benchmarking)).
+
 `infercrane rollout inspect DEPLOYMENT` renders the latest persisted active/candidate comparison as
 a metric table and shows unavailable measurements explicitly. JSON output retains the complete
 policy, measurements, reason codes, revision identities, and evaluation timestamp.
