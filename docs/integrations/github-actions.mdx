@@ -135,9 +135,10 @@ instead of a comparison. Before anything is created, the gate asks the CLI what 
 upgrades, offline, and spends nothing until the answer is an upgrade:
 
 - A pull request that keeps the engine release and the model and changes nothing else is `skipped`.
+- One that names a new `runtime.version` but would run the same image fails the check, because the
+  new release would never run, and says which image to name.
 - One that changes something else instead fails the check with what it changes. Examples: an engine
-  argument, another engine, or a new `runtime.version` on the same image. Prove it with
-  `proof: change`.
+  argument, or another engine. Prove it with `proof: change`.
 - One that changes an upgrade together with something else fails the same way.
 
 `endpoint` measures the upgrade on your own servers: the InferCrane agent that serves the endpoint
