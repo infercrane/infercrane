@@ -893,3 +893,83 @@ func TestAgentRunSameNodeIsNotAFreshMachine(t *testing.T) {
 		}
 	}
 }
+
+// modelChangeRun is an upgrade Proof on the agent's endpoint that replaces
+// the live server's model with another one: the setup serves Qwen3.5-9B.
+func modelChangeRun(t *testing.T) agentRun {
+	t.Helper()
+	run := newAgentRun(t, "throughput")
+	run.declare(t)
+	var proposal optimizer.Proposal
+	if err := json.Unmarshal([]byte(run.store.campaign.ProposalJSON), &proposal); err != nil {
+		t.Fatal(err)
+	}
+	proposal.Upgrade = &optimizer.Upgrade{Kind: optimizer.UpgradeModel, From: "Qwen/Qwen3-8B@b968826d9c46dd6066d109eabc6255188de91218", To: "Qwen/Qwen3.5-9B@0123456789abcdef0123456789abcdef01234567"}
+	encoded, _ := json.Marshal(proposal)
+	run.store.campaign.ProposalJSON = string(encoded)
+	for index, candidate := range run.store.campaign.Candidates {
+		if candidate.ID != run.setup.ID {
+			continue
+		}
+		var draft optimizer.DeploymentDraft
+		if err := json.Unmarshal([]byte(candidate.DeploymentSpecJSON), &draft); err != nil {
+			t.Fatal(err)
+		}
+		draft.Model.ID, draft.Model.Revision = "Qwen/Qwen3.5-9B", "0123456789abcdef0123456789abcdef01234567"
+		spec, _ := json.Marshal(draft)
+		candidate.DeploymentSpecJSON = string(spec)
+		// The setup's identity is the spec the agent starts: fix it again.
+		provisioned, err := run.driver.Provision(t.Context(), candidate.ID, candidate, run.budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate.DeploymentName, candidate.RevisionID = provisioned.DeploymentName, provisioned.RevisionID
+		run.store.campaign.Candidates[index], run.setup = candidate, candidate
+	}
+	return run
+}
+
+// A model change on an agent's endpoint is judged on a task set: agreement
+// with the old model's answers cannot show the new model's answers held, so
+// it ends unknown, and task answers are read by the one-point rule.
+func TestAgentRunJudgesAModelChangeOnATaskSet(t *testing.T) {
+	agreement := modelChangeRun(t)
+	agreement.agent.answers = &agentprotocol.WindowAnswers{EvalSet: "default", EvalSetName: "infercrane-default", EvalSetVersion: "1", EvalSetDigest: "sha256:" + strings.Repeat("a", 64),
+		PairingDigest: "sha256:" + strings.Repeat("b", 64), Items: 2, CandidateScores: []float64{1, 1},
+		ResultDigest: "sha256:" + strings.Repeat("c", 64), EvaluatedAt: time.Now().UTC().Add(-time.Minute)}
+	if _, err := agreement.measure(t, agreement.setup.ID); err != nil {
+		t.Fatal(err)
+	}
+	validated, err := agreement.driver.Validate(t.Context(), agreement.setup.ID, agreement.store.candidate(agreement.setup.ID))
+	if err != nil || !validated.Inconclusive || validated.FailureCode != FailureQualityModelChangeNeedsTaskSet || validated.QualityEvidenceID != "" {
+		t.Fatalf("agreement only: %+v %v", validated, err)
+	}
+
+	for _, test := range []struct {
+		name         string
+		wrong        [2]int
+		passed       bool
+		inconclusive bool
+		code         string
+	}{
+		{"held", [2]int{0, 100}, true, false, ""},
+		{"three points worse", [2]int{0, 130}, false, false, FailureQualityRejected},
+	} {
+		run := modelChangeRun(t)
+		run.agent.answers = taskPair("sha256:"+strings.Repeat("a", 64), [2]int{0, 100}, test.wrong)
+		if _, err := run.measure(t, run.setup.ID); err != nil {
+			t.Fatal(err)
+		}
+		validated, err := run.driver.Validate(t.Context(), run.setup.ID, run.store.candidate(run.setup.ID))
+		if err != nil || validated.Passed != test.passed || validated.Inconclusive != test.inconclusive || validated.FailureCode != test.code {
+			t.Fatalf("%s: %+v %v", test.name, validated, err)
+		}
+		var distribution struct {
+			TaskRule string `json:"task_rule"`
+		}
+		_ = json.Unmarshal([]byte(run.store.evidence[validated.QualityEvidenceID].DistributionJSON), &distribution)
+		if distribution.TaskRule != qualitycheck.RuleHeld {
+			t.Fatalf("%s: a model change is read by the one-point rule, got %q", test.name, distribution.TaskRule)
+		}
+	}
+}

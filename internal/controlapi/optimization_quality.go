@@ -379,3 +379,28 @@ func (a API) deleteQualityEvalSet(w http.ResponseWriter, r *http.Request) {
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "quality_eval_set.delete", ResourceType: "quality_eval_set", ResourceName: digest, Outcome: "succeeded"})
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// validModelChangeTaskSet checks that a model-change upgrade Proof names an
+// uploaded task set: the replacement model's answers are judged on it, by the
+// rule for a setup that changes answers.
+func (a API) validModelChangeTaskSet(w http.ResponseWriter, r *http.Request, tenant, digest string) bool {
+	store, ok := a.Store.(qualityEvalSetStore)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "capability_unavailable", "eval set storage is not configured")
+		return false
+	}
+	stored, err := store.QualityEvalSet(r.Context(), tenant, digest)
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_not_found", "upload the task set before proving a model change: infercrane evaluation set upload FILE")
+		return false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "quality eval set could not be read")
+		return false
+	}
+	if set, decodeErr := qualitycheck.DecodeEvalSet([]byte(stored.Body)); decodeErr != nil || !set.Task() {
+		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_not_task_set", "a model change is proved on a task set: an eval set with grading answer_line and one expected answer per item")
+		return false
+	}
+	return true
+}

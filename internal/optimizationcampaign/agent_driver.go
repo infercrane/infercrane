@@ -783,6 +783,11 @@ func (d AgentDriver) Validate(ctx context.Context, candidateID string, candidate
 		}
 		return ValidationResult{Inconclusive: true, FailureCode: code}, nil
 	}
+	// A model change is judged on a task set; the agent's answers say which
+	// kind of eval set it asked.
+	if modelChange(campaign, candidate) && answers.Grading != qualitycheck.GradingAnswerLine {
+		return ValidationResult{Inconclusive: true, FailureCode: FailureQualityModelChangeNeedsTaskSet}, nil
+	}
 	reference := AgentServerID(campaign.AgentID, campaign.TargetEndpoint)
 	set := qualitycheck.RemoteSet(answers.EvalSetName, answers.EvalSetVersion, answers.EvalSetDigest, answers.Grading, answers.PairingDigest)
 	var options []qualitycheck.CompareOption
