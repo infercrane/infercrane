@@ -335,3 +335,11 @@ func isForeignKeyViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
+
+// isIntegrityViolation reports a row PostgreSQL refused under one of its
+// integrity constraints (SQLSTATE class 23: not null, foreign key, unique,
+// check, exclusion). The same row is refused again on a retry.
+func isIntegrityViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "23")
+}
