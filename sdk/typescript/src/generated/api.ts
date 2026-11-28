@@ -623,6 +623,26 @@ export class ControlApi {
     return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
   }
 
+  registerDataset(body: JsonValue): Promise<Record<string, JsonValue>> {
+    const requestPath = '/datasets';
+    return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
+  listDatasets(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/datasets';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  getDataset(digest: string): Promise<Record<string, JsonValue>> {
+    const requestPath = `/datasets/${encodeURIComponent(digest)}`;
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  deleteDataset(digest: string): Promise<void> {
+    const requestPath = `/datasets/${encodeURIComponent(digest)}`;
+    return this.transport.request('DELETE', requestPath) as Promise<void>;
+  }
+
   deleteQualityEvalSet(digest: string): Promise<void> {
     const requestPath = `/quality/eval-sets/${encodeURIComponent(digest)}`;
     return this.transport.request('DELETE', requestPath) as Promise<void>;
