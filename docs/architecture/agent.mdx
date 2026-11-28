@@ -431,7 +431,11 @@ measures itself:
    bracketed them. A setup an agent started has no deployment revision or serving plan, so its
    decision is stored in `agent_release_guard_evaluations` (setups, measurement, decision, reasons,
    metrics, policy), and the candidate names that row as its Release Guard evidence, as a run the
-   control plane measures names its own.
+   control plane measures names its own. The row is stored only for the candidate's own setup and
+   measurement, once. A decision the store refuses for good (another decision already stored on
+   that measurement, or a row naming another setup or measurement) fails the setup once with
+   `optimization_release_guard_record_refused`; a store that cannot be reached is tried again
+   (`optimization_release_guard_record_failed`).
 
 The eval set is the built-in suite or one the operator keeps beside the agent (Helm
 `executor.evalSets`); a run names the latter by the digest of its bytes (`quality_eval_set`), which
@@ -595,7 +599,9 @@ performance.
 - One agent serves one replica's worth of traffic; run more replicas of the Helm Deployment for
   more. Each replica leases quota on its own.
 - Candidate runs need Kubernetes; the single-machine `--launch` mode is designed, not implemented.
-  Their results are not yet ranked or promoted by optimization runs.
+  A candidate run on its own is stored with the run and not ranked; an optimization run on the
+  agent's endpoint ranks its setups and rolls out the winner (see
+  [optimization runs on an agent's endpoint](#optimization-runs-on-an-agent%E2%80%99s-endpoint)).
 - An agent starts plain servers only. A setup with a serving graph, such as an NVIDIA Dynamo graph,
   cannot be measured on an agent's endpoint.
 - AWS self-serve connections are the next slice of this plan: they reach private-network workers

@@ -28,10 +28,11 @@ CLI form where the test called the API. What differs on your cluster is yours to
 | | Agent only (hosted control plane) | Control plane in your cluster |
 |---|---|---|
 | You install | the agent, with its Helm chart | the agent, `infercrane serve`, and PostgreSQL |
-| You get | discovery, monitoring, the agent's data plane, candidate runs beside your server | the above, plus deploy, the gateway, optimization runs, migration with a 5% canary and rollback |
+| You get | discovery, monitoring, the agent's data plane, candidate runs beside your server, and [optimization runs on your endpoint](/architecture/agent#optimization-runs-on-an-agent%E2%80%99s-endpoint) with the winner's guarded rollout | the above, plus deploy, the gateway, optimization runs on your recorded traffic, migration with a 5% canary and rollback |
 
-Deploy, the gateway, and optimization runs need the control plane inside the cluster: it reaches a
-replica by its Service's cluster DNS name.
+Deploy, the gateway, and runs that replay your recorded traffic need the control plane inside the
+cluster: it reaches a replica by its Service's cluster DNS name. A run on an agent's endpoint
+measures a synthetic load profile, and starts plain servers only.
 
 ## Agent only
 
@@ -51,8 +52,10 @@ helm install agent deploy/helm/infercrane-agent -n models \
 
 Use the chart from a release that sets its image tag to `v<version>`; with the 2.0.2 chart add
 `--set image.tag=v2.0.2`. Within a minute `infercrane endpoint list` shows `support-bot`. If the agent
-finds your server but never registers it, check the server's key first: a server that fails the
-agent's health probe is skipped without a reason in the log.
+finds your server but never registers it, read the agent pod's log: it writes one `unhealthy` line
+that names the server and why its health probe (`GET /v1/models`) failed, for example `HTTP 401`
+when the server's key is missing or wrong. When the probe passes, the agent registers the server and
+writes a `healthy` line.
 
 ## Control plane in your cluster
 

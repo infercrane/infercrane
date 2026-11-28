@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/support"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // inputDigest is the digest a proposal states for its input.
@@ -201,5 +203,58 @@ func TestAgentEndpointRunIsDecidedOnPostgres(t *testing.T) {
 	if _, err = s.RecordAgentReleaseGuardEvaluation(ctx, domain.AgentReleaseGuardEvaluation{TenantID: "global", AgentID: agent.ID, CampaignID: campaign.ID, CandidateID: faster.ID,
 		ActiveSetupID: guards[faster.ReleaseGuardEvaluationID].ActiveRevisionID, CandidateSetupID: faster.RevisionID, BenchmarkID: faster.BenchmarkID, Decision: "PASS", ReasonCodesJSON: `[]`, MetricsJSON: `{}`, PolicyJSON: `{}`}); err == nil {
 		t.Fatal("another tenant recorded a guard decision on this run's setup")
+	}
+	// A guard row applies only to the candidate's own setup and measurement.
+	// The copy was measured but never guarded: a decision naming another
+	// setup or another measurement than the copy's is not stored.
+	copied := states["copy"]
+	countGuards := func() int {
+		var count int
+		if err := s.QueryRowContext(ctx, `SELECT count(*) FROM agent_release_guard_evaluations WHERE tenant_id=?`, "tenant-a").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := countGuards()
+	guard := func(revision, benchmark string) error {
+		_, err := s.RecordAgentReleaseGuardEvaluation(ctx, domain.AgentReleaseGuardEvaluation{TenantID: "tenant-a", AgentID: agent.ID, CampaignID: campaign.ID, CandidateID: copied.ID,
+			ActiveSetupID: guards[faster.ReleaseGuardEvaluationID].ActiveRevisionID, CandidateSetupID: revision, BenchmarkID: benchmark, Decision: "PASS", ReasonCodesJSON: `[]`, MetricsJSON: `{}`, PolicyJSON: `{}`})
+		return err
+	}
+	if err = guard(faster.RevisionID, copied.BenchmarkID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another setup's revision on the copy: %v", err)
+	}
+	if err = guard(copied.RevisionID, faster.BenchmarkID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another setup's measurement on the copy: %v", err)
+	}
+	if after := countGuards(); after != before {
+		t.Fatalf("guard rows %d -> %d: a decision for another setup or measurement was stored", before, after)
+	}
+	// The copy's own setup and measurement are stored once; a different
+	// decision on that measurement is a conflict, as is evidence the store
+	// refuses.
+	if err = guard(copied.RevisionID, copied.BenchmarkID); err != nil || countGuards() != before+1 {
+		t.Fatalf("the copy's own decision: %v (%d rows)", err, countGuards())
+	}
+	if _, err = s.RecordAgentReleaseGuardEvaluation(ctx, domain.AgentReleaseGuardEvaluation{TenantID: "tenant-a", AgentID: agent.ID, CampaignID: campaign.ID, CandidateID: copied.ID,
+		ActiveSetupID: guards[faster.ReleaseGuardEvaluationID].ActiveRevisionID, CandidateSetupID: copied.RevisionID, BenchmarkID: copied.BenchmarkID, Decision: "REJECT", ReasonCodesJSON: `[]`, MetricsJSON: `{}`, PolicyJSON: `{}`}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("another decision on the same measurement: %v", err)
+	}
+	if _, err = s.RecordAgentReleaseGuardEvaluation(ctx, domain.AgentReleaseGuardEvaluation{TenantID: "tenant-a", AgentID: agent.ID, CampaignID: campaign.ID, CandidateID: copied.ID,
+		ActiveSetupID: guards[faster.ReleaseGuardEvaluationID].ActiveRevisionID, CandidateSetupID: copied.RevisionID, BenchmarkID: copied.BenchmarkID, Decision: "MAYBE", ReasonCodesJSON: `[]`, MetricsJSON: `{}`, PolicyJSON: `{}`}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("an unknown decision: %v", err)
+	}
+}
+
+// A row PostgreSQL refuses under an integrity constraint is refused again on
+// a retry; other database errors may pass.
+func TestIntegrityViolationsAreClassTwentyThree(t *testing.T) {
+	for code, want := range map[string]bool{"23503": true, "23514": true, "23505": true, "23502": true, "40001": false, "08006": false, "57014": false} {
+		if got := isIntegrityViolation(fmt.Errorf("insert: %w", &pgconn.PgError{Code: code})); got != want {
+			t.Fatalf("%s: %v, want %v", code, got, want)
+		}
+	}
+	if isIntegrityViolation(errors.New("connection reset")) {
+		t.Fatal("a plain error is not an integrity violation")
 	}
 }
