@@ -315,16 +315,18 @@ func (a API) bindingQualityEvidence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	_, binding, _, err := proofStore.ExternalBindingTarget(r.Context(), actor.TenantID, r.PathValue("name"), r.PathValue("binding"))
+	// Any migration baseline's evidence can be read: a closed API's, or a deployment's the
+	// endpoint serves. Attaching evidence stays with closed APIs.
+	baseline, err := proofStore.MigrationBaseline(r.Context(), actor.TenantID, r.PathValue("name"), r.PathValue("binding"))
 	if errors.Is(err, domain.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "endpoint or external binding was not found")
+		writeError(w, http.StatusNotFound, "not_found", "endpoint or binding was not found")
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "binding could not be resolved")
 		return
 	}
-	rows, err := proofStore.BindingQualityEvidence(r.Context(), actor.TenantID, binding.ID, 20)
+	rows, err := proofStore.BindingQualityEvidence(r.Context(), actor.TenantID, baseline.Binding.ID, 20)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "quality evidence could not be read")
 		return

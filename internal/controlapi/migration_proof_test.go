@@ -302,3 +302,21 @@ func TestMigrationCampaignChecksItsBaselineBeforeItIsStored(t *testing.T) {
 		}
 	}
 }
+
+// Evidence of any migration baseline can be read, the deployment the endpoint
+// serves included; attaching your own evaluator's evidence stays with a closed
+// API's binding.
+func TestBaselineEvidenceCanBeReadForAnOpenModelBaseline(t *testing.T) {
+	_, handler := migrationAPI(t)
+	for _, binding := range []string{"primary", "qwen-32b"} {
+		if response := serve(handler, http.MethodGet, "/api/v1/endpoints/support-bot/bindings/"+binding+"/quality-evidence", "token", ""); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"data"`) {
+			t.Fatalf("%s evidence status=%d body=%s", binding, response.Code, response.Body.String())
+		}
+	}
+	if response := serve(handler, http.MethodGet, "/api/v1/endpoints/support-bot/bindings/missing/quality-evidence", "token", ""); response.Code != http.StatusNotFound {
+		t.Fatalf("an unknown binding: %d", response.Code)
+	}
+	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/bindings/qwen-32b/quality-evidence", "token", `{}`); response.Code < 400 || response.Code >= 500 {
+		t.Fatalf("attaching evidence to a deployment binding must stay refused: %d", response.Code)
+	}
+}
