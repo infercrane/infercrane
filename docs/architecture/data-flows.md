@@ -260,12 +260,13 @@ Both return a target that follows the same runtime and reconciliation path as an
 1. `infercrane evaluation set build` runs on the customer's machine. It reads the requests file and
    the grades file there and sends nothing while it builds.
 2. Graded requests become task items with an `Answer:` line to grade; everything from the first
-   graded request on is held out; requests before it that repeat an item, or share a run of 13 words
-   with one, are dropped from the training side. The task set must pass
+   graded request on is held out; requests before it whose user-visible words (system prompts left
+   out) are an item's, share a run of 13 words with one, or hold a whole item of 4 to 12 words are
+   dropped from the training side. The task set must pass
    `qualitycheck.DecodeEvalSet`, and each manifest `dataset.Manifest.Validate` against the reviewed
    licences.
-3. The set and its manifest are written next to the input files with mode `0600`; an existing file
-   is never overwritten.
+3. The set and its manifest are written to `--out` with mode `0600`; an existing file is never
+   overwritten. Messages name a line in the input files, never its text.
 4. With `--register`, only the manifests go to `POST /api/v1/datasets`. The control API decodes
    each one strictly (unknown fields refused, at most 64 KiB), stores it in `datasets` under the
    tenant and content digest, and refuses a different manifest for content already registered.

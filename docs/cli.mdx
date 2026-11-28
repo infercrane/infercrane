@@ -467,9 +467,10 @@ saved policy. See
 [Semantic quality evidence](/features/semantic-quality#use-your-own-test-set).
 
 `build` turns your own requests (`--traffic`, JSON Lines) and the answers you graded (`--grades`)
-into a task set on your machine: graded requests become items with an `Answer:` line to grade,
-everything from the first graded request on is held out, and requests before it that repeat or
-overlap an item are removed from the training side (`--train-location` writes it). `--choices`
+into a task set on your machine, written to `--out`: graded requests become items with an `Answer:`
+line to grade, everything from the first graded request on is held out, and requests before it that
+repeat or overlap an item (system prompts left out) are removed from the training side
+(`--train-location` writes it). `--choices`
 offers up to four labels as A to D, `--no-instruction` leaves prompts as they are, `--expires-days`
 sets the expiry (90, at most 365), and `--register` sends only the manifests. It never overwrites a
 file. See [Evals from your own traffic](/features/evals-from-your-traffic).
@@ -640,7 +641,7 @@ command. `inspect` is the full record, with every setup's name next to its ID. S
 
 Every setup's answers are checked before ranking. By default InferCrane runs its built-in answer
 check against your current setup. `--eval-set sha256:DIGEST` replaces the built-in prompts with an
-uploaded eval set, and `--quality-check customer_evidence` makes every setup wait for evidence you
+eval set kept beside your agent (Helm `executor.evalSets`) or uploaded, and `--quality-check customer_evidence` makes every setup wait for evidence you
 sign and attach instead. `inspect` prints each setup's answer-check result and, while a setup
 waits on you, the exact command that unblocks it. `--output json` returns the control API's
 `quality` object for every setup, under `candidates`.

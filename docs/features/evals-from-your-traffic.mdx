@@ -23,12 +23,13 @@ infercrane evaluation set build --traffic requests.jsonl --grades grades.jsonl -
 |---|---|---|
 | Your requests (`requests.jsonl`) | Your machine | Nothing |
 | Your grades (`grades.jsonl`) | Your machine | Nothing |
-| The task set the build writes | Next to them, readable only by you; then beside your agent, in your bucket, or on your volume | Nothing, until you upload it |
+| The task set the build writes | The folder you name with `--out` (the current folder by default), readable only by you; then beside your agent, in your bucket, or on your volume | Nothing, until you upload it |
 | Its manifest | Next to the set | With `--register`: names, counts, digests, the licence `LicenseRef-Customer-Owned`, and dates. No prompt or answer |
 | An uploaded set | InferCrane's database | The set's text, because you chose to upload it |
 
 InferCrane's own traffic recording keeps the shape of each request only (token counts and timing),
-never its text. The requests file comes from your own logs.
+never its text. The requests file comes from your own logs. The build's messages name a line in
+your files, never its text, so they are safe to keep in a terminal or CI log.
 
 ## 1. Export your requests
 
@@ -42,7 +43,9 @@ every line or on none (then the file's order is the order of time).
 ```
 
 Other fields on a line, such as the answer your model gave, are ignored and never written anywhere.
-Requests that use tools are left out: a task set grades answer text.
+A task set grades answer text, so a request that uses tools is never an item: a graded one stops the
+build, and one before the split is left out of the training side. Each file must be UTF-8, and the
+requests file at most 256 MiB.
 
 ## 2. Grade a few
 
@@ -67,9 +70,11 @@ infercrane evaluation set build --traffic requests.jsonl --grades grades.jsonl \
 ```text
 Task set support-tasks: 124 items, sha256:6f1c…
   Requests read     2400
-  Graded            130 (6 repeated text, kept once)
+  Graded            130 (6 merged: same text and answer as an earlier item)
+                    traffic line 1877 merged into line 1702
+                    …
   Held out from     2026-11-20T09:14:03Z
-  Before it         1980 may train a model (removed: 31 same text as an item, 4 near copies, 12 repeats, 3 with tools)
+  Before it         1959 may train a model (removed: 31 same words as an item, 4 near copies, 2 holding a short item, 12 repeats, 3 with tools)
   After it          259 not graded, not used
 ```
 
@@ -78,19 +83,25 @@ The build:
 - **Turns each graded request into an item.** It adds one line asking the model to end with
   `Answer: <number>` or `Answer: <letter>`, so the check can read the answer. With `--choices`, the
   labels are offered as A to D and your label becomes its letter. Use `--no-instruction` when your
-  prompts already ask for that line.
+  prompts already ask for that line. A graded request with the same text and answer as an earlier
+  one is merged into it, and the output names both lines. One that reads the same but is graded
+  differently stays an item, with a note; the same request graded two ways stops the build.
 - **Holds the graded requests out.** Everything from the first graded request on is the held-out
   side. Only requests from before it may train a model, for example when you
   [right-size a model](/architecture/right-size-models).
-- **Checks for overlap.** A request before the split that repeats an item's text, or shares a run of
-  13 words with one, is removed from the training side. `--train-location` writes that side too
-  (`NAME.train.jsonl` and its manifest).
+- **Checks for overlap.** It compares what the user sees: the prompt and the conversation's turns,
+  not the system prompt, so a system prompt that every request shares never counts. Case, spacing,
+  and plain punctuation are ignored; symbols such as `+` or `<` count as words. A request before the
+  split is removed from the training side when it has the same words as an item, shares a run of 13
+  words with one, or holds a whole item of 4 to 12 words. When most requests go because your prompts
+  share a long template, the output says so: send the template as the system prompt.
+  `--train-location` writes that side too (`NAME.train.jsonl` and its manifest).
 - **Checks the result.** The set must pass the same decoder the answer check uses, and its manifest
   the [Data](/architecture/data-area) rules: your licence, an expiry (90 days by default, at most 365
-  with `--expires-days`), and evaluation only.
+  with `--expires-days`, counted again from when InferCrane registers it), and evaluation only.
 
-It writes `support-tasks.task-set.json` and `support-tasks.task-set.manifest.json`, readable only by
-you, and never overwrites a file.
+It writes `support-tasks.task-set.json` and `support-tasks.task-set.manifest.json` to `--out`,
+readable only by you, and never overwrites a file.
 
 ## 4. Use it in a Proof
 
@@ -118,13 +129,16 @@ infercrane data delete sha256:DIGEST
 
 `data list` shows each set's kind, size, where you keep it, when it expires, and whether InferCrane
 also stores its text because you uploaded it. Deleting a registration leaves your files alone: they
-are yours to delete where they live.
+are yours to delete where they live. Registering a set again after rebuilding it from the same files
+returns its first registration and that registration's expiry; to change anything else in its
+manifest, delete the registration first.
 
 ## What a result can and cannot say
 
 - The set says whether answers stay right on the requests you graded. Requests you did not grade are
   not checked.
-- The overlap check finds repeated text and shared runs of 13 words. It does not find an item asked
-  again in other words, so a model trained on the earlier requests may have seen a reworded item.
+- The overlap check does not find an item asked again in other words, an item of 3 words or fewer
+  inside a longer request, or a short request that is only part of a longer item. A model trained on
+  the earlier requests may have seen those.
 - Few items give a wide interval: a Proof then reports **not settled** rather than a pass.
 - A set ages with your traffic. Build a new one when your traffic changes, and let the old one expire.

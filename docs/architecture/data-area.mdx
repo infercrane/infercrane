@@ -116,7 +116,9 @@ community licence, the Llama 4, 3.3, and 3.1 community licences, and Qwen Commun
 records its obligations and what its text says about three cases: serving the model in your own
 account, a hosted API run by InferCrane, and publishing benchmark outputs. Each case is allowed,
 allowed with conditions, needs the licensor's agreement, not allowed, or unknown with the unclear
-words quoted. The readings serve InferCrane's own decisions; they are not legal advice.
+words quoted. The Llama entries also record what each version's Acceptable Use Policy says, read
+at the same commit as its licence. The readings serve InferCrane's own decisions; they are not legal
+advice.
 
 ## Capture from your traffic (planned)
 
@@ -139,7 +141,9 @@ redacted counts, and a digest of the record IDs. No text.
 ## Retention
 
 A manifest of your own content must name its expiry, and the checks refuse one beyond its limit
-(built). Deleting expired files is planned for the agent; until then they are yours to delete.
+(built). The limit counts from the creation time the manifest states and again from the control
+plane's own time when it registers the manifest, so a manifest dated in the future or past cannot
+extend it. Deleting expired files is planned for the agent; until then they are yours to delete.
 
 | What | Default | Limit |
 |---|---|---|
@@ -177,8 +181,10 @@ For sets cut from your traffic, the build does all three (built):
 
 - **Time split.** Training sets come from traffic up to a date; proof sets from traffic after it.
 - **Duplicates.** Exact duplicates (by normalized-text hash) are removed before a split.
-- **Overlap.** Requests that repeat a held-out item, or share a run of 13 words with one, are
-  removed from the training side. Counts only. An item asked again in other words is not found.
+- **Overlap.** Requests whose user-visible words (system prompts left out) are an item's, share a run
+  of 13 words with one, or hold a whole item of 4 to 12 words are removed from the training side.
+  Counts only. Not found: an item asked again in other words, an item of 3 words or fewer inside a
+  longer request, and a short request that is only part of a longer item.
 
 For a model trained on other data, its training sets will be compared with the proof set the same
 way before the proof (planned): any exact overlap, or near overlap above 1% of the proof set, makes
@@ -226,9 +232,11 @@ accepted by you, never by InferCrane.
 ## What the control plane stores
 
 The `datasets` table (built) holds one registration per tenant and content digest: the name, kind,
-record count, the validated manifest and its digest, the expiry, who registered it, and when.
-Registering another manifest for the same content is refused rather than replacing the first. A run
-references a set by its content digest.
+record count, the validated manifest and its digest without its dates, the expiry, who registered
+it, and when. Registering the same set rebuilt with new dates returns the first registration;
+registering another manifest for the same content is refused rather than replacing the first. A
+manifest's locations and licence URL are at most 512 characters, and a licence URL carries no user or
+query, so a manifest cannot carry a set's text. A run references a set by its content digest.
 
 Eval sets uploaded with `infercrane evaluation set upload` are the exception: their text is stored
 in InferCrane's database (`quality_eval_sets`) because the control plane's check sends them. A

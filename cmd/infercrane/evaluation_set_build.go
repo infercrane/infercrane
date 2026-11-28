@@ -24,7 +24,7 @@ const evaluationSetBuildUsage = "usage: infercrane evaluation set build --traffi
 // evaluationSetBuildCommand turns the customer's own traffic and a few
 // graded requests into a task set the answer check grades by its "Answer:"
 // line. It runs on the customer's machine and reads only local files; the
-// set is written next to them. With --register, only the manifests (names,
+// set is written to --out. With --register, only the manifests (names,
 // counts, digests, licence, dates) go to the control plane.
 func evaluationSetBuildCommand(ctx context.Context, args []string) error {
 	fs := newFlagSet("evaluation set build")
@@ -36,7 +36,7 @@ func evaluationSetBuildCommand(ctx context.Context, args []string) error {
 	maxTokens := fs.Int("max-tokens", dataset.DefaultTaskTokens, "answer room in tokens, at most 2048")
 	noInstruction := fs.Bool("no-instruction", false, "leave prompts as they are: they already ask for an Answer: line")
 	location := fs.String("location", "", "where you will keep the set: local:NAME beside your agent (default), s3://..., gs://..., or pvc://NAMESPACE/CLAIM/PATH")
-	trainLocation := fs.String("train-location", "", "also write the training side of the split, to keep at s3://..., gs://..., or pvc://...")
+	trainLocation := fs.String("train-location", "", "also write the training side of the split, to keep at local:NAME, s3://..., gs://..., or pvc://...")
 	expiresDays := fs.Int("expires-days", 90, "days until the set expires, 1 to 365")
 	out := fs.String("out", ".", "directory to write the set and its manifest to")
 	register := fs.Bool("register", false, "register the manifests with the control plane; no text is sent")
@@ -180,9 +180,13 @@ func evaluationSetBuildCommand(ctx context.Context, args []string) error {
 	report := build.Report
 	fmt.Printf("Task set %s: %d items, %s\n", *name, report.Items, build.SetManifest.ContentDigest)
 	fmt.Printf("  Requests read     %d\n", report.TrafficRecords)
-	fmt.Printf("  Graded            %d (%d repeated text, kept once)\n", report.Graded, report.RepeatedGrades)
+	fmt.Printf("  Graded            %d (%d merged: same text and answer as an earlier item)\n", report.Graded, report.RepeatedGrades)
+	for _, merge := range report.Merged {
+		fmt.Printf("                    traffic line %d merged into line %d\n", merge.Line, merge.IntoLine)
+	}
 	fmt.Printf("  Held out from     %s\n", report.SplitAt)
-	fmt.Printf("  Before it         %d may train a model (removed: %d same text as an item, %d near copies, %d repeats, %d with tools)\n", report.Training, report.OverlapExact, report.OverlapNear, report.TrainingRepeats, report.TrainingWithTools)
+	fmt.Printf("  Before it         %d may train a model (removed: %d same words as an item, %d near copies, %d holding a short item, %d repeats, %d with tools)\n",
+		report.Training, report.OverlapExact, report.OverlapNear, report.OverlapContained, report.TrainingRepeats, report.TrainingWithTools)
 	fmt.Printf("  After it          %d not graded, not used\n", report.AfterSplit)
 	for _, warning := range report.Warnings {
 		fmt.Printf("Note: %s.\n", warning)

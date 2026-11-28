@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"math"
 	"regexp"
@@ -17,6 +16,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/infercrane/infercrane/internal/licensereview"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
@@ -29,15 +29,24 @@ import (
 // line (qualitycheck.GradingAnswerLine). It runs where the customer's files
 // are; nothing here sends text anywhere. The graded requests are the held-out
 // side of a split by time: requests from before the first graded one may
-// train a model, and any of them that repeats a graded request, exactly or in
-// long shared runs of words, is removed. A graded request asked again in other
-// words is not found.
+// train a model. The overlap check compares what the user sees (the prompt
+// and the conversation's turns, never the system prompt) and removes a
+// request from the training side when it has an item's words, shares a run of
+// OverlapWords words with one, or holds a whole item of MinContainedWords to
+// OverlapWords-1 words. It does not find an item asked again in other words,
+// an item of fewer than MinContainedWords words inside a longer request, or a
+// short request that is only part of a longer item.
 
 const (
 	// MaxTrafficRecords bounds the requests one build reads.
 	MaxTrafficRecords = 200_000
 	// MaxTrafficLineBytes bounds one request in the traffic file.
 	MaxTrafficLineBytes = 256 << 10
+	// MaxTrafficBytes bounds the whole traffic file, so a build never holds
+	// more than this much of it in memory.
+	MaxTrafficBytes = 256 << 20
+	// MaxGradesBytes bounds the grades file.
+	MaxGradesBytes = 16 << 20
 	// MinTaskItems is the fewest graded items a task set is built from: a
 	// paired comparison settles nothing with fewer. A migration verdict
 	// needs qualitycheck.MigrationBootstrapMinSamples.
@@ -45,6 +54,10 @@ const (
 	// OverlapWords is the run of words that two requests share for one to
 	// count as a near copy of the other.
 	OverlapWords = 13
+	// MinContainedWords is the fewest words an item has for the overlap
+	// check to find it whole inside a longer request. A shorter item is
+	// found only as a whole request.
+	MinContainedWords = 4
 	// DefaultTaskTokens is the answer room a built task set gives.
 	DefaultTaskTokens = 1024
 	// MaxChoices is how many labels a set may offer, as letters A to D.
@@ -55,6 +68,10 @@ var (
 	recordIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	choiceLetters   = []string{"A", "B", "C", "D"}
 )
+
+// plainPunctuation is dropped when texts are compared. Any other symbol, such
+// as + - * / = < > % ( ), can change what is asked, so it counts as a word.
+const plainPunctuation = ".,;:!?\"'`‘’“”«»¡¿…"
 
 // TrafficRecord is one request from the customer's traffic file: a prompt
 // with an optional system message, or a conversation that ends with the
@@ -67,6 +84,9 @@ type TrafficRecord struct {
 	System   string                 `json:"system,omitempty"`
 	Prompt   string                 `json:"prompt,omitempty"`
 	Messages []qualitycheck.Message `json:"messages,omitempty"`
+	// Line is the record's line in the traffic file, for messages. It is
+	// never written.
+	Line int `json:"-"`
 }
 
 // Grade is the right final answer to one traffic record: a number, a letter
@@ -74,6 +94,8 @@ type TrafficRecord struct {
 type Grade struct {
 	ID       string `json:"id"`
 	Expected string `json:"expected"`
+	// Line is the grade's line in the grades file, for messages.
+	Line int `json:"-"`
 }
 
 // TaskSetOptions name the set and where it will be kept.
@@ -102,20 +124,32 @@ type TaskSetReport struct {
 	TrafficRecords int `json:"traffic_records"`
 	Graded         int `json:"graded"`
 	Items          int `json:"items"`
-	// RepeatedGrades are graded requests with the same text as an earlier
-	// graded one; the earlier one is kept.
-	RepeatedGrades int `json:"repeated_grades"`
+	// RepeatedGrades are graded requests merged into an earlier item: the
+	// same text and the same answer once case, spacing, and plain
+	// punctuation are ignored. Merged names each by its traffic line.
+	RepeatedGrades int          `json:"repeated_grades"`
+	Merged         []GradeMerge `json:"merged_grades,omitempty"`
 	// SplitAt is the first graded request's time, or its line number.
 	SplitAt string `json:"split_at"`
 	// Training are the requests before the split that may train a model,
 	// after removing repeats, tool requests, and overlap with the items.
-	Training          int      `json:"training_records"`
-	TrainingRepeats   int      `json:"training_repeats_removed"`
-	TrainingWithTools int      `json:"training_with_tools_skipped"`
-	OverlapExact      int      `json:"overlap_exact_removed"`
-	OverlapNear       int      `json:"overlap_near_removed"`
-	AfterSplit        int      `json:"after_split_unused"`
-	Warnings          []string `json:"warnings,omitempty"`
+	Training          int `json:"training_records"`
+	TrainingRepeats   int `json:"training_repeats_removed"`
+	TrainingWithTools int `json:"training_with_tools_skipped"`
+	OverlapExact      int `json:"overlap_exact_removed"`
+	OverlapNear       int `json:"overlap_near_removed"`
+	// OverlapContained are requests holding a whole item of
+	// MinContainedWords to OverlapWords-1 words.
+	OverlapContained int      `json:"overlap_contained_removed"`
+	AfterSplit       int      `json:"after_split_unused"`
+	Warnings         []string `json:"warnings,omitempty"`
+}
+
+// GradeMerge is a graded request merged into an earlier item with the same
+// text and answer, by their lines in the traffic file.
+type GradeMerge struct {
+	Line     int `json:"traffic_line"`
+	IntoLine int `json:"into_traffic_line"`
 }
 
 // TaskSetBuild is a built task set, its manifest, the optional training side,
@@ -132,25 +166,27 @@ type TaskSetBuild struct {
 // MaxTrafficRecords and MaxTrafficLineBytes. Blank lines are skipped.
 func ReadTraffic(reader io.Reader) ([]TrafficRecord, error) {
 	var records []TrafficRecord
-	err := readLines(reader, func(line int, raw []byte) error {
+	err := readLines(reader, "traffic", MaxTrafficBytes, func(line int, raw []byte) error {
 		if len(records) == MaxTrafficRecords {
 			return fmt.Errorf("the traffic file holds more than %d requests; export a smaller window", MaxTrafficRecords)
 		}
 		var record TrafficRecord
 		if err := json.Unmarshal(raw, &record); err != nil {
-			return fmt.Errorf("traffic line %d is not a JSON object: %w", line, err)
+			return fmt.Errorf("traffic line %d: %s", line, jsonProblem(err))
 		}
+		record.Line = line
 		records = append(records, record)
 		return nil
 	})
 	return records, err
 }
 
-// ReadGrades reads a JSON Lines grades file, one {"id", "expected"} a line.
-// Unknown fields are refused: a grade holds an answer and nothing else.
+// ReadGrades reads a JSON Lines grades file, one {"id", "expected"} a line,
+// within MaxGradesBytes. Unknown fields are refused: a grade holds an answer
+// and nothing else.
 func ReadGrades(reader io.Reader) ([]Grade, error) {
 	var grades []Grade
-	err := readLines(reader, func(line int, raw []byte) error {
+	err := readLines(reader, "grades", MaxGradesBytes, func(line int, raw []byte) error {
 		if len(grades) == qualitycheck.MaxTaskPrompts*2 {
 			return fmt.Errorf("the grades file holds more than %d lines; a task set holds at most %d items", qualitycheck.MaxTaskPrompts*2, qualitycheck.MaxTaskPrompts)
 		}
@@ -158,32 +194,60 @@ func ReadGrades(reader io.Reader) ([]Grade, error) {
 		decoder.DisallowUnknownFields()
 		var grade Grade
 		if err := decoder.Decode(&grade); err != nil {
-			return fmt.Errorf("grades line %d must be {\"id\": ..., \"expected\": ...}: %w", line, err)
+			return fmt.Errorf("grades line %d must be {\"id\": ..., \"expected\": ...}: %s", line, jsonProblem(err))
 		}
+		grade.Line = line
 		grades = append(grades, grade)
 		return nil
 	})
 	return grades, err
 }
 
-func readLines(reader io.Reader, each func(int, []byte) error) error {
+// readLines reads a JSON Lines file of at most maxBytes, refusing a line that
+// is not valid UTF-8. Errors name the file and the line, never its text.
+func readLines(reader io.Reader, file string, maxBytes int, each func(int, []byte) error) error {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), MaxTrafficLineBytes)
-	line := 0
+	line, total := 0, 0
 	for scanner.Scan() {
 		line++
+		if total += len(scanner.Bytes()) + 1; total > maxBytes {
+			return fmt.Errorf("the %s file is larger than %d MiB; export a smaller window", file, maxBytes>>20)
+		}
 		raw := bytes.TrimSpace(scanner.Bytes())
 		if len(raw) == 0 {
 			continue
+		}
+		if !utf8.Valid(raw) {
+			return fmt.Errorf("%s line %d is not valid UTF-8", file, line)
 		}
 		if err := each(line, raw); err != nil {
 			return err
 		}
 	}
 	if errors.Is(scanner.Err(), bufio.ErrTooLong) {
-		return fmt.Errorf("line %d is longer than %d KiB", line+1, MaxTrafficLineBytes>>10)
+		return fmt.Errorf("%s line %d is longer than %d KiB", file, line+1, MaxTrafficLineBytes>>10)
 	}
 	return scanner.Err()
+}
+
+// jsonProblem says what is wrong with a line without quoting it.
+func jsonProblem(err error) string {
+	var syntax *json.SyntaxError
+	var mistyped *json.UnmarshalTypeError
+	var clock *time.ParseError
+	switch {
+	case errors.As(err, &syntax):
+		return fmt.Sprintf("not valid JSON (at byte %d)", syntax.Offset)
+	case errors.As(err, &mistyped) && mistyped.Field != "":
+		return "field " + mistyped.Field + " has the wrong type"
+	case errors.As(err, &clock):
+		return "a time is not in RFC 3339 form"
+	case strings.HasPrefix(err.Error(), "json: unknown field"):
+		return "a field it does not know"
+	default:
+		return "not a JSON object of the expected form"
+	}
 }
 
 // BuildTaskSet turns graded traffic into a task set and, with a training
@@ -202,26 +266,36 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 		index[record.ID] = position
 	}
 	expected := make(map[string]string, len(grades))
-	for _, grade := range grades {
+	gradeLines := make(map[string]int, len(grades))
+	for position, grade := range grades {
+		line := lineOf(grade.Line, position)
 		if _, known := index[grade.ID]; !known {
-			return TaskSetBuild{}, fmt.Errorf("grade for %q names no request in the traffic file", grade.ID)
+			return TaskSetBuild{}, fmt.Errorf("grades line %d: its id names no request in the traffic file", line)
 		}
-		if _, repeated := expected[grade.ID]; repeated {
-			return TaskSetBuild{}, fmt.Errorf("request %q is graded twice", grade.ID)
+		if earlier, repeated := gradeLines[grade.ID]; repeated {
+			return TaskSetBuild{}, fmt.Errorf("grades line %d grades the same request as line %d", line, earlier)
 		}
 		gold, goldErr := goldAnswer(grade.Expected, options.Choices)
 		if goldErr != nil {
-			return TaskSetBuild{}, fmt.Errorf("grade for %q: %w", grade.ID, goldErr)
+			return TaskSetBuild{}, fmt.Errorf("grades line %d: %w", line, goldErr)
 		}
-		expected[grade.ID] = gold
+		expected[grade.ID], gradeLines[grade.ID] = gold, line
 	}
 	report.Graded = len(expected)
 
-	// The held-out side: graded requests, first occurrence of each text.
+	// The held-out side: every graded request is an item, except one with the
+	// same text and the same answer as an earlier item, which is merged into
+	// it and reported.
+	type kept struct {
+		position int
+		gold     string
+	}
 	split := len(records)
 	var items []qualitycheck.Prompt
-	itemKeys := map[string]bool{}
-	itemShingles := map[uint64]bool{}
+	keptByKey := map[string][]kept{}
+	itemTexts := map[string]bool{}
+	itemRuns := map[uint64]bool{}
+	shortItems := map[int]map[uint64]bool{}
 	assistantTurns := false
 	for position, record := range records {
 		gold, graded := expected[record.ID]
@@ -229,17 +303,37 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 			continue
 		}
 		split = min(split, position)
+		line := lineOf(record.Line, position)
 		if hasTools(record) {
-			return TaskSetBuild{}, fmt.Errorf("graded request %q uses tools; a task set grades answer text only", record.ID)
+			return TaskSetBuild{}, fmt.Errorf("traffic line %d: a graded request uses tools; a task set grades answer text only", line)
 		}
-		key, words := normalized(record)
-		if itemKeys[key] {
-			report.RepeatedGrades++
+		key := textKey(requestWords(record))
+		earlier := keptByKey[key]
+		if same := slices.IndexFunc(earlier, func(item kept) bool { return item.gold == gold }); same >= 0 {
+			report.Merged = append(report.Merged, GradeMerge{Line: line, IntoLine: lineOf(records[earlier[same].position].Line, earlier[same].position)})
 			continue
 		}
-		itemKeys[key] = true
-		for _, shingle := range shingles(words) {
-			itemShingles[shingle] = true
+		for _, item := range earlier {
+			first := records[item.position]
+			if sameRequest(first, record) {
+				return TaskSetBuild{}, fmt.Errorf("traffic lines %d and %d are the same request with different grades (grades lines %d and %d); correct one of them",
+					lineOf(first.Line, item.position), line, gradeLines[first.ID], gradeLines[record.ID])
+			}
+			report.Warnings = append(report.Warnings, fmt.Sprintf("traffic lines %d and %d differ only in case, spacing, or punctuation and are graded differently, so both are items", lineOf(first.Line, item.position), line))
+		}
+		keptByKey[key] = append(earlier, kept{position, gold})
+		visible := visibleWords(record)
+		itemTexts[textKey(visible)] = true
+		switch hashes := wordHashes(visible); {
+		case len(visible) >= OverlapWords:
+			for _, run := range runHashes(hashes, OverlapWords) {
+				itemRuns[run] = true
+			}
+		case len(visible) >= MinContainedWords:
+			if shortItems[len(visible)] == nil {
+				shortItems[len(visible)] = map[uint64]bool{}
+			}
+			shortItems[len(visible)][runHashes(hashes, len(visible))[0]] = true
 		}
 		item, itemErr := taskItem(record, gold, options)
 		if itemErr != nil {
@@ -248,6 +342,7 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 		assistantTurns = assistantTurns || slices.ContainsFunc(record.Messages, func(message qualitycheck.Message) bool { return message.Role == "assistant" })
 		items = append(items, item)
 	}
+	report.RepeatedGrades = len(report.Merged)
 	if len(items) < MinTaskItems || len(items) > qualitycheck.MaxTaskPrompts {
 		return TaskSetBuild{}, fmt.Errorf("a task set needs %d to %d graded requests with different text; this build has %d", MinTaskItems, qualitycheck.MaxTaskPrompts, len(items))
 	}
@@ -255,41 +350,50 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 	if len(items) < qualitycheck.MigrationBootstrapMinSamples {
 		report.Warnings = append(report.Warnings, fmt.Sprintf("a migration verdict needs at least %d items; this set has %d", qualitycheck.MigrationBootstrapMinSamples, len(items)))
 	}
-	report.SplitAt = fmt.Sprintf("line %d", split+1)
+	report.SplitAt = fmt.Sprintf("line %d", lineOf(records[split].Line, split))
 	if timed {
 		report.SplitAt = earliestGraded(records, expected).UTC().Format(time.RFC3339)
 	}
 
 	// The training side: requests before the split, without repeats, tool
-	// requests, or overlap with an item.
+	// requests, or overlap with an item. Overlap is read on what the user
+	// sees, so a shared system prompt never counts.
 	splitTime := earliestGraded(records, expected)
 	var training []TrafficRecord
 	trainingKeys := map[string]bool{}
+	before := 0
 	for position, record := range records {
 		if _, graded := expected[record.ID]; graded {
 			continue
 		}
-		before := position < split
+		isBefore := position < split
 		if timed {
-			before = record.Time.Before(splitTime)
+			isBefore = record.Time.Before(splitTime)
 		}
-		if !before {
+		if !isBefore {
 			report.AfterSplit++
 			continue
 		}
+		before++
 		if hasTools(record) {
 			report.TrainingWithTools++
 			continue
 		}
-		key, words := normalized(record)
+		visible := visibleWords(record)
+		hashes := wordHashes(visible)
 		switch {
-		case itemKeys[key]:
+		case len(visible) > 0 && itemTexts[textKey(visible)]:
 			report.OverlapExact++
 			continue
-		case slices.ContainsFunc(shingles(words), func(shingle uint64) bool { return itemShingles[shingle] }):
+		case slices.ContainsFunc(runHashes(hashes, OverlapWords), func(run uint64) bool { return itemRuns[run] }):
 			report.OverlapNear++
 			continue
-		case trainingKeys[key]:
+		case holdsShortItem(hashes, shortItems):
+			report.OverlapContained++
+			continue
+		}
+		key := textKey(requestWords(record))
+		if trainingKeys[key] {
 			report.TrainingRepeats++
 			continue
 		}
@@ -297,6 +401,9 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 		training = append(training, promptOnly(record))
 	}
 	report.Training = len(training)
+	if removed := report.OverlapExact + report.OverlapNear + report.OverlapContained; removed >= 10 && removed*2 > before {
+		report.Warnings = append(report.Warnings, fmt.Sprintf("%d of the %d requests before the split share words with an item; if your prompts share a long template, send it as the system prompt, which the overlap check leaves out", removed, before))
+	}
 
 	set := qualitycheck.EvalSet{Schema: qualitycheck.EvalSetSchemaV1, Name: options.Name, Version: options.Version, Grading: qualitycheck.GradingAnswerLine, MaxTokens: options.MaxTokens, Prompts: items}
 	if slices.ContainsFunc(items, func(item qualitycheck.Prompt) bool { return item.Messages != nil }) {
@@ -333,7 +440,11 @@ func BuildTaskSet(records []TrafficRecord, grades []Grade, options TaskSetOption
 		return build, nil
 	}
 	if len(training) == 0 {
-		return TaskSetBuild{}, errors.New("no request comes before the first graded one, so there is nothing to train on; grade later requests or leave out the training location")
+		if before == 0 {
+			return TaskSetBuild{}, errors.New("no request comes before the first graded one, so there is nothing to train on; grade later requests or leave out the training location")
+		}
+		return TaskSetBuild{}, fmt.Errorf("all %d requests before the split were removed (%d same words as an item, %d near copies, %d holding a short item, %d repeats, %d with tools), so there is nothing to train on; leave out the training location",
+			before, report.OverlapExact, report.OverlapNear, report.OverlapContained, report.TrainingRepeats, report.TrainingWithTools)
 	}
 	var lines bytes.Buffer
 	for _, record := range training {
@@ -387,23 +498,24 @@ func validateOptions(options TaskSetOptions) error {
 // checkRecords requires distinct IDs, a prompt or a conversation that ends
 // with the user's turn, and a time on every record or on none.
 func checkRecords(records []TrafficRecord) (bool, error) {
-	seen := make(map[string]bool, len(records))
+	seen := make(map[string]int, len(records))
 	withTime := 0
-	for line, record := range records {
+	for position, record := range records {
+		line := lineOf(record.Line, position)
 		if !recordIDPattern.MatchString(record.ID) {
-			return false, fmt.Errorf("request %d: id must be 1 to 64 letters, digits, dots, dashes, or underscores", line+1)
+			return false, fmt.Errorf("traffic line %d: id must be 1 to 64 letters, digits, dots, dashes, or underscores", line)
 		}
-		if seen[record.ID] {
-			return false, fmt.Errorf("request id %q is repeated", record.ID)
+		if earlier, repeated := seen[record.ID]; repeated {
+			return false, fmt.Errorf("traffic line %d repeats the id of line %d", line, earlier)
 		}
-		seen[record.ID] = true
+		seen[record.ID] = line
 		switch {
 		case record.Messages != nil && (record.Prompt != "" || record.System != ""):
-			return false, fmt.Errorf("request %q sets both messages and prompt; give one", record.ID)
+			return false, fmt.Errorf("traffic line %d sets both messages and prompt; give one", line)
 		case record.Messages == nil && strings.TrimSpace(record.Prompt) == "":
-			return false, fmt.Errorf("request %q has neither a prompt nor messages", record.ID)
+			return false, fmt.Errorf("traffic line %d has neither a prompt nor messages", line)
 		case record.Messages != nil && (len(record.Messages) == 0 || record.Messages[len(record.Messages)-1].Role != "user"):
-			return false, fmt.Errorf("request %q must end with the user's turn", record.ID)
+			return false, fmt.Errorf("traffic line %d must end with the user's turn", line)
 		}
 		if !record.Time.IsZero() {
 			withTime++
@@ -425,14 +537,14 @@ func goldAnswer(expected string, choices []string) (string, error) {
 				return choiceLetters[index], nil
 			}
 		}
-		return "", fmt.Errorf("expected %q is not one of the choices", expected)
+		return "", errors.New("expected is not one of the choices")
 	}
 	if len(value) == 1 && value >= "A" && value <= "D" {
 		return value, nil
 	}
 	number, err := strconv.ParseFloat(strings.TrimRight(strings.ReplaceAll(value, ",", ""), "."), 64)
 	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
-		return "", fmt.Errorf("expected %q must be a number or a letter from A to D (or use choices)", expected)
+		return "", errors.New("expected must be a number or a letter from A to D (or use choices)")
 	}
 	return value, nil
 }
@@ -485,30 +597,133 @@ func earliestGraded(records []TrafficRecord, expected map[string]string) time.Ti
 	return earliest
 }
 
-// normalized is a request's text for comparison: every message's content
-// (or the system and prompt), lowercased, with anything but letters and
-// digits as a space. It returns the text's sha256 and its words.
-func normalized(record TrafficRecord) (string, []string) {
+// lineOf is a record's line in its file, or its position for records that
+// were not read from one.
+func lineOf(line, position int) int {
+	if line > 0 {
+		return line
+	}
+	return position + 1
+}
+
+// sameRequest is true when two records ask exactly the same, whatever their
+// IDs and times.
+func sameRequest(a, b TrafficRecord) bool {
+	a.ID, a.Time, a.Line = "", time.Time{}, 0
+	b.ID, b.Time, b.Line = "", time.Time{}, 0
+	left, leftErr := json.Marshal(a)
+	right, rightErr := json.Marshal(b)
+	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
+}
+
+// requestWords are a whole request's words: the system prompt and every turn.
+func requestWords(record TrafficRecord) []string {
 	parts := []string{record.System, record.Prompt}
 	for _, message := range record.Messages {
 		parts = append(parts, message.Content)
 	}
-	words := strings.FieldsFunc(strings.ToLower(strings.Join(parts, " ")), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	sum := sha256.Sum256([]byte(strings.Join(words, " ")))
-	return hex.EncodeToString(sum[:]), words
+	return words(strings.Join(parts, "\n"))
 }
 
-// shingles are the hashes of every run of OverlapWords words. A text shorter
-// than that has none and is compared only exactly.
-func shingles(words []string) []uint64 {
-	if len(words) < OverlapWords {
-		return nil
+// visibleWords are the words the user sees: the prompt, or the
+// conversation's turns other than system messages. The overlap check reads
+// these, so a system prompt shared by all traffic never counts as overlap.
+func visibleWords(record TrafficRecord) []string {
+	parts := []string{record.Prompt}
+	for _, message := range record.Messages {
+		if message.Role != "system" {
+			parts = append(parts, message.Content)
+		}
 	}
-	out := make([]uint64, 0, len(words)-OverlapWords+1)
-	for start := 0; start+OverlapWords <= len(words); start++ {
-		hash := fnv.New64a()
-		_, _ = io.WriteString(hash, strings.Join(words[start:start+OverlapWords], " "))
-		out = append(out, hash.Sum64())
+	return words(strings.Join(parts, "\n"))
+}
+
+// words is text as compared: lowercased runs of letters and digits (a number
+// keeps its decimal point or thousands separator), and every other symbol as
+// a word of its own, so "7 + 5" and "7 - 5" differ. Spaces and plain
+// punctuation are dropped.
+func words(text string) []string {
+	runes := []rune(strings.ToLower(text))
+	var out []string
+	for start := 0; start < len(runes); {
+		r := runes[start]
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			end := start + 1
+			for end < len(runes) {
+				next := runes[end]
+				number := (next == '.' || next == ',') && end+1 < len(runes) && unicode.IsDigit(runes[end-1]) && unicode.IsDigit(runes[end+1])
+				if !unicode.IsLetter(next) && !unicode.IsDigit(next) && !number {
+					break
+				}
+				end++
+			}
+			out = append(out, string(runes[start:end]))
+			start = end
+		case unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune(plainPunctuation, r):
+			start++
+		default:
+			out = append(out, string(r))
+			start++
+		}
 	}
 	return out
+}
+
+// textKey is the sha256 of words, for exact comparison.
+func textKey(words []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(words, " ")))
+	return hex.EncodeToString(sum[:])
+}
+
+// runBase is the FNV prime, used as the base of a rolling hash of words.
+const runBase = 1099511628211
+
+// wordHashes are each word's FNV-1a hash.
+func wordHashes(words []string) []uint64 {
+	out := make([]uint64, len(words))
+	for index, word := range words {
+		hash := uint64(14695981039346656037)
+		for position := 0; position < len(word); position++ {
+			hash ^= uint64(word[position])
+			hash *= runBase
+		}
+		out[index] = hash
+	}
+	return out
+}
+
+// runHashes are the hashes of every run of length words, rolling, so a
+// request costs one pass for each length. Fewer words than length give none.
+func runHashes(words []uint64, length int) []uint64 {
+	if length < 1 || len(words) < length {
+		return nil
+	}
+	power := uint64(1)
+	for range length - 1 {
+		power *= runBase
+	}
+	out := make([]uint64, 0, len(words)-length+1)
+	var hash uint64
+	for index, word := range words {
+		if index >= length {
+			hash -= words[index-length] * power
+		}
+		hash = hash*runBase + word
+		if index >= length-1 {
+			out = append(out, hash)
+		}
+	}
+	return out
+}
+
+// holdsShortItem is true when a request's words hold a whole item of
+// MinContainedWords to OverlapWords-1 words.
+func holdsShortItem(words []uint64, items map[int]map[uint64]bool) bool {
+	for length, hashes := range items {
+		if slices.ContainsFunc(runHashes(words, length), func(run uint64) bool { return hashes[run] }) {
+			return true
+		}
+	}
+	return false
 }

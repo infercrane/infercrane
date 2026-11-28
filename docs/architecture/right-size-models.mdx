@@ -201,15 +201,17 @@ greedy decoding.
 | **Task set guard** | Must not be `worse` than the untrained student; a `worse` verdict needs an operator's acknowledgement before the canary | A public set from the [catalog](/architecture/data-area#open-dataset-catalog-planned) |
 | **KL to the teacher** | Evidence, never a gate: generation mean KL on held-out prompts, before and after training | `qualitycheck.MeasureDivergence`, same tokenizer only |
 | **Speed and cost** | Measured like any setup: each on its own server, in the same window as the control, on your replayed traffic shape | The optimization run |
-| **Overlap check** | A proof set that overlaps the training set makes the verdict UNKNOWN | The task-set build, on your machine |
+| **Overlap check** | Built: the task-set build removes requests that overlap an item from the training side. Planned: a proof set that overlaps a training set makes the verdict UNKNOWN | The task-set build, on your machine |
 
 Rules that keep the proof honest:
 
 - **Time split.** The proof set comes from traffic captured after the training window ended.
-- **Overlap.** The task-set build compares every request before the split with the held-out items,
-  by normalized text (exact) and by shared runs of 13 words (near), and removes them from the
-  training side; it reports counts only (built). It does not find a held-out item asked again in
-  other words, so a reworded item may still be trained on. For a model trained on other data, its
+- **Overlap.** The task-set build compares every request before the split with the held-out items
+  on what the user sees (system prompts left out): the same words (exact), a shared run of 13 words
+  (near), or a whole item of 4 to 12 words inside the request. It removes them from the training
+  side and reports counts only (built). It does not find an item asked again in other words, an item
+  of 3 words or fewer inside a longer request, or a short request that is only part of a longer
+  item, so those may still be trained on. For a model trained on other data, its
   training sets are compared the same way before the proof (planned): any exact overlap, or near
   overlap above 1% of the proof set, makes the verdict UNKNOWN.
 - **Same tokenizer for KL.** The divergence check compares token IDs, so it reads KL only when both

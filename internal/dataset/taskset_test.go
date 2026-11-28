@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -167,13 +168,13 @@ func TestBuildTaskSetRefusals(t *testing.T) {
 		want string
 	}{
 		"unknown grade":   {func(_ *[]TrafficRecord, g *[]Grade, _ *TaskSetOptions) { (*g)[0].ID = "missing" }, "names no request"},
-		"graded twice":    {func(_ *[]TrafficRecord, g *[]Grade, _ *TaskSetOptions) { *g = append(*g, (*g)[0]) }, "graded twice"},
+		"graded twice":    {func(_ *[]TrafficRecord, g *[]Grade, _ *TaskSetOptions) { *g = append(*g, (*g)[0]) }, "grades the same request as line"},
 		"bad answer":      {func(_ *[]TrafficRecord, g *[]Grade, _ *TaskSetOptions) { (*g)[0].Expected = "about ninety" }, "number or a letter"},
 		"not a choice":    {func(_ *[]TrafficRecord, g *[]Grade, o *TaskSetOptions) { o.Choices = []string{"yes", "no"} }, "not one of the choices"},
 		"one choice":      {func(_ *[]TrafficRecord, _ *[]Grade, o *TaskSetOptions) { o.Choices = []string{"yes"} }, "2 to 4 choices"},
 		"repeated choice": {func(_ *[]TrafficRecord, _ *[]Grade, o *TaskSetOptions) { o.Choices = []string{"yes", "YES"} }, "distinct label"},
 		"mixed times":     {func(r *[]TrafficRecord, _ *[]Grade, _ *TaskSetOptions) { (*r)[0].Time = time.Time{} }, "every request a time"},
-		"repeated id":     {func(r *[]TrafficRecord, _ *[]Grade, _ *TaskSetOptions) { (*r)[1].ID = (*r)[0].ID }, "is repeated"},
+		"repeated id":     {func(r *[]TrafficRecord, _ *[]Grade, _ *TaskSetOptions) { (*r)[1].ID = (*r)[0].ID }, "repeats the id of line 1"},
 		"bad id":          {func(r *[]TrafficRecord, _ *[]Grade, _ *TaskSetOptions) { (*r)[0].ID = "a b" }, "id must be"},
 		"empty request":   {func(r *[]TrafficRecord, _ *[]Grade, _ *TaskSetOptions) { (*r)[0].Prompt = " " }, "neither a prompt"},
 		"ends with answer": {func(r *[]TrafficRecord, _ *[]Grade, _ *TaskSetOptions) {
@@ -218,7 +219,7 @@ func TestReadTrafficIgnoresServedAnswersAndGradesAreStrict(t *testing.T) {
 	if bytes.Contains(build.Set, []byte("served answer")) {
 		t.Fatal("an answer that was served must never be written")
 	}
-	if _, err = ReadGrades(strings.NewReader(`{"id":"r1","expected":"42","note":"checked by Ana"}`)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+	if _, err = ReadGrades(strings.NewReader(`{"id":"r1","expected":"42","note":"checked by Ana"}`)); err == nil || !strings.Contains(err.Error(), "a field it does not know") || strings.Contains(err.Error(), "note") {
 		t.Fatalf("a grade holds an answer and nothing else, got %v", err)
 	}
 	if _, err = ReadTraffic(strings.NewReader("{\"id\":\"x\",\"prompt\":\"" + strings.Repeat("y", MaxTrafficLineBytes) + "\"}\n")); err == nil || !strings.Contains(err.Error(), "longer than") {
@@ -226,5 +227,200 @@ func TestReadTrafficIgnoresServedAnswersAndGradesAreStrict(t *testing.T) {
 	}
 	if _, err = ReadTraffic(strings.NewReader("not json\n")); err == nil {
 		t.Fatal("a line that is not JSON must be refused")
+	}
+}
+
+// systemTraffic is 40 requests that all carry the same 20-word system
+// prompt: 30 before the split with distinct questions, then 10 graded.
+func systemTraffic(asMessages bool) ([]TrafficRecord, []Grade) {
+	system := "You are the support assistant for an online shop. Answer briefly, politely, and only about orders, shipping, and returns."
+	var records []TrafficRecord
+	var grades []Grade
+	for index := 1; index <= 40; index++ {
+		question := fmt.Sprintf("Customer %d asks: how many parcels arrive if %d boxes ship twice?", index, index)
+		record := TrafficRecord{ID: fmt.Sprintf("s-%02d", index), System: system, Prompt: question}
+		if asMessages {
+			record.System, record.Prompt = "", ""
+			record.Messages = []qualitycheck.Message{{Role: "system", Content: system}, {Role: "user", Content: question}}
+		}
+		records = append(records, record)
+		if index > 30 {
+			grades = append(grades, Grade{ID: record.ID, Expected: fmt.Sprint(index * 2)})
+		}
+	}
+	return records, grades
+}
+
+func TestASharedSystemPromptIsNotOverlap(t *testing.T) {
+	for _, asMessages := range []bool{false, true} {
+		records, grades := systemTraffic(asMessages)
+		options := taskOptions()
+		options.TrainLocation = &Location{Kind: LocationAgentLocal, URI: "local:support-train"}
+		build, err := BuildTaskSet(records, grades, options, licensereview.Default())
+		if err != nil {
+			t.Fatalf("messages=%v: %v", asMessages, err)
+		}
+		if report := build.Report; report.Items != 10 || report.Training != 30 || report.OverlapExact+report.OverlapNear+report.OverlapContained != 0 {
+			t.Fatalf("messages=%v: report = %+v", asMessages, report)
+		}
+		// The system prompt is still part of each item and training record.
+		if !bytes.Contains(build.Set, []byte("online shop")) || !bytes.Contains(build.Training, []byte("online shop")) {
+			t.Fatalf("messages=%v: the system prompt must stay in the set", asMessages)
+		}
+	}
+}
+
+func TestALongSharedTemplateInPromptsWarnsAndNamesTheCause(t *testing.T) {
+	records, grades := systemTraffic(false)
+	for index := range records {
+		records[index].Prompt, records[index].System = records[index].System+"\n"+records[index].Prompt, ""
+	}
+	options := taskOptions()
+	build, err := BuildTaskSet(records, grades, options, licensereview.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if build.Report.OverlapNear != 30 || !slices.ContainsFunc(build.Report.Warnings, func(warning string) bool { return strings.Contains(warning, "send it as the system prompt") }) {
+		t.Fatalf("report = %+v", build.Report)
+	}
+	options.TrainLocation = &Location{Kind: LocationAgentLocal, URI: "local:support-train"}
+	if _, err = BuildTaskSet(records, grades, options, licensereview.Default()); err == nil || !strings.Contains(err.Error(), "all 30 requests before the split were removed (0 same words as an item, 30 near copies") {
+		t.Fatalf("an emptied training side says why, got %v", err)
+	}
+}
+
+func TestItemsThatDifferInASymbolOrTheirAnswerAreKept(t *testing.T) {
+	prompts := []struct{ prompt, expected string }{
+		{"What is 7 + 5?", "12"}, {"What is 7 - 5?", "2"}, {"What is 7 * 5?", "35"}, {"Is 7 > 5? Answer A for yes, B for no.", "A"}, {"Is 7 < 5? Answer A for yes, B for no.", "B"},
+		{"what is 7+5", "12"},                                  // the first item again, spaced and cased differently: merged
+		{"WHAT IS 7 - 5?", "5"},                                // reads as the second item but is graded differently: kept, with a warning
+		{"What is 3.5 + 1?", "4.5"}, {"What is 35 + 1?", "36"}, // a decimal point is not dropped
+	}
+	var records []TrafficRecord
+	var grades []Grade
+	for index, item := range prompts {
+		records = append(records, TrafficRecord{ID: fmt.Sprintf("m-%d", index+1), Prompt: item.prompt})
+		grades = append(grades, Grade{ID: fmt.Sprintf("m-%d", index+1), Expected: item.expected})
+	}
+	build, err := BuildTaskSet(records, grades, taskOptions(), licensereview.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := build.Report
+	if report.Items != 8 || report.RepeatedGrades != 1 || len(report.Merged) != 1 || report.Merged[0] != (GradeMerge{Line: 6, IntoLine: 1}) {
+		t.Fatalf("report = %+v", report)
+	}
+	if !slices.ContainsFunc(report.Warnings, func(warning string) bool { return strings.Contains(warning, "traffic lines 2 and 7") }) {
+		t.Fatalf("a near twin graded differently is named by its lines: %v", report.Warnings)
+	}
+	// The same request graded twice differently is a grading mistake.
+	records = append(records, TrafficRecord{ID: "m-10", Prompt: "What is 7 * 5?"})
+	grades = append(grades, Grade{ID: "m-10", Expected: "36"})
+	if _, err = BuildTaskSet(records, grades, taskOptions(), licensereview.Default()); err == nil || !strings.Contains(err.Error(), "traffic lines 3 and 10 are the same request with different grades") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAShortItemIsFoundInsideALongerRequest(t *testing.T) {
+	var records []TrafficRecord
+	var grades []Grade
+	before := []string{
+		"Hi! Is express shipping available to Norway? I need my order by Friday.", // holds the 6-word item
+		"Can you ship to Norway by Friday, please?",                               // shares words, not the whole item
+		"Please ship to Norway today.",                                            // holds the 3-word item: too short to look for
+	}
+	for index, prompt := range before {
+		records = append(records, TrafficRecord{ID: fmt.Sprintf("b-%d", index+1), Prompt: prompt})
+	}
+	for index, prompt := range []string{"Is express shipping available to Norway? Answer A for yes, B for no.", "Ship to Norway", "How many days does express shipping to Norway take?"} {
+		records = append(records, TrafficRecord{ID: fmt.Sprintf("g-%d", index+1), Prompt: prompt})
+		grades = append(grades, Grade{ID: fmt.Sprintf("g-%d", index+1), Expected: []string{"A", "B", "2"}[index]})
+	}
+	records[3].Prompt = "Is express shipping available to Norway?"
+	build, err := BuildTaskSet(records, grades, taskOptions(), licensereview.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report := build.Report; report.OverlapContained != 1 || report.OverlapExact != 0 || report.OverlapNear != 0 || report.Training != 2 {
+		t.Fatalf("report = %+v", report)
+	}
+}
+
+func TestReadersRefuseInvalidUTF8AndFilesOverTheirSize(t *testing.T) {
+	if _, err := ReadTraffic(strings.NewReader("{\"id\":\"a\",\"prompt\":\"caf\xe9\"}\n")); err == nil || !strings.Contains(err.Error(), "traffic line 1 is not valid UTF-8") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := ReadGrades(strings.NewReader("{\"id\":\"a\",\"expected\":\"4\xff\"}\n")); err == nil || !strings.Contains(err.Error(), "grades line 1 is not valid UTF-8") {
+		t.Fatalf("got %v", err)
+	}
+	lines := strings.Repeat("{\"id\":\"a\",\"prompt\":\"x\"}\n", 100)
+	err := readLines(strings.NewReader(lines), "traffic", len(lines)-1, func(int, []byte) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "the traffic file is larger than") {
+		t.Fatalf("got %v", err)
+	}
+	if err = readLines(strings.NewReader(lines), "traffic", len(lines), func(int, []byte) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMessagesNameTheLineNeverTheText(t *testing.T) {
+	records, grades := traffic()
+	for name, test := range map[string]struct {
+		build  func() error
+		secret string
+	}{
+		"bad answer": {func() error {
+			g := append([]Grade(nil), grades...)
+			g[0].Expected = "about ninety euros"
+			_, err := BuildTaskSet(records, g, taskOptions(), licensereview.Default())
+			return err
+		}, "ninety"},
+		"unknown grade": {func() error {
+			g := append([]Grade(nil), grades...)
+			g[0].ID = "ticket-4471-anna"
+			_, err := BuildTaskSet(records, g, taskOptions(), licensereview.Default())
+			return err
+		}, "anna"},
+		"repeated id": {func() error {
+			r := append([]TrafficRecord(nil), records...)
+			r[1].ID = r[0].ID
+			_, err := BuildTaskSet(r, grades, taskOptions(), licensereview.Default())
+			return err
+		}, "req-01"},
+		"bad time": {func() error {
+			_, err := ReadTraffic(strings.NewReader(`{"id":"a","time":"yesterday at noon","prompt":"x"}`))
+			return err
+		}, "noon"},
+		"bad JSON": {func() error {
+			_, err := ReadTraffic(strings.NewReader(`{"id":"a","prompt":"my card 4111" oops}`))
+			return err
+		}, "4111"},
+		"unknown grade field": {func() error {
+			_, err := ReadGrades(strings.NewReader(`{"id":"a","expected":"4","customer_email":"x"}`))
+			return err
+		}, "customer_email"},
+	} {
+		err := test.build()
+		if err == nil || strings.Contains(err.Error(), test.secret) || !strings.Contains(err.Error(), "line") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestWordsKeepSymbolsAndNumbers(t *testing.T) {
+	for text, want := range map[string]string{
+		"What is 7 + 5?":        "what is 7 + 5",
+		"what is 7+5":           "what is 7 + 5",
+		"Is 7 > 5?":             "is 7 > 5",
+		"Costs 1,250.50 (net)!": "costs 1,250.50 ( net )",
+		"“Quoted”, and done.":   "quoted and done",
+	} {
+		if got := strings.Join(words(text), " "); got != want {
+			t.Errorf("words(%q) = %q, want %q", text, got, want)
+		}
+	}
+	hashes := wordHashes(words("a b c d e"))
+	if runs := runHashes(hashes, 3); len(runs) != 3 || runs[0] != runHashes(wordHashes(words("a b c")), 3)[0] || runs[2] != runHashes(wordHashes(words("c d e")), 3)[0] {
+		t.Fatalf("rolling hashes differ from direct ones: %v", runs)
 	}
 }
