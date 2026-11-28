@@ -201,8 +201,9 @@
           "note": "A hosted API is a Model as a Service (condition 2). Allowed while InferCrane's group revenue stays at or below US$10 billion over 12 months; above it, Z.AI's security review comes first."
         },
         "publishing_benchmark_outputs": {
-          "status": "allowed",
-          "note": "The licence sets no condition on outputs; they are provided as is (condition 3)."
+          "status": "unknown",
+          "note": "The licence mentions outputs only in its warranty disclaimer (condition 3): it neither grants nor restricts publishing them. Silence is not a permission, so publishing stays unknown until Z.AI says otherwise.",
+          "clause": "THE SOFTWARE AND ANY OUTPUT AND RESULTS THEREFROM ARE PROVIDED ON AN \"AS IS\" BASIS"
         }
       },
       "disclaimer": "A reading of the licence text for InferCrane's own product decisions. It is not legal advice: customers read the licence themselves."
@@ -280,7 +281,7 @@
         {
           "id": "acceptable-use",
           "when": "always",
-          "text": "Use follows Meta's Acceptable Use Policy for this version, incorporated by reference (section 1.b.iv). The policy was not read in this review."
+          "text": "Use follows the Llama 4 Acceptable Use Policy, incorporated by reference (section 1.b.iv; read in models/llama4/USE_POLICY.md at the same commit). Neither you nor others you allow may use the model to break the law or others' rights (1), risk death or bodily harm (3), or deceive (4), including presenting outputs as human-generated and tools built to make unlawful content (6). Known dangers of the AI system are disclosed to end users (5)."
         },
         {
           "id": "large-user-licence",
@@ -292,15 +293,16 @@
       "permissions": {
         "customer_account_serving": {
           "status": "allowed-with-conditions",
-          "note": "Use is granted (section 1.a). Making it available to others needs the agreement copy and \"Built with Llama\" (1.b.i); the Acceptable Use Policy applies (1.b.iv); the 700 million user threshold needs Meta's licence (section 2)."
+          "note": "Use is granted (section 1.a). Making it available to others needs the agreement copy and \"Built with Llama\" (1.b.i). The Acceptable Use Policy applies (1.b.iv): no prohibited use by the customer or anyone they allow, and known dangers disclosed to end users (5). The 700 million user threshold needs Meta's licence (section 2)."
         },
         "hosted_api": {
           "status": "allowed-with-conditions",
-          "note": "A hosted API makes the model available as a service (1.b.i): the agreement copy, \"Built with Llama\", the Acceptable Use Policy, and the 700 million user threshold (section 2) apply."
+          "note": "A hosted API makes the model available as a service (1.b.i): the agreement copy and \"Built with Llama\" apply, and the 700 million user threshold (section 2). The Acceptable Use Policy forbids allowing others its prohibited uses, so the API's terms carry them; it sets no other rule for hosting."
         },
         "publishing_benchmark_outputs": {
           "status": "allowed-with-conditions",
-          "note": "The agreement sets no condition on publishing outputs; their content falls under the Acceptable Use Policy, which this review did not read."
+          "note": "The agreement sets no condition on publishing outputs. The Acceptable Use Policy forbids presenting outputs as human-generated (4.5) and content that infringes others' rights (1.6): published outputs are labelled as the model's.",
+          "clause": "Representing that the use of Llama 4 or outputs are human generated"
         }
       },
       "disclaimer": "A reading of the licence text for InferCrane's own product decisions. It is not legal advice: customers read the licence themselves."
@@ -330,7 +332,7 @@
         {
           "id": "acceptable-use",
           "when": "always",
-          "text": "Use follows Meta's Acceptable Use Policy for this version, incorporated by reference (section 1.b.iv). The policy was not read in this review."
+          "text": "Use follows the Llama 3.3 Acceptable Use Policy, incorporated by reference (section 1.b.iv; read in models/llama3_3/USE_POLICY.md at the same commit). Neither you nor others you allow may use the model to break the law or others' rights (1), risk death or bodily harm (2), or deceive (3), including presenting outputs as human-generated and tools built to make unlawful content (5). Known dangers of the AI system are disclosed to end users (4)."
         },
         {
           "id": "large-user-licence",
@@ -342,15 +344,16 @@
       "permissions": {
         "customer_account_serving": {
           "status": "allowed-with-conditions",
-          "note": "Use is granted (section 1.a). Making it available to others needs the agreement copy and \"Built with Llama\" (1.b.i); the Acceptable Use Policy applies (1.b.iv); the 700 million user threshold needs Meta's licence (section 2)."
+          "note": "Use is granted (section 1.a). Making it available to others needs the agreement copy and \"Built with Llama\" (1.b.i). The Acceptable Use Policy applies (1.b.iv): no prohibited use by the customer or anyone they allow, and known dangers disclosed to end users (4). The 700 million user threshold needs Meta's licence (section 2)."
         },
         "hosted_api": {
           "status": "allowed-with-conditions",
-          "note": "A hosted API makes the model available as a service (1.b.i): the agreement copy, \"Built with Llama\", the Acceptable Use Policy, and the 700 million user threshold (section 2) apply."
+          "note": "A hosted API makes the model available as a service (1.b.i): the agreement copy and \"Built with Llama\" apply, and the 700 million user threshold (section 2). The Acceptable Use Policy forbids allowing others its prohibited uses, so the API's terms carry them; it sets no other rule for hosting."
         },
         "publishing_benchmark_outputs": {
           "status": "allowed-with-conditions",
-          "note": "The agreement sets no condition on publishing outputs; their content falls under the Acceptable Use Policy, which this review did not read."
+          "note": "The agreement sets no condition on publishing outputs. The Acceptable Use Policy forbids presenting outputs as human-generated (3.5) and content that infringes others' rights (1.6): published outputs are labelled as the model's.",
+          "clause": "Representing that the use of Llama 3.3 or outputs are human-generated"
         }
       },
       "disclaimer": "A reading of the licence text for InferCrane's own product decisions. It is not legal advice: customers read the licence themselves."
@@ -380,7 +383,7 @@
         {
           "id": "acceptable-use",
           "when": "always",
-          "text": "Use follows Meta's Acceptable Use Policy for this version, incorporated by reference (section 1.b.iv). The policy was not read in this review."
+          "text": "Use follows the Llama 3.1 Acceptable Use Policy, incorporated by reference (section 1.b.iv; read in models/llama3_1/USE_POLICY.md at the same commit). Neither you nor others you allow may use the model to break the law or others' rights (first bullet), risk death or bodily harm (second bullet), or deceive (third bullet), including presenting outputs as human-generated. Known dangers of the AI system are disclosed to end users (fourth bullet)."
         },
         {
           "id": "large-user-licence",
@@ -392,15 +395,16 @@
       "permissions": {
         "customer_account_serving": {
           "status": "allowed-with-conditions",
-          "note": "Use is granted (section 1.a). Making it available to others needs the agreement copy and \"Built with Llama\" (1.b.i); the Acceptable Use Policy applies (1.b.iv); the 700 million user threshold needs Meta's licence (section 2)."
+          "note": "Use is granted (section 1.a). Making it available to others needs the agreement copy and \"Built with Llama\" (1.b.i). The Acceptable Use Policy applies (1.b.iv): no prohibited use by the customer or anyone they allow, and known dangers disclosed to end users (fourth bullet). The 700 million user threshold needs Meta's licence (section 2)."
         },
         "hosted_api": {
           "status": "allowed-with-conditions",
-          "note": "A hosted API makes the model available as a service (1.b.i): the agreement copy, \"Built with Llama\", the Acceptable Use Policy, and the 700 million user threshold (section 2) apply."
+          "note": "A hosted API makes the model available as a service (1.b.i): the agreement copy and \"Built with Llama\" apply, and the 700 million user threshold (section 2). The Acceptable Use Policy forbids allowing others its prohibited uses, so the API's terms carry them; it sets no other rule for hosting."
         },
         "publishing_benchmark_outputs": {
           "status": "allowed-with-conditions",
-          "note": "The agreement sets no condition on publishing outputs; their content falls under the Acceptable Use Policy, which this review did not read."
+          "note": "The agreement sets no condition on publishing outputs. The Acceptable Use Policy forbids presenting outputs as human-generated (third bullet) and content that infringes others' rights (first bullet): published outputs are labelled as the model's.",
+          "clause": "Representing that the use of Llama 3.1 or outputs are human-generated"
         }
       },
       "disclaimer": "A reading of the licence text for InferCrane's own product decisions. It is not legal advice: customers read the licence themselves."
@@ -424,7 +428,7 @@
         },
         {
           "id": "maas-licence",
-          "when": "hosting-as-a-service",
+          "when": "commercial-use",
           "text": "A licensee whose group runs a Model as a Service or AI Work Assistant business gets Qwen's separate licence before any commercial use, except internal use that makes neither the model, its outputs, nor its capabilities available to any third party (condition 2).",
           "record": "qwen-maas-licence"
         },

@@ -1,9 +1,10 @@
 // Package licensereview holds the licences InferCrane has reviewed, as data:
 // what each one was reviewed for (serving model weights, training on a
 // model's answers, training or evaluating on a dataset) and the obligations
-// its text records, in plain words. Code never judges a licence. It looks up
-// the recorded review, shows the obligations next to a verdict, and asks for
-// the customer's own record where an obligation names one. A licence that is
+// its text records, in plain words. Code never judges a licence: it looks up
+// whether a licence was reviewed for a use. The obligations and permissions
+// are written for people to read; no code reads them yet, and nothing asks
+// for the customer's records an obligation names (planned). A licence that is
 // not in the registry is not reviewed, and nothing that needs it is admitted.
 //
 // The built-in registry (reviewed-licenses.json) changes only by review in
@@ -51,15 +52,18 @@ var uses = []Use{UseModelWeights, UseTeacherOutputs, UseDatasetTraining, UseData
 
 // When an obligation applies, as its licence text says.
 const (
-	WhenAlways              = "always"
-	WhenServing             = "serving"
-	WhenHostingAsAService   = "hosting-as-a-service"
+	WhenAlways            = "always"
+	WhenServing           = "serving"
+	WhenHostingAsAService = "hosting-as-a-service"
+	// WhenCommercialUse is any commercial use, for example by a licensee in
+	// a line of business the licence names.
+	WhenCommercialUse       = "commercial-use"
 	WhenDistribution        = "distribution"
 	WhenNamingDerivatives   = "naming-derivatives"
 	WhenAboveUsageThreshold = "above-usage-threshold"
 )
 
-var whens = []string{WhenAlways, WhenServing, WhenHostingAsAService, WhenDistribution, WhenNamingDerivatives, WhenAboveUsageThreshold}
+var whens = []string{WhenAlways, WhenServing, WhenHostingAsAService, WhenCommercialUse, WhenDistribution, WhenNamingDerivatives, WhenAboveUsageThreshold}
 
 var (
 	idPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$`)
@@ -67,9 +71,9 @@ var (
 )
 
 // Obligation is one duty a licence's text records. Record, when set, names
-// the customer's own record the obligation needs before a model under the
-// licence serves a canary, for example that they hold the licensor's
-// agreement for hosting as a service, or that it does not apply to them.
+// the customer's own record the obligation will need, for example that they
+// hold the licensor's agreement for hosting as a service, or that it does not
+// apply to them. Nothing asks for that record yet (planned).
 type Obligation struct {
 	ID     string `json:"id"`
 	When   string `json:"when"`
