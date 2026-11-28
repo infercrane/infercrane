@@ -23,6 +23,7 @@ type commandSpec struct {
 // with a verb, and say what you get.
 var publicCommandSpecs = []commandSpec{
 	{use: "login [flags]", short: "Sign in through your browser", section: "start", suggestFor: []string{"signin", "setup"}},
+	{use: "start [MODEL] [flags]", short: "Get a starting setup for your workload and budget", section: "start", suggestFor: []string{"suggest", "begin"}},
 	{use: "deploy MODEL [flags]", short: "Deploy a model and get an endpoint", section: "start", suggestFor: []string{"run", "create", "up"}},
 	{use: "request ENDPOINT [flags]", short: "Send a test request to an endpoint", section: "start", suggestFor: []string{"chat", "curl", "invoke", "call"}},
 	{use: "models [QUERY] | models ACTION [arguments] [flags]", short: "Browse models, or check any Hugging Face model", section: "start", suggestFor: []string{"model"}},
@@ -148,6 +149,15 @@ var commandExamples = map[string]string{
 
   # Resume following one after a disconnect
   infercrane operation watch OPERATION_ID`,
+	"start": `  # A starting setup for chat traffic, priced on your cloud
+  infercrane start --peak 16 --input-tokens 800 --output-tokens 300 --budget 1500 --cloud aws --region us-east-1
+
+  # Coming from a closed API: the answer points to the migration Proof
+  infercrane start --closed-model gpt-4o-mini --peak 8 --input-tokens 1200 --output-tokens 400
+
+  # Write the suggested setup, then deploy it
+  infercrane start qwen3-8b --gpu L4 --peak 16 --input-tokens 40 --output-tokens 250 --spec start.yaml
+  infercrane deploy start.yaml --wait`,
 	"models": `  # Reviewed starting points
   infercrane models qwen
 
@@ -622,6 +632,19 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("allow-image", "", "image repository test setups may use (repeatable); nothing else runs")
 		stringFlag("allow-accelerator", "", "accelerator test setups may request (repeatable); default any")
 		stringFlag("eval-set", "", "a local eval set NAME=PATH for the answer check (repeatable); it never leaves this cluster")
+	case "start":
+		stringFlag("kind", "", "traffic: chat, agent, rag, or batch (default chat)")
+		stringFlag("peak", "", "most requests in flight at once")
+		stringFlag("input-tokens", "", "typical prompt length in tokens")
+		stringFlag("output-tokens", "", "typical answer length in tokens")
+		stringFlag("ttft-p95-ms", "", "latency target: p95 time to first token, in ms")
+		stringFlag("tpot-p95-ms", "", "latency target: p95 time between tokens, in ms")
+		stringFlag("budget", "", "monthly budget in US dollars")
+		stringFlag("closed-model", "", "the closed model you use today, such as gpt-4o-mini")
+		stringFlag("cloud", "", "cloud you deploy to: aws, gcp, runpod, or kubernetes")
+		stringFlag("region", "", "region in that cloud")
+		stringFlag("gpu", "", "only setups on this GPU")
+		stringFlag("spec", "", "write the suggested setup as a new DeploymentSpec file")
 	case "request":
 		stringFlag("message", "Say hello in one sentence.", "user message")
 		stringFlag("protocol", "chat", "chat, responses, embeddings, completions, or batch")
@@ -832,6 +855,7 @@ func completionFor(command string) func(*cobra.Command, []string, string) ([]str
 		"recipe":      {"--name", "--version", "--benchmark", "--output"},
 		"recipes":     {"--limit", "--output"},
 		"models":      {"--revision", "--secret", "--context-tokens", "--concurrency", "--spec", "--from", "--kind", "--base-model", "--output"},
+		"start":       {"--kind", "--peak", "--input-tokens", "--output-tokens", "--ttft-p95-ms", "--tpot-p95-ms", "--budget", "--closed-model", "--cloud", "--region", "--gpu", "--spec", "--output"},
 		"lab":         {"--objective", "--profile", "--max-ttft-p95-ms", "--workload-digest", "--output"},
 		"optimize":    {"--model-secret", "--adapter", "--provider", "--region", "--gpu", "--runtimes", "--objective", "--profile", "--source", "--target-concurrency", "--workload-fingerprint", "--aiconfigurator-python", "--allow-model-metadata-network", "--search", "--model-config", "--max-ttft-p95-ms", "--max-tpot-p95-ms", "--max-error-rate", "--min-goodput", "--min-output-tokens-second", "--max-hourly-cost", "--include-simulated", "--max-candidates", "--write-dir", "--file", "--idempotency-key", "--target-deployment", "--limit", "--max-cost-usd", "--expires-in", "--candidate", "--yes", "--output", "--once", "--html", "--engine-version", "--image", "--model", "--endpoint", "--eval-set", "--wait", "--plan"},
 		"passport":    {"--revision", "--file", "--output"},

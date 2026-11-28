@@ -15,7 +15,7 @@ func TestCatalogIsPinnedDistinctAndTruthful(t *testing.T) {
 		}
 		profiles := map[string]bool{}
 		for _, profile := range entry.Profiles {
-			if profile.Name == "" || profiles[profile.Name] || profile.Runtime == "" || profile.ComputeMode == "" || profile.GPUCount < 1 || profile.GPUCount > 1024 || profile.MinReplicas < 0 || profile.MaxReplicas < max(1, profile.MinReplicas) || profile.EvidenceClass != configurationEvidence || profile.QualificationScope == "" {
+			if profile.Name == "" || profiles[profile.Name] || profile.Runtime == "" || profile.ComputeMode == "" || profile.GPUCount < 1 || profile.GPUCount > 1024 || profile.MinReplicas < 0 || profile.MaxReplicas < max(1, profile.MinReplicas) || profile.EvidenceClass != configurationEvidence || profile.QualificationScope == "" || profile.Starting != nil {
 				t.Fatalf("invalid profile for %s: %+v", entry.Name, profile)
 			}
 			if len(profile.CompatibleGPUs) > 0 && !contains(profile.CompatibleGPUs, profile.GPUHint) {

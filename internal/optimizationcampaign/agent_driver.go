@@ -904,7 +904,14 @@ func (d AgentDriver) Guard(ctx context.Context, candidateID string, candidate do
 	policy, _ := json.Marshal(AgentGuardPolicy())
 	recorded, err := d.Store.RecordAgentReleaseGuardEvaluation(ctx, domain.AgentReleaseGuardEvaluation{TenantID: candidate.TenantID, AgentID: campaign.AgentID, CampaignID: campaign.ID, CandidateID: candidate.ID,
 		ActiveSetupID: AgentServerID(campaign.AgentID, campaign.TargetEndpoint), CandidateSetupID: candidate.RevisionID, BenchmarkID: row.ID, Decision: decision, ReasonCodesJSON: string(reasons), MetricsJSON: string(metrics), PolicyJSON: string(policy)})
-	if err != nil {
+	switch {
+	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrNotFound):
+		// The store refuses the decision for good: another decision is
+		// stored on this measurement, the row names another setup or
+		// measurement than the candidate's, or the evidence is refused. A
+		// retry would be refused the same way, so the setup fails once.
+		return GuardResult{}, operations.Permanent("optimization_release_guard_record_refused", err)
+	case err != nil:
 		return GuardResult{}, operations.Retryable("optimization_release_guard_record_failed", err)
 	}
 	return GuardResult{EvaluationID: recorded.ID, Decision: decision, FailureCode: code}, nil

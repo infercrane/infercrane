@@ -1,0 +1,128 @@
+---
+title: InferCrane on top of llm-d
+description: Keep llm-d for scheduling and prefill/decode serving, and use InferCrane to observe its vLLM pods, record the traffic shape, and check a scheduler, split, or engine change before it ships. No adapter exists; each step says whether it was tested.
+sidebarTitle: llm-d
+---
+
+# InferCrane on top of llm-d
+
+[llm-d](https://github.com/llm-d/llm-d) serves vLLM on Kubernetes behind a Gateway API scheduler that
+picks a pod for each request, and can split prefill and decode across pods. InferCrane doesn't
+replace any of that. On top of it, InferCrane can show whether a change to the stack holds before it
+reaches all your traffic:
+
+- a new scheduler configuration, such as another scoring of prefix-cache hits and load;
+- a prefill/decode split against an aggregated deployment, or another ratio of the two;
+- a new vLLM release in the pods llm-d runs.
+
+<Warning>
+There is no llm-d adapter. InferCrane does not install, configure, or write any llm-d or Gateway API
+resource, and it cannot stand up an llm-d variant for you. The steps below use InferCrane features
+that work on plain vLLM servers; none has been run against an llm-d install, so each is marked
+**untested** here. `infercrane integrations --output json` lists `llm-d` as a registered boundary
+whose real-cluster qualification is deferred.
+</Warning>
+
+## Who owns what
+
+| Concern | Owner |
+|---|---|
+| Gateway, scheduler, prefill/decode routing, KV transfer | llm-d |
+| vLLM pods and their placement | llm-d and Kubernetes |
+| Observation, the recorded traffic shape, answer checks, the verdict and its evidence | InferCrane |
+| Which version of the stack gets your traffic | You, through llm-d |
+
+## The change you want to check
+
+Stand up the change beside your current stack: a second llm-d deployment with the new scheduler
+configuration, split, or vLLM image, on its own GPUs, behind its own gateway. InferCrane then compares
+the two. Keep everything else equal: model and revision, GPU type and total count, and the load you
+measure at.
+
+## 1. Observe the vLLM pods (untested with llm-d)
+
+Install the [agent](/architecture/agent) in the cluster
+([Install on your GPU cluster](/integrations/kubernetes-install#agent-only)) and name the vLLM servers
+it should watch, one per Service:
+
+```bash Observe a vLLM pod behind llm-d
+helm install agent deploy/helm/infercrane-agent -n models \
+  --set controlPlane.url=https://YOUR-CONTROL-PLANE \
+  --set 'agent.servers[0]=http://VLLM-SERVICE.NAMESPACE.svc:8000' \
+  --set agent.endpointName=current-stack --set agent.model=YOUR/MODEL
+```
+
+- Name a Service with one vLLM pod behind it. The control plane accepts an engine's metrics only when
+  the current scrape and its baseline come from one engine process.
+- The agent registers each server observe-only and reads its version, models, health, and engine
+  metrics. It never sends traffic to the server unless you make it serve the endpoint.
+- A request sent straight to a prefill or decode pod skips llm-d's scheduler and its split, so read
+  those pods' metrics only; send test load through the gateway.
+- Whether the llm-d gateway passes the agent's health probe is untested.
+
+## 2. Record the traffic shape (untested with llm-d)
+
+Import the gateway's request log as content-free observations: start time, latency, token counts,
+and status, never prompt or answer text. Then capture the trace:
+
+```bash Import request shapes and capture the trace
+curl -fsS -X POST "$INFERCRANE_URL/api/v1/endpoints/current-stack/traffic-observations" \
+  -H "Authorization: Bearer $INFERCRANE_API_KEY" -H 'Content-Type: application/json' \
+  -d @observations.json
+infercrane migrate capture current-stack --window 24h
+```
+
+The format is in [telemetry](/features/telemetry#import-existing-production-telemetry). Whether your
+gateway's log carries token counts depends on the gateway and how its access log is configured;
+check before you rely on it.
+
+## 3. Check the answers (untested through the llm-d gateway)
+
+A scheduler change should not change answers. A prefill/decode split or a vLLM upgrade can. Read how
+far the new stack's next-token distribution moved from the current one's on the same prompts:
+
+```bash Compare answers between the two stacks
+infercrane evaluation divergence --reference http://CURRENT-GATEWAY/ --candidate http://NEW-GATEWAY/ \
+  --model YOUR/MODEL --eval-set eval-set.json --output json
+```
+
+This works between any two OpenAI-compatible servers that return prompt log probabilities, which vLLM
+does. Whether the llm-d gateway, and a split deployment, pass `prompt_logprobs` through is untested.
+See [divergence of a precision change](/features/semantic-quality#divergence-of-a-precision-change).
+
+## 4. Read a verdict per load (untested with llm-d)
+
+A split that helps long prompts at high load can cost short chat at low load, so measure every load
+you care about. Measure both stacks with [AIPerf](/integrations/aiperf) through their gateways, the
+current stack before and after the new one, and write the output tokens per second into a
+content-free screen summary. Write its two rules first: how far the current stack's two runs may
+differ, and the smallest gain that counts. Then:
+
+```bash Read the verdict
+infercrane optimize band-verdict --file screen.json
+```
+
+The verdict says, per load band, whether the new stack wins, loses, or can't be told from the
+current one. It reads the numbers you give it; it doesn't measure them and isn't signed, so it is a
+screen, not a proof. See [a verdict per load band](/features/optimization#a-verdict-per-load-band).
+
+## 5. Roll out
+
+Moving traffic is llm-d's job here. InferCrane's guarded rollout and automatic rollback apply only to
+traffic InferCrane routes, so they do not cover a change llm-d rolls out.
+
+## What is tested and what is not
+
+| Step | State |
+|---|---|
+| Observing a vLLM server with the agent, metric relay, content-free records | Tested on plain servers, including on Amazon EKS ([record](/testing/aws-real-evidence#eks-customer-install-on-one-a10g-27-nov-2026)). Untested with llm-d's pods |
+| Importing request shapes and capturing a trace | Covered by InferCrane's API tests. Untested with an llm-d gateway log |
+| Divergence between two servers | Covered by InferCrane's tests against test servers. Untested through the llm-d gateway |
+| Band verdict from a screen summary | Covered by InferCrane's tests. Untested on llm-d variants |
+| An InferCrane run that starts the llm-d variant, measures it, and rolls it out | Not built. Runs on an agent's endpoint start plain servers only |
+
+## Next
+
+- If you want InferCrane to run the whole check for you, use a plain vLLM server as the measured
+  setup: see [optimization runs on an agent's endpoint](/architecture/agent#optimization-runs-on-an-agent%E2%80%99s-endpoint).
+- For a prefill/decode graph InferCrane can deploy, see [NVIDIA Dynamo](/integrations/dynamo).

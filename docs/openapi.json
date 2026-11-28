@@ -6383,6 +6383,7 @@
       },
       "IntentPlan": {
         "additionalProperties": false,
+        "description": "configuration is absent, never null, when no configuration is formed: for example when start suggests nothing.",
         "properties": {
           "architecture": {
             "$ref": "#/components/schemas/IntentPlanArchitecture"
@@ -6421,6 +6422,14 @@
           "schema_version": {
             "const": "infercrane.intent-plan/v1",
             "type": "string"
+          },
+          "start": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StartAnswer"
+              }
+            ],
+            "description": "Present when the request sent workload, monthly_budget_usd, or current_closed_model."
           },
           "status": {
             "description": "unsupported: the automatic check found the model cannot run on the pinned runtimes; missing_choices names the reason and the nearest reviewed models.",
@@ -6569,6 +6578,13 @@
             },
             "type": "array"
           },
+          "runtime_env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Reviewed engine environment switches the profile sets.",
+            "type": "object"
+          },
           "runtime_version": {
             "type": "string"
           }
@@ -6610,6 +6626,7 @@
       },
       "IntentPlanEnvelope": {
         "additionalProperties": false,
+        "description": "deployment_draft is present only when plan.status is ready; otherwise it is absent, never null (for example when plan.start suggests nothing).",
         "properties": {
           "capacity_reserved": {
             "const": false,
@@ -6861,9 +6878,11 @@
             "type": "string"
           },
           "state": {
+            "description": "not_shown: on a control plane that sells managed compute, the provider is not one the caller uses with its own account, so the price is InferCrane's rate, which is not shown.",
             "enum": [
               "current",
-              "unavailable"
+              "unavailable",
+              "not_shown"
             ],
             "type": "string"
           },
@@ -6891,6 +6910,21 @@
             "required": [
               "model"
             ]
+          },
+          {
+            "required": [
+              "workload"
+            ]
+          },
+          {
+            "required": [
+              "current_closed_model"
+            ]
+          },
+          {
+            "required": [
+              "monthly_budget_usd"
+            ]
           }
         ],
         "properties": {
@@ -6912,6 +6946,11 @@
             "maximum": 1048576,
             "minimum": 256,
             "type": "integer"
+          },
+          "current_closed_model": {
+            "description": "The closed model used today. InferCrane does not guess an open equivalent; the start answer points to the migration Proof.",
+            "maxLength": 128,
+            "type": "string"
           },
           "gpu": {
             "maxLength": 128,
@@ -6936,6 +6975,12 @@
             "maxLength": 255,
             "type": "string"
           },
+          "monthly_budget_usd": {
+            "description": "Monthly budget the start answer's setups are checked against, at providers' listed prices.",
+            "exclusiveMinimum": 0,
+            "maximum": 10000000,
+            "type": "number"
+          },
           "objective": {
             "enum": [
               "interactive",
@@ -6952,6 +6997,14 @@
           "region": {
             "maxLength": 128,
             "type": "string"
+          },
+          "workload": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StartWorkloadRequest"
+              }
+            ],
+            "description": "Asks for a starting setup: the plan's start answer suggests one setup and up to two alternatives for this traffic."
           }
         },
         "type": "object"
@@ -16778,6 +16831,687 @@
           "base_model",
           "base_revision",
           "draft_tokens"
+        ],
+        "type": "object"
+      },
+      "StartAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "alternatives": {
+            "description": "Up to two more, from other models when no model was named.",
+            "items": {
+              "$ref": "#/components/schemas/StartSetup"
+            },
+            "maxItems": 2,
+            "type": "array"
+          },
+          "boundary": {
+            "type": "string"
+          },
+          "closed_model": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StartClosedModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "not_suggested": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "Why nothing is suggested, when nothing is: what excluded the setups, or that the named model has no starting setup, with the ways forward.",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "infercrane.start/v1",
+            "type": "string"
+          },
+          "suggested": {
+            "description": "The first setup for this workload; also the plan's configuration and deployment draft. Null when no starting setup holds the workload, or the named model has none; then the plan is needs_input, plan.configuration and the envelope's deployment_draft are absent, and reason says why.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StartSetup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workload": {
+            "$ref": "#/components/schemas/StartWorkload"
+          }
+        },
+        "required": [
+          "schema_version",
+          "workload",
+          "suggested",
+          "alternatives",
+          "not_suggested",
+          "closed_model",
+          "boundary"
+        ],
+        "type": "object"
+      },
+      "StartClosedModel": {
+        "additionalProperties": false,
+        "properties": {
+          "docs_path": {
+            "type": "string"
+          },
+          "named": {
+            "type": "string"
+          },
+          "next_step": {
+            "const": "migration_proof",
+            "type": "string"
+          },
+          "open_equivalent": {
+            "const": "unknown",
+            "description": "InferCrane does not guess an open model for a closed one.",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "named",
+          "open_equivalent",
+          "next_step",
+          "reason",
+          "docs_path"
+        ],
+        "type": "object"
+      },
+      "StartLatencyTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "tpot_p95_ms": {
+            "description": "p95 time between output tokens, in milliseconds.",
+            "maximum": 60000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "ttft_p95_ms": {
+            "description": "p95 time to first token, in milliseconds.",
+            "maximum": 600000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "StartReference": {
+        "additionalProperties": false,
+        "description": "One of InferCrane's measured runs that is comparable with the workload, on another machine: never a claim about the customer's deployment.",
+        "properties": {
+          "inside_target": {
+            "description": "Whether that run was inside the latency target the caller set. A fact about that run, not about the caller's servers.",
+            "type": "boolean"
+          },
+          "inter_token_p95_ms": {
+            "type": "number"
+          },
+          "measured_at": {
+            "additionalProperties": false,
+            "properties": {
+              "cell": {
+                "type": "string"
+              },
+              "concurrency": {
+                "type": "integer"
+              },
+              "input_tokens": {
+                "type": "integer"
+              },
+              "output_tokens": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cell",
+              "concurrency",
+              "input_tokens",
+              "output_tokens"
+            ],
+            "type": "object"
+          },
+          "measurement": {
+            "type": "string"
+          },
+          "output_tokens_per_second": {
+            "description": "That run's output speed. A cost reference gives no dollar figure.",
+            "type": "number"
+          },
+          "ran_on": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "statement": {
+            "type": "string"
+          },
+          "ttft_p95_ms": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "measured_at",
+          "ran_on",
+          "measurement",
+          "source",
+          "statement"
+        ],
+        "type": "object"
+      },
+      "StartSetup": {
+        "additionalProperties": false,
+        "properties": {
+          "cost": {
+            "additionalProperties": false,
+            "properties": {
+              "per_million_output_tokens": {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "$ref": "#/components/schemas/StartReference"
+                  },
+                  "state": {
+                    "description": "unknown: the cost on your GPUs needs their speed, which the Proof measures. not_shown: the price is InferCrane's rate. A comparable run of InferCrane's is a reference, not a bound.",
+                    "enum": [
+                      "not_shown",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "per_month": {
+                "additionalProperties": false,
+                "properties": {
+                  "hourly_usd": {
+                    "type": "number"
+                  },
+                  "hours": {
+                    "const": 730,
+                    "type": "integer"
+                  },
+                  "observed_at": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "region": {
+                    "type": "string"
+                  },
+                  "replicas": {
+                    "type": "integer"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "description": "current: a provider's listed price for the whole machine, still within its validity. not_shown: the setup runs on InferCrane's compute, whose price is not shown.",
+                    "enum": [
+                      "current",
+                      "not_shown",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  },
+                  "usd": {
+                    "type": "number"
+                  },
+                  "valid_until": {
+                    "format": "date-time",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state",
+                  "hours",
+                  "replicas",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "per_month",
+              "per_million_output_tokens"
+            ],
+            "type": "object"
+          },
+          "deployment_draft": {
+            "description": "Ready to POST to /deployments once nothing is missing.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeploymentCreate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "engine": {
+            "additionalProperties": false,
+            "properties": {
+              "args": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "env": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "image": {
+                "description": "The runtime release's image, pinned by digest.",
+                "type": "string"
+              },
+              "runtime": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "runtime",
+              "version",
+              "image",
+              "args",
+              "env"
+            ],
+            "type": "object"
+          },
+          "fit": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "description": "",
+                    "enum": [
+                      "fits",
+                      "over",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "latency": {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "$ref": "#/components/schemas/StartReference"
+                  },
+                  "state": {
+                    "description": "Always unknown: latency on your GPUs is what the Proof measures. A comparable run of InferCrane's is a reference, not a claim.",
+                    "enum": [
+                      "unknown"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "memory": {
+                "additionalProperties": false,
+                "properties": {
+                  "concurrency": {
+                    "description": "Requests one replica holds; less than the peak when replicas is more than 1.",
+                    "type": "integer"
+                  },
+                  "context_tokens": {
+                    "type": "integer"
+                  },
+                  "gpu_memory_gib": {
+                    "type": "number"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "required_gib": {
+                    "type": "number"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "description": "InferCrane's model check of one replica at the workload.",
+                    "enum": [
+                      "fits",
+                      "does_not_fit",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state",
+                  "context_tokens",
+                  "concurrency",
+                  "reason",
+                  "source"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "memory",
+              "budget",
+              "latency"
+            ],
+            "type": "object"
+          },
+          "gpu": {
+            "type": "string"
+          },
+          "gpu_count": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "missing": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "model": {
+            "additionalProperties": false,
+            "properties": {
+              "display_name": {
+                "type": "string"
+              },
+              "license": {
+                "type": "string"
+              },
+              "license_note": {
+                "description": "Whether the license allows serving the model in your own account, and when it was read.",
+                "type": "string"
+              },
+              "license_url": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "publisher": {
+                "type": "string"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "revision": {
+                "pattern": "^[0-9a-f]{40}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "display_name",
+              "publisher",
+              "repository",
+              "revision",
+              "license",
+              "license_url",
+              "license_note"
+            ],
+            "type": "object"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "replicas": {
+            "description": "Replicas that hold the peak's KV cache in memory. Throughput is not claimed.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "replicas_reason": {
+            "type": "string"
+          },
+          "source": {
+            "additionalProperties": false,
+            "properties": {
+              "date": {
+                "format": "date",
+                "type": "string"
+              },
+              "differences": {
+                "description": "Every change from the publisher's command, in words.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "evidence_url": {
+                "description": "The published evidence its measured figures are read from.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "",
+                "enum": [
+                  "publisher_documented",
+                  "measured_by_infercrane"
+                ],
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "measured_image": {
+                "description": "The image digest the receipt ran.",
+                "type": "string"
+              },
+              "measured_image_note": {
+                "description": "How that image relates to the one this setup deploys, for example the amd64 image of the pinned list.",
+                "type": "string"
+              },
+              "publisher_command_url": {
+                "type": "string"
+              },
+              "receipt_url": {
+                "description": "The public receipt of a measured setup.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "label",
+              "date",
+              "publisher_command_url",
+              "differences"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "model",
+          "engine",
+          "gpu",
+          "gpu_count",
+          "replicas",
+          "replicas_reason",
+          "provider",
+          "region",
+          "source",
+          "fit",
+          "cost",
+          "deployment_draft",
+          "missing",
+          "limitations"
+        ],
+        "type": "object"
+      },
+      "StartWorkload": {
+        "additionalProperties": false,
+        "properties": {
+          "defaults_applied": {
+            "description": "Fields the request left out and InferCrane filled with defaults.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "chat",
+              "agent",
+              "rag",
+              "batch"
+            ],
+            "type": "string"
+          },
+          "latency_target": {
+            "$ref": "#/components/schemas/StartLatencyTarget"
+          },
+          "monthly_budget_usd": {
+            "type": "number"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "peak_concurrent_requests": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "peak_concurrent_requests",
+          "input_tokens",
+          "output_tokens",
+          "defaults_applied"
+        ],
+        "type": "object"
+      },
+      "StartWorkloadRequest": {
+        "additionalProperties": false,
+        "description": "The traffic a team expects before it has served a model.",
+        "properties": {
+          "input_tokens": {
+            "description": "Typical prompt length. input_tokens + output_tokens is at most 1,048,576.",
+            "maximum": 1048576,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "kind": {
+            "default": "chat",
+            "description": "agent traffic needs tool calling; batch plans for throughput.",
+            "enum": [
+              "chat",
+              "agent",
+              "rag",
+              "batch"
+            ],
+            "type": "string"
+          },
+          "latency_target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StartLatencyTarget"
+              }
+            ],
+            "description": "Set ttft_p95_ms, tpot_p95_ms, or both."
+          },
+          "output_tokens": {
+            "description": "Typical answer length.",
+            "maximum": 1048576,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "peak_concurrent_requests": {
+            "maximum": 1024,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "peak_concurrent_requests",
+          "input_tokens",
+          "output_tokens"
         ],
         "type": "object"
       },

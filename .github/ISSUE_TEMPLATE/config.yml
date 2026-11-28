@@ -6,3 +6,6 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/infercrane/infercrane/security/advisories/new
     about: Report security issues privately. Never disclose credentials or customer data publicly.
+  - name: Run a four-week proof on your GPUs
+    url: https://infercrane.com
+    about: Ask for a proof on your own GPUs and traffic with "Start a Proof" on infercrane.com.
