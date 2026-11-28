@@ -205,13 +205,13 @@ greedy decoding.
 
 Rules that keep the proof honest:
 
-- **Time split.** The proof set comes from traffic captured after the training window ended. A
-  prompt seen in training never scores the student.
+- **Time split.** The proof set comes from traffic captured after the training window ended.
 - **Overlap.** The task-set build compares every request before the split with the held-out items,
   by normalized text (exact) and by shared runs of 13 words (near), and removes them from the
-  training side; it reports counts only (built). For a model trained on other data, its training
-  sets are compared the same way before the proof (planned): any exact overlap, or near overlap
-  above 1% of the proof set, makes the verdict UNKNOWN.
+  training side; it reports counts only (built). It does not find a held-out item asked again in
+  other words, so a reworded item may still be trained on. For a model trained on other data, its
+  training sets are compared the same way before the proof (planned): any exact overlap, or near
+  overlap above 1% of the proof set, makes the verdict UNKNOWN.
 - **Same tokenizer for KL.** The divergence check compares token IDs, so it reads KL only when both
   servers' tokenizer files are known to be the same (built). Otherwise KL is unknown, with that
   reason. KL between a large and a small model is expected to be far above a precision change's,

@@ -178,7 +178,7 @@ For sets cut from your traffic, the build does all three (built):
 - **Time split.** Training sets come from traffic up to a date; proof sets from traffic after it.
 - **Duplicates.** Exact duplicates (by normalized-text hash) are removed before a split.
 - **Overlap.** Requests that repeat a held-out item, or share a run of 13 words with one, are
-  removed from the training side. Counts only.
+  removed from the training side. Counts only. An item asked again in other words is not found.
 
 For a model trained on other data, its training sets will be compared with the proof set the same
 way before the proof (planned): any exact overlap, or near overlap above 1% of the proof set, makes

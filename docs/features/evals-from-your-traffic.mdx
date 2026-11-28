@@ -83,8 +83,8 @@ The build:
   side. Only requests from before it may train a model, for example when you
   [right-size a model](/architecture/right-size-models).
 - **Checks for overlap.** A request before the split that repeats an item's text, or shares a run of
-  13 words with one, is removed from the training side, so a model is never proven on what it
-  learned from. `--train-location` writes that side too (`NAME.train.jsonl` and its manifest).
+  13 words with one, is removed from the training side. `--train-location` writes that side too
+  (`NAME.train.jsonl` and its manifest).
 - **Checks the result.** The set must pass the same decoder the answer check uses, and its manifest
   the [Data](/architecture/data-area) rules: your licence, an expiry (90 days by default, at most 365
   with `--expires-days`), and evaluation only.
@@ -124,5 +124,7 @@ are yours to delete where they live.
 
 - The set says whether answers stay right on the requests you graded. Requests you did not grade are
   not checked.
+- The overlap check finds repeated text and shared runs of 13 words. It does not find an item asked
+  again in other words, so a model trained on the earlier requests may have seen a reworded item.
 - Few items give a wide interval: a Proof then reports **not settled** rather than a pass.
 - A set ages with your traffic. Build a new one when your traffic changes, and let the old one expire.

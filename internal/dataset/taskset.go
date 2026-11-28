@@ -30,8 +30,8 @@ import (
 // are; nothing here sends text anywhere. The graded requests are the held-out
 // side of a split by time: requests from before the first graded one may
 // train a model, and any of them that repeats a graded request, exactly or in
-// long shared runs of words, is removed so a model is never proven on what it
-// learned from.
+// long shared runs of words, is removed. A graded request asked again in other
+// words is not found.
 
 const (
 	// MaxTrafficRecords bounds the requests one build reads.
