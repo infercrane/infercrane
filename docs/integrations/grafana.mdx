@@ -116,7 +116,7 @@ TypeScript SDKs send.
 | `infercrane_campaign_outcome` | `endpoint`, `outcome` (`winner_selected`, `baseline_kept`, `no_winner`, `in_progress`, `cancelled`) | 1 on the outcome in the latest run's report |
 | `infercrane_campaign_state` | `endpoint`, `state` | 1 on the state of the latest run that targeted the endpoint |
 | `infercrane_campaign_updated_timestamp_seconds` | `endpoint` | when that run last changed |
-| `infercrane_campaign_cost_per_million_output_tokens_usd` | `endpoint`, `setup` (`baseline`, `chosen`) | cost per 1M output tokens the run measured |
+| `infercrane_campaign_cost_per_million_output_tokens_usd` | `endpoint`, `setup` (`baseline`, `chosen`) | cost per 1M output tokens the run measured; absent when its price is unknown, or is InferCrane's rate on InferCrane's managed compute |
 | `infercrane_campaigns` | `state` | runs in the workspace by state |
 | `infercrane_results_truncated` | | 1 when the workspace has more than 500 deployments, endpoints, or optimized endpoints |
 | `infercrane_results_generated_timestamp_seconds` | | when the control plane read these results |

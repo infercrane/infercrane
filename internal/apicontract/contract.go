@@ -997,6 +997,7 @@ func optimizationCampaignReportSchema() map[string]any {
 		"decision":            decision,
 		"basis":               map[string]any{"type": "string", "enum": []string{"interleaved_control", "separate_runs", "baseline_kept", "unknown"}},
 		"reason":              text,
+		"withheld":            withheldSchema("A cost value is null and the decision stands. change_percent stays between two setups both at InferCrane's rate."),
 	})
 	qualityEval := object([]string{"suite", "evaluator", "verdict", "baseline_score", "winner_score", "delta", "regression_percent", "message"}, map[string]any{
 		"suite": text, "evaluator": text, "verdict": verdict, "baseline_score": nullable, "winner_score": number, "delta": nullable, "regression_percent": nullable, "message": text, "follow_up": text,
@@ -1008,8 +1009,9 @@ func optimizationCampaignReportSchema() map[string]any {
 		"accelerator_class": map[string]any{"type": "string", "enum": []string{"gpu", "simulated_cpu", "unknown"}, "description": "simulated_cpu numbers are never GPU results."},
 		"provider":          text, "region": text, "compute_mode": text, "min_replicas": integer, "max_replicas": integer,
 		"deployment_name": text, "revision_id": text,
-		"hourly_usd_per_replica": map[string]any{"type": []string{"number", "null"}, "description": "Sourced hourly price divided by the quoted maximum replica count; null without a sourced price."},
+		"hourly_usd_per_replica": map[string]any{"type": []string{"number", "null"}, "description": "Sourced hourly price divided by the quoted maximum replica count; null without a sourced price, or when price_withheld is set."},
 		"price_source":           text,
+		"price_withheld":         withheldSchema("hourly_usd_per_replica and price_source are empty."),
 	})
 	nullableSetup := map[string]any{"oneOf": []any{setup, map[string]any{"type": "null"}}}
 	guard := object([]string{"code", "metric", "baseline", "value", "basis", "reason"}, map[string]any{
@@ -1052,11 +1054,12 @@ func optimizationCampaignReportSchema() map[string]any {
 			"requests_in_window":     nullableInteger, "output_tokens_in_window": nullableInteger, "monthly_output_tokens": nullable,
 			"hours_per_month": number, "baseline_usd": nullable, "winner_usd": nullable, "change_usd": nullable, "change_percent": nullable,
 			"decision": decision, "assumption": text, "reason": text,
+			"withheld": withheldSchema("The dollar amounts are null; change_percent and the decision stand when both setups are at InferCrane's rate."),
 		}),
 		"workload": object([]string{"source", "concurrency", "requests_per_run"}, map[string]any{"source": text, "profile": text, "concurrency": nullableInteger, "requests_per_run": nullableInteger, "method": text}),
 		"candidates": map[string]any{"type": "array", "items": object([]string{"id", "label", "role", "state", "output_tokens_per_second", "requests_per_second", "ttft_p95_ms", "tpot_p95_ms", "latency_p95_ms", "cost_per_million_output_tokens", "error_rate_percent", "output_tokens_per_request", "versus_baseline"}, map[string]any{
 			"id": text, "label": text, "role": map[string]any{"type": "string", "enum": []string{"baseline", "baseline_kept", "winner", "candidate"}}, "state": text, "failure_code": text,
-			"output_tokens_per_second": nullable, "requests_per_second": nullable, "ttft_p95_ms": nullable, "tpot_p95_ms": nullable, "latency_p95_ms": nullable, "cost_per_million_output_tokens": nullable,
+			"output_tokens_per_second": nullable, "requests_per_second": nullable, "ttft_p95_ms": nullable, "tpot_p95_ms": nullable, "latency_p95_ms": nullable, "cost_per_million_output_tokens": nullable, "cost_withheld": withheldSchema("cost_per_million_output_tokens is null."),
 			"error_rate_percent":        map[string]any{"type": []string{"number", "null"}, "description": "Share of the setup's measured requests that failed, in percent. Null when not recorded."},
 			"output_tokens_per_request": map[string]any{"type": []string{"number", "null"}, "description": "Mean server-counted output tokens of a successful request in the setup's own runs. Null when any run did not record it."},
 			"guards":                    map[string]any{"type": "array", "items": guard, "description": "Why the setup cannot be chosen whatever it gained: it failed more requests than the baseline, or answered more than 5% shorter."},
@@ -1099,6 +1102,7 @@ func currentAPISchema(object func([]string, map[string]any) map[string]any, text
 			"blended_usd_per_million_tokens": map[string]any{"type": []string{"number", "null"}, "description": "Cost of the captured requests divided by all their input and output tokens, per million."},
 			"usd_per_million_output_tokens":  map[string]any{"type": []string{"number", "null"}, "description": "Cost of the captured requests per million output tokens, comparable with the setups' cost per million output tokens."},
 			"monthly_usd":                    nullable, "winner_monthly_usd": nullable, "monthly_change_usd": nullable, "monthly_change_percent": nullable, "reason": text,
+			"withheld": withheldSchema("The chosen setup's monthly cost and the change against this API are null, since with this API's own cost either would state the rate."),
 		}),
 		"latency": object([]string{"basis", "window_start", "window_end", "requests", "ttft_p95_ms", "latency_p95_ms", "winner_ttft_p95_ms", "note"}, map[string]any{
 			"basis":        map[string]any{"type": "string", "enum": []string{"observed_live_traffic", "unknown"}},
@@ -1519,4 +1523,11 @@ func monitoringEvidenceSchema() map[string]any {
 			"measurements": map[string]any{"type": "array", "maxItems": 32, "items": ref("MeasurementEvidence")},
 		},
 	}
+}
+
+// withheldSchema marks an amount a report does not show: on a control plane
+// that sells managed compute, a setup on InferCrane's compute is priced at
+// InferCrane's rate, which no report states. what says what is empty then.
+func withheldSchema(what string) map[string]any {
+	return map[string]any{"type": "string", "enum": []string{"infercrane_rate"}, "description": what + " Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise."}
 }
