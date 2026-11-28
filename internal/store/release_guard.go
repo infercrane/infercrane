@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/pricewithheld"
 	"github.com/infercrane/infercrane/internal/releaseguard"
 )
 
@@ -200,7 +201,7 @@ func benchmarkGuardMetrics(activeReady, candidateReady int, rows []domain.Benchm
 		metrics.SyntheticValidation = directValidation
 		var cost guardCostMetadata
 		if json.Unmarshal([]byte(row.CostMetadataJSON), &cost) == nil && cost.Available && cost.Hourly != nil && cost.Source != "" {
-			metrics.SourcedHourlyCost = cost.Hourly
+			metrics.SourcedHourlyCost, metrics.SourcedHourlyCostOrigin = cost.Hourly, pricewithheld.Origin(row.CostMetadataJSON)
 		}
 		return metrics
 	}
