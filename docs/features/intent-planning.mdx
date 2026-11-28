@@ -115,6 +115,10 @@ The answer is `plan.start` (schema `infercrane.start/v1`):
   `workload`, `monthly_budget_usd`, and `current_closed_model` to use its reviewed configuration
   (or, outside the catalog, its automatic check), or start from a model that has a starting setup.
   A Start request reads nothing from Hugging Face.
+- A model named only in `intent` (a catalog name, display name, or repository, or a Hugging Face
+  `owner/name`) counts as named: it gets its own setups or the empty state, never another model's
+  setup. An intent that names two catalog models equally is `needs_input`, with a `model` choice
+  between them.
 - `alternatives`: up to two more, from other models when no `model` was named.
 - `not_suggested`: every other starting setup that matched, with the reason.
 - `closed_model`: for `current_closed_model`, `open_equivalent` is always `unknown` and `next_step`
