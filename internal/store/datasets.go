@@ -1,0 +1,116 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+
+	"github.com/infercrane/infercrane/internal/domain"
+)
+
+const datasetColumns = `d.id,d.tenant_id,d.content_digest,d.name,d.kind,d.records,d.manifest_json,d.manifest_digest,d.expires_at,d.created_by,d.created_at,
+	EXISTS(SELECT 1 FROM quality_eval_sets q WHERE q.tenant_id=d.tenant_id AND q.digest=d.content_digest)`
+
+// RecordDataset registers a set by its validated manifest. ManifestDigest,
+// when the caller sets it, is the manifest's identity without its dates
+// (dataset.Manifest.Identity); otherwise it is the manifest's sha256.
+// Registering the same manifest again returns the existing record; a
+// different manifest for the same content is a conflict.
+func (s *Store) RecordDataset(ctx context.Context, item domain.Dataset) (domain.Dataset, bool, error) {
+	if item.TenantID == "" {
+		item.TenantID = "global"
+	}
+	if item.ContentDigest == "" || item.Name == "" || item.Kind == "" || item.Records < 1 || len(item.Manifest) == 0 {
+		return domain.Dataset{}, false, errors.New("a dataset needs its content digest, name, kind, records, and manifest")
+	}
+	if item.ManifestDigest == "" {
+		sum := sha256.Sum256(item.Manifest)
+		item.ManifestDigest = "sha256:" + hex.EncodeToString(sum[:])
+	}
+	id, err := newID()
+	if err != nil {
+		return domain.Dataset{}, false, err
+	}
+	result, err := s.ExecContext(ctx, `INSERT INTO datasets(id,tenant_id,content_digest,name,kind,records,manifest_json,manifest_digest,expires_at,created_by,created_at) VALUES(?,?,?,?,?,?,?::jsonb,?,?,?,?) ON CONFLICT(tenant_id,content_digest) DO NOTHING`,
+		id, item.TenantID, item.ContentDigest, item.Name, item.Kind, item.Records, string(item.Manifest), item.ManifestDigest, nullableTime(item.ExpiresAt), item.CreatedBy, now())
+	if err != nil {
+		return domain.Dataset{}, false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return domain.Dataset{}, false, err
+	}
+	stored, err := s.Dataset(ctx, item.TenantID, item.ContentDigest)
+	if err != nil {
+		return domain.Dataset{}, false, err
+	}
+	if affected == 0 && stored.ManifestDigest != item.ManifestDigest {
+		return stored, false, domain.ErrConflict
+	}
+	return stored, affected == 1, nil
+}
+
+// Dataset returns one tenant's registered set.
+func (s *Store) Dataset(ctx context.Context, tenant, digest string) (domain.Dataset, error) {
+	if tenant == "" {
+		tenant = "global"
+	}
+	return scanDataset(s.QueryRowContext(ctx, `SELECT `+datasetColumns+` FROM datasets d WHERE d.tenant_id=? AND d.content_digest=?`, tenant, digest))
+}
+
+// DatasetsForTenant lists a tenant's registered sets, newest first.
+func (s *Store) DatasetsForTenant(ctx context.Context, tenant string, limit int) ([]domain.Dataset, error) {
+	if tenant == "" {
+		tenant = "global"
+	}
+	if limit < 1 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.QueryContext(ctx, `SELECT `+datasetColumns+` FROM datasets d WHERE d.tenant_id=? ORDER BY d.created_at DESC, d.id LIMIT ?`, tenant, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []domain.Dataset{}
+	for rows.Next() {
+		item, scanErr := scanDataset(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+// DeleteDataset removes a registration. The set's files are the customer's
+// and are deleted where they live.
+func (s *Store) DeleteDataset(ctx context.Context, tenant, digest string) error {
+	if tenant == "" {
+		tenant = "global"
+	}
+	result, err := s.ExecContext(ctx, `DELETE FROM datasets WHERE tenant_id=? AND content_digest=?`, tenant, digest)
+	if err != nil {
+		return err
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func scanDataset(row interface{ Scan(...any) error }) (domain.Dataset, error) {
+	var item domain.Dataset
+	var manifest, created string
+	var expires sql.NullTime
+	err := row.Scan(&item.ID, &item.TenantID, &item.ContentDigest, &item.Name, &item.Kind, &item.Records, &manifest, &item.ManifestDigest, &expires, &item.CreatedBy, &created, &item.StoredByInferCrane)
+	if errors.Is(err, sql.ErrNoRows) {
+		return item, domain.ErrNotFound
+	}
+	if err != nil {
+		return item, err
+	}
+	item.Manifest, item.ExpiresAt, item.CreatedAt = []byte(manifest), optionalTime(expires), parseTime(created)
+	return item, nil
+}
