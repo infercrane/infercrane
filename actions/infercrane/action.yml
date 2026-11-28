@@ -48,7 +48,7 @@ inputs:
     description: proof-gate only. Commit to read the current setup's spec from; defaults to the pull request's base
     required: false
   proof:
-    description: proof-gate only. change (prove any change of the spec) or upgrade (prove a new engine release or another model, and skip a pull request that changes neither)
+    description: proof-gate only. change (prove any change of the spec) or upgrade (prove a new engine release or another model; a pull request that changes nothing it measures is skipped, and one that changes anything else fails)
     required: false
     default: change
   endpoint:
@@ -68,7 +68,7 @@ inputs:
     description: proof-gate only. builtin (answers compared with the current setup's) or customer_evidence (your signed eval)
     required: false
   eval-set:
-    description: proof-gate only. Digest of an uploaded eval set for the built-in answer check; with proof upgrade also the path of the set's file. A model change needs a task set
+    description: proof-gate only. Digest of an uploaded eval set for the built-in answer check; with proof upgrade also the path of the set's file. A model change needs a task set of at least 100 items
     required: false
   max-cost-usd:
     description: proof-gate only. Required to run a proof. Hard cap on what both setups' GPU servers may spend

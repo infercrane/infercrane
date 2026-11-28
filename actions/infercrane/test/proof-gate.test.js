@@ -325,7 +325,7 @@ test("proof: upgrade proves an engine release on the endpoint's own servers", as
   const sequence = calls(ws.directory);
   assert.deepEqual(sequence.map((args) => args[1]), ["upgrade", "upgrade", "approve", "gate", "cancel"]);
   const [plan, create] = sequence;
-  assert.deepEqual(plan.slice(3), ["deploy/qwen.yaml", "--plan", "--output", "json"]);
+  assert.deepEqual(plan.slice(3), ["deploy/qwen.yaml", "--plan", "--output", "json", "--eval-set", "evals/support.json"]);
   assert.equal(create[3], "deploy/qwen.yaml");
   assert.deepEqual(create.slice(4, 10), ["--objective", "latency", "--output", "json", "--endpoint", "support-bot"]);
   assert.equal(create[create.indexOf("--eval-set") + 1], "evals/support.json");
@@ -333,20 +333,45 @@ test("proof: upgrade proves an engine release on the endpoint's own servers", as
   assert.match(fs.readFileSync(ws.output, "utf8"), /campaign-id<<[^\n]+\nrun-8\n/);
 });
 
-test("proof: upgrade spends nothing on a pull request that upgrades nothing, and endpoint needs it", async () => {
-  for (const change of ["none", "other"]) {
-    const ws = workspace(`infercrane-gate-upgrade-${change}-`);
-    const base = gitRepository(ws, "name: qwen\n", "name: qwen\nargs: [--enforce-eager]\n");
-    const cli = fakeCLI(ws.directory, { ...upgradeScenario, "upgrade:plan": { stdout: { change, reason: "not an upgrade" } } });
-    const result = await runAction(runMode(ws, cli, base, { INPUT_PROOF: "upgrade" }), ws.directory);
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(calls(ws.directory).map((args) => args.includes("--plan")), [true]);
-    assert.match(fs.readFileSync(ws.output, "utf8"), /conclusion<<[^\n]+\nskipped\n/);
-    assert.match(fs.readFileSync(ws.summary, "utf8"), /no upgrade to prove and nothing was spent/);
+test("proof: upgrade plans a model change on its task set", async () => {
+  const ws = workspace("infercrane-gate-model-");
+  const base = gitRepository(ws, "name: qwen\nrevision: a\n", "name: qwen\nrevision: b\n");
+  const scenario = { ...upgradeScenario, "upgrade:plan": { stdout: { change: "model", upgrade: { kind: "model", from: "Qwen/Qwen3-8B@a", to: "Qwen/Qwen3-8B@b" } } } };
+  const result = await runAction(runMode(ws, fakeCLI(ws.directory, scenario), base, { INPUT_PROOF: "upgrade", INPUT_EVAL_SET: "evals/support-tasks.json" }), ws.directory);
+  assert.equal(result.status, 0, result.stderr);
+  const [plan, create] = calls(ws.directory);
+  assert.deepEqual(plan.slice(3), ["deploy/qwen.yaml", "--plan", "--output", "json", "--eval-set", "evals/support-tasks.json"]);
+  assert.equal(create[create.indexOf("--eval-set") + 1], "evals/support-tasks.json");
+});
+
+test("proof: upgrade skips a pull request that changes nothing, fails one that is no upgrade, and endpoint needs it", async () => {
+  const none = workspace("infercrane-gate-upgrade-none-");
+  let base = gitRepository(none, "name: qwen\n", "name: qwen\n# reviewed\n");
+  let result = await runAction(runMode(none, fakeCLI(none.directory, { ...upgradeScenario, "upgrade:plan": { stdout: { change: "none", reason: "nothing to upgrade" } } }), base, { INPUT_PROOF: "upgrade" }), none.directory);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(calls(none.directory).map((args) => args.includes("--plan")), [true]);
+  assert.match(fs.readFileSync(none.output, "utf8"), /conclusion<<[^\n]+\nskipped\n/);
+  assert.match(fs.readFileSync(none.summary, "utf8"), /no upgrade to prove and nothing was spent/);
+
+  // Another engine and model, or only an engine argument, is no upgrade:
+  // the check fails, says what changed, and spends nothing.
+  for (const [reason, said] of [
+    ["not an upgrade: the proposed setup runs sglang and the current one vllm, and another engine changes every default; prove it with optimize compare", "is not an upgrade this mode can prove: the proposed setup runs sglang and the current one vllm, and another engine changes every default. Prove it"],
+    ["not an upgrade: the proposed setup changes runtime.args, not the engine release or the model; prove it with optimize compare", "is not an upgrade this mode can prove: the proposed setup changes runtime.args, not the engine release or the model. Prove it"],
+  ]) {
+    const other = workspace("infercrane-gate-upgrade-other-");
+    base = gitRepository(other, "name: qwen\n", "name: qwen\nargs: [--kv-cache-dtype, fp8]\n");
+    result = await runAction(runMode(other, fakeCLI(other.directory, { ...upgradeScenario, "upgrade:plan": { stdout: { change: "other", reason } } }), base, { INPUT_PROOF: "upgrade" }), other.directory);
+    assert.notEqual(result.status, 0);
+    assert.ok(result.stderr.includes(said), result.stderr);
+    assert.match(result.stderr, /Prove it with proof: change/);
+    assert.deepEqual(calls(other.directory).map((args) => args.includes("--plan")), [true]);
+    assert.match(fs.readFileSync(other.output, "utf8"), /conclusion<<[^\n]+\nfailure\n/);
+    assert.match(fs.readFileSync(other.summary, "utf8"), /is not an upgrade this mode can prove/);
   }
   const ws = workspace("infercrane-gate-endpoint-");
-  const base = gitRepository(ws, "name: qwen\n", "name: qwen\nargs: [--enforce-eager]\n");
-  const result = await runAction(runMode(ws, fakeCLI(ws.directory, runScenario), base, { INPUT_ENDPOINT: "support-bot" }), ws.directory);
+  base = gitRepository(ws, "name: qwen\n", "name: qwen\nargs: [--enforce-eager]\n");
+  result = await runAction(runMode(ws, fakeCLI(ws.directory, runScenario), base, { INPUT_ENDPOINT: "support-bot" }), ws.directory);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /set proof: upgrade/);
   assert.equal(calls(ws.directory).length, 0);

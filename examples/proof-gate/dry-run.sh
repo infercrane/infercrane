@@ -95,11 +95,20 @@ grep -q '^run-pass$' "$work/upgrade.out"
 "$work/infercrane" optimize upgrade "$here/current.yaml" "$here/upgraded.yaml" --plan
 
 echo
-echo "== The upgrade gate skips a pull request that upgrades nothing, and spends nothing"
-cp "$here/proposed.yaml" "$repo/deploy/qwen.yaml"
+echo "== The upgrade gate skips a pull request that changes nothing it measures, and spends nothing"
+{ cat "$here/current.yaml"; echo "# reviewed for the 0.34.0 upgrade"; } >"$repo/deploy/qwen.yaml"
 (cd "$repo" && run_action no-upgrade INPUT_PROOF=upgrade INPUT_SPEC=deploy/qwen.yaml INPUT_BASE_REF="$base" INPUT_MAX_COST_USD=20 INPUT_OBJECTIVE=latency)
 expect no-upgrade 0
 grep -q '^skipped$' "$work/no-upgrade.out"
+
+echo
+echo "== The upgrade gate fails a pull request that is no upgrade, says why, and spends nothing"
+cp "$here/proposed.yaml" "$repo/deploy/qwen.yaml"
+(cd "$repo" && run_action not-upgrade INPUT_PROOF=upgrade INPUT_SPEC=deploy/qwen.yaml INPUT_BASE_REF="$base" INPUT_MAX_COST_USD=20 INPUT_OBJECTIVE=latency)
+expect not-upgrade 1
+grep -q '^failure$' "$work/not-upgrade.out"
+grep -q 'changes runtime.args, not the engine release or the model' "$work/not-upgrade.log"
+grep -q 'Prove it with proof: change' "$work/not-upgrade.log"
 
 echo
 echo "== Check the saved report offline, without the control plane"

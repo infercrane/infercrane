@@ -3,9 +3,11 @@
 # setup that pins its own) or to another model, it proves the upgrade on your
 # own servers before it ships: the InferCrane agent that serves support-bot
 # runs the upgraded setup on its own server beside the endpoint's server, on
-# the same traffic, confirms a gain on a fresh server, and checks the answers.
-# The check fails on BLOCK or UNKNOWN. A pull request that changes the spec
-# without upgrading anything is skipped and spends nothing.
+# the same requests, confirms a gain on a fresh server, and checks the answers.
+# The check fails on BLOCK or UNKNOWN. A pull request that changes nothing the
+# run would measure is skipped and spends nothing. One that changes anything
+# else, such as an engine argument or a new runtime.version on the same image,
+# fails and says what it changes: prove it with proof: change.
 name: upgrade proof
 on:
   pull_request:
@@ -40,8 +42,8 @@ jobs:
           # upgrade on fresh servers that InferCrane starts instead.
           endpoint: support-bot
           objective: throughput
-          # A model change is judged on a task set: the digest of one kept
-          # beside the agent, or the path of its file in this repository.
+          # A model change is judged on a task set of at least 100 items: the
+          # digest of one kept beside the agent, or the path of its file here.
           # eval-set: evals/support-tasks.json
           max-cost-usd: "5"
           proof-timeout: 3h

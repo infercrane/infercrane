@@ -36,11 +36,17 @@ steps:
 
 ### Prove an engine upgrade or a model change
 
-`proof: upgrade` gates only what upgrades: a pull request that moves the spec to a new engine
-release (`runtime.version`, or `runtime.workload.image` for a setup that pins its own image) or to
-another model. It runs `infercrane optimize upgrade`, which refuses a pull request that changes
-anything else at the same time, and skips one that upgrades nothing without spending. A model change
-needs a task set in `eval-set`, as a digest or the path of the set's file. With `endpoint`, the
+`proof: upgrade` gates a pull request that moves the spec to a new engine release or to another
+model. A new engine release means a new image runs: a new `runtime.version`, or a new
+`runtime.workload.image` for a setup that pins its own image. It runs `infercrane optimize upgrade`
+and spends nothing until the CLI's offline plan says the pull request is an upgrade:
+
+- A pull request that changes nothing it would measure is skipped.
+- One that changes anything else, alone or with the upgrade, fails the check and says what it
+  changes. Prove such a change with `proof: change`.
+
+A model change needs a task set of at least 100 items in `eval-set`, as a digest or the path of
+the set's file. With `endpoint`, the
 InferCrane agent that serves that endpoint measures the upgrade against the endpoint's own server, in
 your own cluster. See `examples/proof-gate/upgrade-workflow.yml`.
 

@@ -190,20 +190,35 @@ async function proofGate({ input, cli, env = process.env, output, summary, warn 
     const objective = input("objective", "interactive").trim() || "interactive";
     let compareArgs;
     if (proof === "upgrade") {
-      // Ask first what the pull request upgrades, so a change that is no
-      // upgrade costs nothing; one that is something else fails here.
-      const planned = cliJSON(cli, ["optimize", "upgrade", current, spec, "--plan", "--output", "json"], env).value;
-      if (planned.change === "none" || planned.change === "other") {
+      if (input("quality-check").trim() && input("quality-check").trim() !== "builtin")
+        throw new Error("an upgrade Proof uses the built-in answer check; leave quality-check unset");
+      // Ask first what the pull request upgrades, before anything is spent.
+      // A model change is planned on its task set, so the set goes along.
+      const planArgs = ["optimize", "upgrade", current, spec, "--plan", "--output", "json"];
+      if (input("eval-set").trim()) planArgs.push("--eval-set", input("eval-set").trim());
+      const planned = cliJSON(cli, planArgs, env).value;
+      if (planned.change === "none") {
         output("result", "skipped");
         output("conclusion", "skipped");
         output("verdict", "");
-        summary(`## InferCrane proof gate · \`${commentKey}\`\n\n${spec} changes neither the engine release nor the model, so there is no upgrade to prove and nothing was spent.${planned.change === "other" ? " Prove its other change with proof: change." : ""}`);
+        summary(`## InferCrane proof gate · \`${commentKey}\`\n\n${spec} runs the same engine release and model as the current setup and changes nothing else, so there is no upgrade to prove and nothing was spent.`);
         return;
+      }
+      if (planned.change !== "engine" && planned.change !== "model") {
+        // Not an upgrade, so this mode cannot prove it, and a skip would
+        // pass a change nobody proved: the check fails and says why.
+        const why = String(planned.reason ?? "it changes more than the engine release or the model")
+          .replace(/^not an upgrade: /, "")
+          .replace(/; prove it with optimize compare$/, "");
+        const reason = `${spec} is not an upgrade this mode can prove: ${why}. Prove it with proof: change, which proves any change to the spec. Nothing was spent.`;
+        output("result", "fail");
+        output("conclusion", "failure");
+        output("verdict", "");
+        summary(`## InferCrane proof gate · \`${commentKey}\`\n\n${reason}`);
+        throw new Error(reason);
       }
       compareArgs = ["optimize", "upgrade", current, spec, "--objective", objective, "--output", "json"];
       if (endpoint) compareArgs.push("--endpoint", endpoint);
-      if (input("quality-check").trim() && input("quality-check").trim() !== "builtin")
-        throw new Error("an upgrade Proof uses the built-in answer check; leave quality-check unset");
     } else compareArgs = ["optimize", "compare", current, spec, "--objective", objective, "--output", "json"];
     for (const [name, flagName] of [["profile", "--profile"], ["workload-fingerprint", "--workload-fingerprint"], ["quality-check", "--quality-check"], ["eval-set", "--eval-set"]]) {
       const value = input(name).trim();
