@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,15 @@ func (f migrationFixture) verdict(t *testing.T, ctx context.Context, s *Store, o
 // against baseline.
 func (f migrationFixture) verdictAgainst(t *testing.T, ctx context.Context, s *Store, baseline domain.BackendBinding, outcome, revision string) domain.MigrationQualityVerdict {
 	t.Helper()
+	stored, err := f.recordVerdict(t, ctx, s, baseline, outcome, revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+func (f migrationFixture) recordVerdict(t *testing.T, ctx context.Context, s *Store, baseline domain.BackendBinding, outcome, revision string) (domain.MigrationQualityVerdict, error) {
+	t.Helper()
 	_, key, err := passport.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -99,11 +109,7 @@ func (f migrationFixture) verdictAgainst(t *testing.T, ctx context.Context, s *S
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := s.RecordMigrationVerdict(ctx, "global", f.deployment.Name, domain.MigrationQualityVerdict{CampaignID: f.campaign.ID, CandidateRunID: f.campaign.Candidates[0].ID, EndpointID: f.endpoint.ID, BindingID: baseline.ID, RevisionID: revision, Verdict: outcome, Code: "fixture", MarginPercent: 5, PayloadJSON: envelope.PayloadJSON, PayloadDigest: envelope.Digest, Signature: envelope.Signature, PublicKey: envelope.PublicKey, Algorithm: envelope.Algorithm, KeyID: envelope.KeyID, EvaluatedAt: payload.EvaluatedAt})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return stored
+	return s.RecordMigrationVerdict(ctx, "global", f.deployment.Name, domain.MigrationQualityVerdict{CampaignID: f.campaign.ID, CandidateRunID: f.campaign.Candidates[0].ID, EndpointID: f.endpoint.ID, BindingID: baseline.ID, RevisionID: revision, Verdict: outcome, Code: "fixture", MarginPercent: 5, PayloadJSON: envelope.PayloadJSON, PayloadDigest: envelope.Digest, Signature: envelope.Signature, PublicKey: envelope.PublicKey, Algorithm: envelope.Algorithm, KeyID: envelope.KeyID, EvaluatedAt: payload.EvaluatedAt})
 }
 
 func (f migrationFixture) record(t *testing.T, ctx context.Context, s *Store, binding domain.BackendBinding, id string, ttft float64, input, cached, output int) {
@@ -312,7 +318,10 @@ func TestMigrationSwitchFromAnOpenModelYouServe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.SetEndpointPlan(ctx, "global", f.endpoint.Name, bigPlan.ID, "active"); err != nil {
+	// The endpoint already serves the large model alone. The fixture made the
+	// closed API's plan active, and a later active plan needs the Release
+	// Guard path, so this setup sets it directly.
+	if _, err = s.ExecContext(ctx, `UPDATE endpoints SET active_serving_plan_id=? WHERE id=?`, bigPlan.ID, f.endpoint.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -332,16 +341,20 @@ func TestMigrationSwitchFromAnOpenModelYouServe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The candidate's own deployment is never its baseline.
+	if _, err = f.recordVerdict(t, ctx, s, owned, releaseguard.QualityPass, f.deployment.ActiveRevisionID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("a verdict against the candidate's own deployment: %v", err)
+	}
 	pass := f.verdictAgainst(t, ctx, s, big, releaseguard.QualityPass, f.deployment.ActiveRevisionID)
 	// The verdict names the large model: a plan between the owned model and
 	// the closed API, or the owned model and itself, is not admitted on it.
-	for name, bindings := range map[string][]domain.ServingPlanBinding{
-		"another baseline": {{BindingID: owned.ID, Priority: 0, Weight: 1}, {BindingID: f.closedAPI.ID, Priority: 1, Weight: 19}},
-		"no baseline":      {{BindingID: owned.ID, Priority: 0, Weight: 1}},
-	} {
-		if _, err = s.CreateServingPlan(ctx, "global", domain.ServingPlan{EndpointID: f.endpoint.ID, RoutingPolicy: "weighted", MigrationVerdictID: pass.ID, Bindings: bindings}); !errors.Is(err, ErrConflict) {
-			t.Errorf("%s: a plan was admitted on a verdict that judged another baseline: %v", name, err)
-		}
+	if _, err = s.CreateServingPlan(ctx, "global", domain.ServingPlan{EndpointID: f.endpoint.ID, RoutingPolicy: "weighted", MigrationVerdictID: pass.ID, Bindings: []domain.ServingPlanBinding{{BindingID: owned.ID, Priority: 0, Weight: 1}, {BindingID: f.closedAPI.ID, Priority: 1, Weight: 19}}}); !errors.Is(err, ErrConflict) {
+		t.Errorf("a plan with another baseline was admitted on this verdict: %v", err)
+	}
+	// Without the baseline, a weighted plan is refused before the verdict is
+	// read: it needs two bindings.
+	if _, err = s.CreateServingPlan(ctx, "global", domain.ServingPlan{EndpointID: f.endpoint.ID, RoutingPolicy: "weighted", MigrationVerdictID: pass.ID, Bindings: []domain.ServingPlanBinding{{BindingID: owned.ID, Priority: 0, Weight: 1}}}); err == nil {
+		t.Error("a weighted plan without the baseline was admitted")
 	}
 	if _, err = s.CreateServingPlan(ctx, "global", domain.ServingPlan{EndpointID: f.endpoint.ID, RoutingPolicy: "primary-fallback", MigrationVerdictID: pass.ID, Bindings: []domain.ServingPlanBinding{{BindingID: big.ID, Priority: 0, Weight: 100}, {BindingID: owned.ID, Priority: 1, Weight: 100}}}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("a primary-fallback plan with the baseline first was admitted: %v", err)
@@ -363,6 +376,37 @@ func TestMigrationSwitchFromAnOpenModelYouServe(t *testing.T) {
 	}
 	if !strings.Contains(canary.Evaluation.MetricsJSON, `"baseline_binding":"current-model"`) || strings.Contains(canary.Evaluation.MetricsJSON, "closed_api_binding") {
 		t.Fatalf("the canary's topology names the baseline, not a closed API: %s", canary.Evaluation.MetricsJSON)
+	}
+
+	// The primary step is measured per binding on the canary's traffic: the
+	// owned model leads, and the large model stays as its fallback.
+	policy, err := s.EndpointReleaseGuardPolicy(ctx, "global", f.endpoint.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.Enabled, policy.MinimumRequests, policy.MaxTTFTRegressionPercent, policy.MaxLatencyRegressionPercent = true, 2, 20, 20
+	if _, err = s.SetEndpointReleaseGuardPolicy(ctx, "global", f.endpoint.Name, policy); err != nil {
+		t.Fatal(err)
+	}
+	for index, ttft := range []float64{300, 320} {
+		input, cached, output := 100, 0, 20
+		served := ttft
+		if err = s.RecordRequest(ctx, domain.InferenceRecord{RequestID: fmt.Sprintf("big-%d-%s", index, f.suffix), TenantID: "global", EndpointID: f.endpoint.ID, BindingID: big.ID, DeploymentID: bigDeployment.ID, RevisionID: baseline.Deployment.ActiveRevisionID, OperationName: "chat", StartedAt: time.Now().UTC(), StatusCode: 200, LatencyMS: served * 2, TTFTMS: &served, InputTokens: &input, OutputTokens: &output, CachedInputTokens: &cached}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.record(t, ctx, s, owned, "owned-open-1", 250, 100, 0, 20)
+	f.record(t, ctx, s, owned, "owned-open-2", 260, 100, 0, 20)
+	primary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !primary.Activated || primary.Evaluation.Decision != "PASS" || strings.Contains(primary.Evaluation.MetricsJSON, "closed_api_binding") {
+		t.Fatalf("primary=%+v", primary.Evaluation)
+	}
+	resolved, _ = s.ResolveEndpointForTenant(ctx, "global", f.endpoint.Name)
+	if resolved.ActivePlan.RoutingPolicy != "primary-fallback" || resolved.ActivePlan.Bindings[0].BindingID != owned.ID || resolved.ActivePlan.Bindings[1].BindingID != big.ID {
+		t.Fatalf("primary plan=%+v", resolved.ActivePlan)
 	}
 
 	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour)

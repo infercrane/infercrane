@@ -227,8 +227,9 @@ func scanMigrationVerdict(row interface{ Scan(...any) error }) (domain.Migration
 }
 
 // RecordMigrationVerdict stores a signed migration verdict. The candidate
-// deployment is resolved by name within the tenant; the same signed payload
-// recorded twice returns the first row.
+// deployment is resolved by name within the tenant; the baseline binding is
+// an external binding of the endpoint, or a deployment binding of another
+// deployment. The same signed payload recorded twice returns the first row.
 func (s *Store) RecordMigrationVerdict(ctx context.Context, tenant, deploymentName string, verdict domain.MigrationQualityVerdict) (domain.MigrationQualityVerdict, error) {
 	resolved, err := s.ResolveForTenant(ctx, tenant, deploymentName)
 	if err != nil {
@@ -239,7 +240,7 @@ func (s *Store) RecordMigrationVerdict(ctx context.Context, tenant, deploymentNa
 	}
 	verdict.TenantID, verdict.DeploymentID = tenant, resolved.Deployment.ID
 	verdict.CreatedAt = time.Now().UTC().Truncate(time.Microsecond)
-	result, err := s.ExecContext(ctx, `INSERT INTO migration_quality_verdicts(id,tenant_id,campaign_id,candidate_run_id,endpoint_id,binding_id,deployment_id,revision_id,verdict,code,margin_percent,payload_json,payload_digest,signature,public_key,algorithm,key_id,evaluated_at,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM backend_bindings WHERE id=? AND tenant_id=? AND endpoint_id=? AND kind='external') AND EXISTS(SELECT 1 FROM optimization_campaigns WHERE id=? AND tenant_id=?) ON CONFLICT(tenant_id,payload_digest) DO NOTHING`, verdict.ID, tenant, verdict.CampaignID, verdict.CandidateRunID, verdict.EndpointID, verdict.BindingID, verdict.DeploymentID, verdict.RevisionID, verdict.Verdict, verdict.Code, verdict.MarginPercent, verdict.PayloadJSON, verdict.PayloadDigest, verdict.Signature, verdict.PublicKey, verdict.Algorithm, verdict.KeyID, verdict.EvaluatedAt.UTC(), verdict.CreatedAt, verdict.BindingID, tenant, verdict.EndpointID, verdict.CampaignID, tenant)
+	result, err := s.ExecContext(ctx, `INSERT INTO migration_quality_verdicts(id,tenant_id,campaign_id,candidate_run_id,endpoint_id,binding_id,deployment_id,revision_id,verdict,code,margin_percent,payload_json,payload_digest,signature,public_key,algorithm,key_id,evaluated_at,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM backend_bindings WHERE id=? AND tenant_id=? AND endpoint_id=? AND (kind='external' OR (kind='deployment' AND deployment_id<>?))) AND EXISTS(SELECT 1 FROM optimization_campaigns WHERE id=? AND tenant_id=?) ON CONFLICT(tenant_id,payload_digest) DO NOTHING`, verdict.ID, tenant, verdict.CampaignID, verdict.CandidateRunID, verdict.EndpointID, verdict.BindingID, verdict.DeploymentID, verdict.RevisionID, verdict.Verdict, verdict.Code, verdict.MarginPercent, verdict.PayloadJSON, verdict.PayloadDigest, verdict.Signature, verdict.PublicKey, verdict.Algorithm, verdict.KeyID, verdict.EvaluatedAt.UTC(), verdict.CreatedAt, verdict.BindingID, tenant, verdict.EndpointID, verdict.DeploymentID, verdict.CampaignID, tenant)
 	if err != nil {
 		return verdict, err
 	}
@@ -249,7 +250,8 @@ func (s *Store) RecordMigrationVerdict(ctx context.Context, tenant, deploymentNa
 	existing, err := scanMigrationVerdict(s.QueryRowContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND payload_digest=?`, tenant, verdict.PayloadDigest))
 	if errors.Is(err, domain.ErrNotFound) {
 		// Nothing was inserted and no row has this digest: the binding or the
-		// campaign is not this tenant's.
+		// campaign is not this tenant's, or the binding is not a baseline (the
+		// candidate's own deployment).
 		return verdict, domain.ErrNotFound
 	}
 	return existing, err
