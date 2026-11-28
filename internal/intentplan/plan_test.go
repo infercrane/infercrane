@@ -210,3 +210,45 @@ func hasMissing(plan Plan, field string) bool {
 	}
 	return false
 }
+
+// On a control plane that sells managed compute, a price at InferCrane's rate
+// is not shown and chooses nothing, yet an ordinary plan stays ready: with no
+// provider named, the provider comes from a fixed order (the profile's cloud
+// hint, then ready before needing a connection, then provider ID), so the
+// choice is the same whatever the withheld prices are.
+func TestPlanChoosesAProviderAtInferCranesRateByAFixedOrder(t *testing.T) {
+	plan := func(awsHourly, runpodHourly float64, awsState, own string) Plan {
+		t.Helper()
+		planner := testPlanner(t)
+		planner.ManagedCompute = true
+		planner.OwnCompute = func(provider string) bool { return provider == own }
+		planner.Providers[0].State = awsState
+		price := func(hourly float64) pricing.Estimate {
+			return pricing.Estimate{Currency: "USD", Hourly: hourly, CostScope: pricing.CostScopeInstanceTotal, Authority: pricing.PriceAuthorityProviderAPI, Source: "https://example.test/prices", ObservedAt: planner.Now().Add(-time.Minute), StaleAfter: time.Hour}
+		}
+		planner.Prices[pricing.Request{Cloud: "aws", Region: "us-east-1", GPU: "NVIDIA L40S", GPUCount: 1, Replicas: 1}] = price(awsHourly)
+		planner.Prices[pricing.Request{Cloud: "runpod", Region: "us-east-1", GPU: "NVIDIA L40S", GPUCount: 1, Replicas: 1}] = price(runpodHourly)
+		result, err := planner.Plan(Request{Intent: "Deploy Qwen/Qwen3-8B", Region: "us-east-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	for _, prices := range [][2]float64{{.42, .74}, {.95, .74}, {.74, .74}} {
+		result := plan(prices[0], prices[1], "ready", "")
+		if result.Status != "ready" || result.Configuration == nil || result.Configuration.Provider != "aws" || result.DeploymentDraft == nil || result.Evidence.Price.State != PriceNotShown || result.Evidence.Price.HourlyUSDPerReplica != nil {
+			t.Fatalf("aws $%.2f, runpod $%.2f: status %s configuration %+v price %+v missing %+v", prices[0], prices[1], result.Status, result.Configuration, result.Evidence.Price, result.Missing)
+		}
+	}
+	// A ready provider comes before one that needs a connection.
+	for _, awsHourly := range []float64{.42, .95} {
+		if result := plan(awsHourly, .74, "connection-required", ""); result.Status != "ready" || result.Configuration.Provider != "runpod" {
+			t.Fatalf("aws $%.2f needing a connection: %s %+v", awsHourly, result.Status, result.Configuration)
+		}
+	}
+	// A shown price (the caller's own account) is chosen by its listed price
+	// before any at InferCrane's rate, however low that one is.
+	if result := plan(.95, .42, "ready", "aws"); result.Status != "ready" || result.Configuration.Provider != "aws" || result.Evidence.Price.State != "current" {
+		t.Fatalf("own account: %s %+v %+v", result.Status, result.Configuration, result.Evidence.Price)
+	}
+}

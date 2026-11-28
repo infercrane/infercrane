@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/acceleratorlab"
@@ -959,7 +960,7 @@ func (a API) planIntent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, failure.Code, failure.Message)
 		return
 	}
-	plan, err := (intentplan.Planner{Recipes: curatedrecipe.All(), Compatibility: a.Integrations.Compatibility, Providers: providers, Prices: prices, Unreviewed: unreviewed}).Plan(request)
+	plan, err := (intentplan.Planner{Recipes: curatedrecipe.All(), Compatibility: a.Integrations.Compatibility, Providers: providers, Prices: prices, Unreviewed: unreviewed, ManagedCompute: a.ManagedDeployments.Enabled, OwnCompute: a.ownCompute(r.Context(), actor)}).Plan(request)
 	if errors.Is(err, intentplan.ErrInvalidRequest) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_intent", err.Error())
 		return
@@ -969,6 +970,46 @@ func (a API) planIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, intentplan.NewEnvelope(plan))
+}
+
+// ownCompute reports whether the caller deploys on a provider with its own
+// account: a provider its workspace owns, or one of its verified compute
+// connections. The planner calls it only on a control plane that sells
+// managed compute, and only for a provider with a current price for the
+// plan's GPU, in an ordinary plan or a Start plan, because whether that price
+// is shown depends on it. Then, unless the workspace owns the provider, a
+// planning request reads compute connections from PostgreSQL, once at most;
+// without such a price it does not read them. When that read fails, no
+// connection counts as the caller's own, so the price is not shown: a plan
+// never states InferCrane's rate by mistake.
+func (a API) ownCompute(ctx context.Context, actor domain.Principal) func(string) bool {
+	var (
+		once        sync.Once
+		connections map[string]bool
+	)
+	return func(provider string) bool {
+		for _, candidate := range a.ComputeProviders {
+			if candidate.ID == provider && a.providerWorkspaceOwned(actor, candidate) {
+				return true
+			}
+		}
+		once.Do(func() {
+			connections = map[string]bool{}
+			if a.ComputeConnections == nil {
+				return
+			}
+			items, err := a.ComputeConnections.List(ctx, actor.TenantID)
+			if err != nil {
+				return
+			}
+			for _, item := range items {
+				if item.Status == "verified" {
+					connections[item.Provider] = true
+				}
+			}
+		})
+		return connections[provider]
+	}
 }
 
 func (a API) modelAPIModels(w http.ResponseWriter, r *http.Request) {
