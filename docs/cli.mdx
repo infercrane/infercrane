@@ -443,6 +443,7 @@ infercrane evaluation attach DEPLOYMENT --file evidence.json
 infercrane evaluation list DEPLOYMENT
 
 # Eval sets for the built-in answer check
+infercrane evaluation set build --traffic requests.jsonl --grades grades.jsonl --name support-tasks
 infercrane evaluation set default > eval-set.json
 infercrane evaluation set digest eval-set.json
 infercrane evaluation set upload eval-set.json
@@ -464,6 +465,30 @@ validates a file without uploading it, and `upload` prints the digest a run name
 for the built-in prompts; it checks that the eval set is uploaded and changes only that field of the
 saved policy. See
 [Semantic quality evidence](/features/semantic-quality#use-your-own-test-set).
+
+`build` turns your own requests (`--traffic`, JSON Lines) and the answers you graded (`--grades`)
+into a task set on your machine, written to `--out`: graded requests become items with an `Answer:`
+line to grade, everything from the first graded request on is held out, and requests before it that
+repeat or overlap an item (system prompts left out) are removed from the training side
+(`--train-location` writes it). `--choices`
+offers up to four labels as A to D, `--no-instruction` leaves prompts as they are, `--expires-days`
+sets the expiry (90, at most 365), and `--register` sends only the manifests. It never overwrites a
+file. See [Evals from your own traffic](/features/evals-from-your-traffic).
+
+### `data`
+
+```bash
+infercrane data list
+infercrane data inspect sha256:DIGEST
+infercrane data register support-tasks.task-set.manifest.json
+infercrane data delete sha256:DIGEST
+```
+
+`data` manages the evaluation and training sets registered with the control plane. A registration
+is a manifest: names, counts, digests, licence, and dates, never text. `register` checks the
+manifest with the control plane's rules before sending it; `list` and `inspect` show where you keep
+each set, when it expires, and whether InferCrane also stores its text because you uploaded it;
+`delete` removes the registration and leaves your files alone.
 
 ### `results`
 
@@ -642,7 +667,7 @@ command. `inspect` is the full record, with every setup's name next to its ID. S
 
 Every setup's answers are checked before ranking. By default InferCrane runs its built-in answer
 check against your current setup. `--eval-set sha256:DIGEST` replaces the built-in prompts with an
-uploaded eval set, and `--quality-check customer_evidence` makes every setup wait for evidence you
+eval set kept beside your agent (Helm `executor.evalSets`) or uploaded, and `--quality-check customer_evidence` makes every setup wait for evidence you
 sign and attach instead. `inspect` prints each setup's answer-check result and, while a setup
 waits on you, the exact command that unblocks it. `--output json` returns the control API's
 `quality` object for every setup, under `candidates`.

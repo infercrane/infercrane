@@ -61,6 +61,9 @@ plan, and an update to this document in the same pull request.
 
 - Production secrets have no built-in defaults and do not enter logs or provider metadata.
 - Credential secrets are never stored; only cryptographic hashes are persisted.
+- A registered evaluation or training set is a manifest of names, counts, digests, a licence, and
+  dates; the control plane never receives a set's text unless the customer uploads it as an eval
+  set.
 - An agent key calls only the agent API, never other control-plane routes or the inference gateway.
 - The gateway's unauthenticated `/metrics` carries no deployment, endpoint, or workspace names.
   Per-workspace result series (`GET /api/v1/metrics`) need a read credential and cover that

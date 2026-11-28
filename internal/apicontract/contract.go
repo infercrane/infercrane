@@ -151,6 +151,10 @@ var Routes = []Route{
 	{"POST", "/deployments/{name}/quality-evidence", "attachQualityEvidence", "Release evidence", "Attach signed aggregate semantic quality evidence to an immutable revision", "SignedEvidenceEnvelope", "Object", 201, true},
 	{"POST", "/quality/eval-sets", "uploadQualityEvalSet", "Release evidence", "Upload a customer eval set for the built-in answer check; it is addressed by the SHA-256 digest of the exact bytes", "QualityEvalSetUpload", "QualityEvalSetEnvelope", 201, false},
 	{"GET", "/quality/eval-sets/{digest}", "getQualityEvalSet", "Release evidence", "Inspect an uploaded eval set without its prompts", "", "QualityEvalSetEnvelope", 200, false},
+	{"POST", "/datasets", "registerDataset", "Data", "Register an evaluation or training set by its manifest: names, counts, digests, licence, and dates, never text; the set stays where you keep it. The same set rebuilt with new dates returns its first registration", "DatasetManifest", "DatasetEnvelope", 201, false},
+	{"GET", "/datasets", "listDatasets", "Data", "List registered evaluation and training sets, newest first", "", "DatasetList", 200, false},
+	{"GET", "/datasets/{digest}", "getDataset", "Data", "Inspect a registered set's manifest", "", "DatasetEnvelope", 200, false},
+	{"DELETE", "/datasets/{digest}", "deleteDataset", "Data", "Delete a set's registration; its files are deleted where they live", "", "Empty", 204, false},
 	{"DELETE", "/quality/eval-sets/{digest}", "deleteQualityEvalSet", "Release evidence", "Delete an uploaded eval set; campaigns that name it wait until it is uploaded again", "", "Empty", 204, false},
 	{"GET", "/deployments/{name}/quality-evidence", "listQualityEvidence", "Release evidence", "List revision-bound semantic quality evidence and per-eval PASS, WATCH, or BLOCK verdicts without prompt or output content", "", "QualityEvidenceList", 200, false},
 	{"POST", "/deployments/{name}/benchmarks", "runBenchmark", "Benchmarks", "Run and persist an AIPerf benchmark", "BenchmarkRequest", "Object", 201, false},
@@ -320,6 +324,9 @@ func Document() (map[string]any, error) {
 		}
 		if route.Path == "/audit-events" {
 			parameters = append(parameters, auditEventQueryParameters()...)
+		}
+		if route.Path == "/datasets" && route.Method == "GET" {
+			parameters = append(parameters, map[string]any{"name": "limit", "in": "query", "required": false, "description": "Sets returned, newest first.", "schema": map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "default": 200}})
 		}
 		if route.Path == "/endpoints/{name}/gpu-profiles/compare" {
 			parameters = append(parameters,
@@ -680,7 +687,11 @@ func schemas() map[string]any {
 		"OptimizationCandidateQuality":     optimizationCandidateQualitySchema(),
 		"QualityEvalSetUpload":             qualityEvalSetUploadSchema(),
 		"QualityEvalSetEnvelope":           map[string]any{"type": "object", "additionalProperties": false, "required": []string{"eval_set"}, "properties": map[string]any{"eval_set": ref("QualityEvalSet"), "created": map[string]any{"type": "boolean"}}},
-		"QualityEvalSet":                   map[string]any{"type": "object", "additionalProperties": false, "required": []string{"digest", "name", "version", "prompt_count", "created_at"}, "properties": map[string]any{"digest": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}, "name": map[string]any{"type": "string"}, "version": map[string]any{"type": "string"}, "prompt_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}, "created_at": map[string]any{"type": "string", "format": "date-time"}}},
+		"QualityEvalSet":                   map[string]any{"type": "object", "additionalProperties": false, "required": []string{"digest", "name", "version", "prompt_count", "created_at"}, "properties": map[string]any{"digest": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}, "name": map[string]any{"type": "string"}, "version": map[string]any{"type": "string"}, "prompt_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000, "description": "Up to 200 prompts, or 1,000 items in a task set."}, "created_at": map[string]any{"type": "string", "format": "date-time"}}},
+		"DatasetManifest":                  datasetManifestSchema(),
+		"Dataset":                          map[string]any{"type": "object", "additionalProperties": false, "required": []string{"content_digest", "name", "kind", "records", "manifest", "registered_at", "expired", "stored_by_infercrane"}, "properties": map[string]any{"content_digest": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}, "name": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"capture", "prompt_set", "pairs_set", "graded_eval_set", "task_set"}}, "records": map[string]any{"type": "integer", "minimum": 1}, "manifest": ref("DatasetManifest"), "registered_at": map[string]any{"type": "string", "format": "date-time"}, "expires_at": map[string]any{"type": "string", "format": "date-time"}, "expired": map[string]any{"type": "boolean"}, "stored_by_infercrane": map[string]any{"type": "boolean", "description": "True when an eval set with the same digest was uploaded, so InferCrane stores its text too."}}},
+		"DatasetEnvelope":                  map[string]any{"type": "object", "additionalProperties": false, "required": []string{"dataset"}, "properties": map[string]any{"dataset": ref("Dataset"), "created": map[string]any{"type": "boolean"}}},
+		"DatasetList":                      map[string]any{"type": "object", "additionalProperties": false, "required": []string{"data"}, "properties": map[string]any{"data": map[string]any{"type": "array", "items": ref("Dataset")}}},
 		"OptimizationCampaignEnvelope":     map[string]any{"type": "object", "additionalProperties": false, "required": []string{"campaign"}, "properties": map[string]any{"campaign": ref("OptimizationCampaign")}},
 
 		"CLILoginStart":            map[string]any{"type": "object", "additionalProperties": false, "required": []string{"device_name", "client_os", "client_version"}, "properties": map[string]any{"device_name": map[string]any{"type": "string", "minLength": 1, "maxLength": 120}, "client_os": map[string]any{"type": "string", "minLength": 1, "maxLength": 64}, "client_version": map[string]any{"type": "string", "minLength": 1, "maxLength": 64}}},
@@ -1371,6 +1382,46 @@ func qualityToolCallScoresSchema() map[string]any {
 		"candidate":         kinds,
 		"reference":         map[string]any{"allOf": []any{kinds}, "description": "The reference's own failures; missing, extra, and unexpected calls stay 0."},
 	}}
+}
+
+// datasetManifestSchema is internal/dataset's manifest: names, counts,
+// digests, a licence, and dates, never text.
+func datasetManifestSchema() map[string]any {
+	digest := map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}
+	location := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"kind", "uri"}, "properties": map[string]any{
+		"kind":     map[string]any{"type": "string", "enum": []string{"customer-volume", "customer-bucket", "agent-local", "hugging-face"}},
+		"uri":      map[string]any{"type": "string", "maxLength": 512, "description": "pvc://NAMESPACE/CLAIM/PATH, s3:// or gs://, local:NAME, or OWNER/NAME."},
+		"revision": map[string]any{"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "A Hugging Face location's commit."},
+	}}
+	return map[string]any{"type": "object", "additionalProperties": false, "description": "An evaluation or training set's manifest. The set itself stays where you keep it.",
+		"required": []string{"schema", "name", "version", "kind", "source", "uses", "location", "content_digest", "records", "bytes", "license", "authorship", "created_at"},
+		"properties": map[string]any{
+			"schema":         map[string]any{"type": "string", "const": "infercrane.dev/dataset/v1"},
+			"name":           map[string]any{"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"},
+			"version":        map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
+			"kind":           map[string]any{"type": "string", "enum": []string{"capture", "prompt_set", "pairs_set", "graded_eval_set", "task_set"}},
+			"source":         map[string]any{"type": "string", "enum": []string{"traffic_capture", "customer_file"}},
+			"uses":           map[string]any{"type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": map[string]any{"type": "string", "enum": []string{"training", "evaluation"}}},
+			"location":       location,
+			"content_digest": digest,
+			"records":        map[string]any{"type": "integer", "minimum": 1, "maximum": 10000000},
+			"bytes":          map[string]any{"type": "integer", "minimum": 1},
+			"license": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"spdx"}, "properties": map[string]any{
+				"spdx": map[string]any{"type": "string", "const": "LicenseRef-Customer-Owned", "description": "Your own content. Open datasets are not registered yet."},
+			}},
+			"authorship": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"written_by"}, "properties": map[string]any{
+				"written_by": map[string]any{"type": "string", "enum": []string{"people", "models", "mixed", "unknown"}},
+				"generators": map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"model", "terms"}, "properties": map[string]any{
+					"model": map[string]any{"type": "string"}, "terms": map[string]any{"type": "string", "description": "An SPDX identifier, or closed-api."}, "training_allowed": map[string]any{"type": "boolean", "description": "Your record that your agreement allows training on a closed API's text."},
+				}}},
+			}},
+			"consent": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"endpoint", "capture_id", "turned_on_at", "sample_rate"}, "properties": map[string]any{
+				"endpoint": map[string]any{"type": "string"}, "capture_id": map[string]any{"type": "string"}, "turned_on_at": map[string]any{"type": "string", "format": "date-time"}, "sample_rate": map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+			}},
+			"created_at":   map[string]any{"type": "string", "format": "date-time"},
+			"expires_at":   map[string]any{"type": "string", "format": "date-time", "description": "Required for your own content: at most 30 days for a capture, 365 for any other set, from its creation. A creation time more than 5 minutes after the control plane's clock is refused."},
+			"derived_from": map[string]any{"type": "array", "maxItems": 16, "items": digest},
+		}}
 }
 
 func qualityEvalSetUploadSchema() map[string]any {

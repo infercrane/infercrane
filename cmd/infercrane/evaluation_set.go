@@ -24,9 +24,12 @@ type qualityEvalSetView struct {
 // check. An eval set is addressed by the SHA-256 digest of the file's exact
 // bytes, so the digest printed here is the one a run names.
 func evaluationSetCommand(ctx context.Context, args []string) error {
-	usage := errors.New("usage: infercrane evaluation set upload FILE | inspect DIGEST | delete DIGEST | digest FILE | default | stay-optimized DEPLOYMENT DIGEST|default")
+	usage := errors.New("usage: infercrane evaluation set build --traffic FILE --grades FILE --name NAME | upload FILE | inspect DIGEST | delete DIGEST | digest FILE | default | stay-optimized DEPLOYMENT DIGEST|default")
 	if len(args) == 0 {
 		return usage
+	}
+	if args[0] == "build" {
+		return evaluationSetBuildCommand(ctx, args[1:])
 	}
 	action := args[0]
 	fs := newFlagSet("evaluation set " + action)
