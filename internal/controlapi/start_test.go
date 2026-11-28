@@ -1,7 +1,9 @@
 package controlapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,8 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/infercrane/infercrane/internal/apicontract"
+	"github.com/infercrane/infercrane/internal/computeconnection"
+	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/integration"
 	"github.com/infercrane/infercrane/internal/pricing"
 )
@@ -39,9 +43,9 @@ func TestIntentPlanningAnswersAStartRequest(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	response := post(`{"provider":"runpod","workload":{"kind":"chat","peak_concurrent_requests":16,"input_tokens":50,"output_tokens":260,"latency_target":{"ttft_p95_ms":500}},"monthly_budget_usd":1500,"current_closed_model":"gpt-4o-mini"}`)
+	response := post(`{"provider":"runpod","model":"qwen3-8b","gpu":"L4","workload":{"kind":"chat","peak_concurrent_requests":16,"input_tokens":40,"output_tokens":264,"latency_target":{"ttft_p95_ms":500}},"monthly_budget_usd":1500,"current_closed_model":"gpt-4o-mini"}`)
 	body := response.Body.String()
-	for _, expected := range []string{`"start":{`, `"schema_version":"infercrane.start/v1"`, `"suggested":{`, `"closed_model":{"named":"gpt-4o-mini","open_equivalent":"unknown","next_step":"migration_proof"`, `"per_month":{"state":"current"`, `"kind":"measured_by_infercrane"`, `"deployment_draft":{`} {
+	for _, expected := range []string{`"start":{`, `"schema_version":"infercrane.start/v1"`, `"suggested":{`, `"closed_model":{"named":"gpt-4o-mini","open_equivalent":"unknown","next_step":"migration_proof"`, `"per_month":{"state":"current"`, `"kind":"measured_by_infercrane"`, `"deployment_draft":{`, `"reference":{"measured_at":{"cell":"short chat"`, `"inside_target":true`, `"usd_per_million_output_tokens":0.5`, `"measured_image":"vllm/vllm-openai@sha256:cf5b2fdd`} {
 		if response.Code != http.StatusOK || !strings.Contains(body, expected) {
 			t.Fatalf("start status=%d missing=%q body=%s", response.Code, expected, body)
 		}
@@ -83,5 +87,73 @@ func TestIntentPlanningAnswersAStartRequest(t *testing.T) {
 	}
 	if response := post(`{"workload":{"peak_concurrent_requests":1,"input_tokens":10,"output_tokens":10,"surprise":1}}`); response.Code != http.StatusBadRequest {
 		t.Fatalf("unknown workload field: status=%d", response.Code)
+	}
+}
+
+// countingConnections counts reads of a tenant's compute connections and can
+// fail them.
+type countingConnections struct {
+	lists int
+	fail  bool
+	items []domain.ComputeConnection
+}
+
+func (c *countingConnections) Create(context.Context, string, computeconnection.CreateRequest) (domain.ComputeConnection, error) {
+	return domain.ComputeConnection{}, errors.New("unused")
+}
+func (c *countingConnections) Get(context.Context, string, string) (domain.ComputeConnection, error) {
+	return domain.ComputeConnection{}, errors.New("unused")
+}
+func (c *countingConnections) Resolve(context.Context, string, string, string) (domain.ComputeConnection, string, error) {
+	return domain.ComputeConnection{}, "", errors.New("unused")
+}
+func (c *countingConnections) List(context.Context, string) ([]domain.ComputeConnection, error) {
+	c.lists++
+	if c.fail {
+		return nil, errors.New("database unavailable")
+	}
+	return c.items, nil
+}
+func (c *countingConnections) Delete(context.Context, string, string) error {
+	return errors.New("unused")
+}
+
+// Compute connections are read only on a control plane that sells managed
+// compute, at most once per planning request, and only when a price depends
+// on them. A verified connection shows its price; when the read fails, no
+// connection counts as the caller's own and the price is not shown.
+func TestPlanningReadsComputeConnectionsOnlyWhenAPriceDependsOnThem(t *testing.T) {
+	registry, err := integration.V1Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	catalog := pricing.NewDynamicCatalog(map[pricing.Request]pricing.Estimate{
+		{Cloud: "runpod", Region: "global", GPU: "NVIDIA L4", GPUCount: 1, Replicas: 1}: {Currency: "USD", Hourly: .44, CostScope: pricing.CostScopeInstanceTotal, Authority: pricing.PriceAuthorityProviderAPI, Source: "https://api.runpod.io/graphql", ObservedAt: now, StaleAfter: time.Hour},
+	})
+	plan := func(managed bool, connections *countingConnections) string {
+		t.Helper()
+		api := API{APIKey: "secret", Integrations: registry.Snapshot(), ComputeProviders: []ComputeProvider{{ID: "runpod", Label: "RunPod", State: "ready"}}, GPUPriceCatalog: catalog, ComputeConnections: connections}
+		api.ManagedDeployments.Enabled = managed
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/planning/intents", strings.NewReader(`{"model":"qwen3-8b","gpu":"L4","provider":"runpod","workload":{"peak_concurrent_requests":4,"input_tokens":200,"output_tokens":200}}`))
+		request.Header.Set("Authorization", "Bearer secret")
+		response := httptest.NewRecorder()
+		api.Handler().ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", response.Code, response.Body.String())
+		}
+		return response.Body.String()
+	}
+	connections := &countingConnections{}
+	if body := plan(false, connections); connections.lists != 0 || !strings.Contains(body, `"per_month":{"state":"current"`) {
+		t.Fatalf("a plane without managed compute read connections %d times", connections.lists)
+	}
+	connections = &countingConnections{items: []domain.ComputeConnection{{Provider: "runpod", Status: "verified"}}}
+	if body := plan(true, connections); connections.lists != 1 || !strings.Contains(body, `"per_month":{"state":"current"`) {
+		t.Fatalf("own connection: %d reads, body %s", connections.lists, body)
+	}
+	connections = &countingConnections{fail: true}
+	if body := plan(true, connections); connections.lists != 1 || !strings.Contains(body, `"per_month":{"state":"not_shown"`) || strings.Contains(body, "0.44") {
+		t.Fatalf("failed read: %d reads, body %s", connections.lists, body)
 	}
 }

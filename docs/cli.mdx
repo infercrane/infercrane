@@ -543,8 +543,9 @@ for persistence. See [Terminal operations workspace](/features/terminal-ui).
 ### `start`
 
 Get a starting setup from your workload, latency target, and budget: one suggestion and up to two
-alternatives, each with its source, the cost per month and per million output tokens, and its fit,
-or `unknown` with the reason. It changes nothing. See [Start from your workload](/start).
+alternatives, each with its source, the cost per month, and its fit, or `unknown` with the reason;
+latency and the cost per token show a run of InferCrane's as a reference when one is comparable.
+It changes nothing. See [Start from your workload](/start).
 
 ```bash
 infercrane start --peak 16 --input-tokens 800 --output-tokens 300 --budget 1500 --cloud aws --region us-east-1

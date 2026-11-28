@@ -100,73 +100,185 @@ func TestStartSuggestsASetupWithSourcedFigures(t *testing.T) {
 	}
 }
 
-// The setup InferCrane measured on an L4 carries the receipt's numbers, read
-// only as sound bounds, with the run they stand on.
-func TestStartUsesTheReceiptForAMeasuredSetup(t *testing.T) {
+// Latency and the cost per token on the customer's GPUs are unknown, always:
+// the receipts ran on Modal with no router. A comparable receipt cell is a
+// reference, labelled with where it ran.
+func TestStartGivesReferencesNotClaims(t *testing.T) {
 	plan := func(peak, input, output int, target LatencyTarget) Setup {
 		t.Helper()
 		request := Request{Model: "qwen3-8b", GPU: "L4", Provider: "runpod", Workload: chat(peak, input, output)}
 		request.Workload.LatencyTarget = &target
 		planned, err := startPlanner(t).Plan(request)
-		if err != nil || planned.Start.Suggested == nil || planned.Start.Suggested.ID != "qwen3-8b-l4" || planned.Start.Suggested.Source.Kind != "measured_by_infercrane" {
+		if err != nil || planned.Start.Suggested == nil || planned.Start.Suggested.ID != "qwen3-8b-l4" {
 			t.Fatalf("plan %+v err=%v", planned.Start, err)
 		}
 		return *planned.Start.Suggested
 	}
-	scope := "One run on one L4 per server, measured 2026-11-26 on InferCrane's prompts, not yours"
-	// fits: short chat at 16 (43 in, 264 out) is at least as heavy as 16 at
-	// 40 in and 264 out, and met both targets.
+	// Short chat at 16 (43 in, 264 out) is at least as heavy as 16 at 40 in
+	// and 264 out, and was inside both targets in that run.
 	setup := plan(16, 40, 264, LatencyTarget{TTFTP95MS: 500, TPOTP95MS: 70})
 	latency := setup.Fit.Latency
-	if latency.State != FitFits || latency.MeasuredAt == nil || latency.MeasuredAt.Concurrency != 16 || latency.MeasuredAt.Cell != "short chat" || *latency.TTFTP95MS != 218.1 || *latency.InterTokenP95MS != 65.5 || !strings.Contains(latency.Source, "evidence/") || !strings.HasPrefix(latency.Scope, scope) || !strings.Contains(latency.Reason, "Measured inside your target") {
-		t.Fatalf("fits: %+v", latency)
+	reference := latency.Reference
+	if latency.State != FitUnknown || reference == nil || reference.MeasuredAt.Cell != "short chat" || reference.MeasuredAt.Concurrency != 16 || *reference.TTFTP95MS != 218.1 || *reference.InterTokenP95MS != 65.5 || reference.InsideTarget == nil || !*reference.InsideTarget ||
+		reference.RanOn != "InferCrane's run on one L4 on Modal, no router" || !strings.Contains(reference.Measurement, "median of the three servers") || !strings.Contains(reference.Source, "evidence/") ||
+		!strings.HasPrefix(reference.Statement, "In InferCrane's run on one L4 on Modal, no router, this setup had p95 time to first token 218 ms and p95 time between tokens 65.5 ms at 16 requests at once") || !strings.Contains(reference.Statement, "inside your target in that run") {
+		t.Fatalf("latency reference %+v %+v", latency, reference)
 	}
-	// The same cell is no faster than this workload (load no heavier, prompt
-	// at least as long, answer no longer, context at least as long), so it
-	// bounds the cost per token from above.
-	tokens := setup.Cost.PerMillionOutputTokens
-	if want := math.Round(.44/(242.7*3600)*1e6*100) / 100; tokens.State != CostDerived || tokens.Bound != "at_most" || tokens.USD == nil || *tokens.USD != want || *tokens.MeasuredOutputTokensPerSecond != 242.7 || tokens.MeasuredAt.Cell != "short chat" || !strings.HasPrefix(tokens.Scope, scope) || !strings.Contains(tokens.Scope, "Assumes one copy of the model serves 16 requests at once without overload; InferCrane measured up to 64") || !strings.HasPrefix(tokens.Reason, "At most this at your peak") {
-		t.Fatalf("per million tokens %+v, want %.2f", tokens, want)
+	// The same cell is one the workload is at least as fast as, so it is a
+	// cost reference: its speed and the figure at the listed price, never a
+	// bound and never the state.
+	cost := setup.Cost.PerMillionOutputTokens
+	if want := math.Round(.44/(242.7*3600)*1e6*100) / 100; cost.State != CostUnknown || cost.Reference == nil || *cost.Reference.OutputTokensPerSecond != 242.7 || *cost.Reference.USDPerMillionOutputTokens != want || cost.Reference.MeasuredAt.Cell != "short chat" || !strings.Contains(cost.Reference.Statement, "A reference from another machine, not a figure for yours") {
+		t.Fatalf("cost reference %+v, want %.2f", cost, want)
 	}
-	// A share of the peak above the heaviest load the receipt measured may
-	// overload a server, so no bound is given: Qwen3.8-27B FP8 was measured
-	// at 32 at once on one H100, and 40 at once fit one copy in memory.
-	heavy, err := startPlanner(t).Plan(Request{Model: "qwen3.8-27b-fp8", Provider: "runpod", Workload: chat(40, 5587, 564)})
+	// 16 requests of 4,300 tokens need four copies on L4s; long context at 4
+	// is no heavier than one copy's smallest share and was outside the target.
+	missed := plan(16, 4000, 300, LatencyTarget{TTFTP95MS: 1000})
+	if reference := missed.Fit.Latency.Reference; missed.Replicas != 4 || missed.Fit.Latency.State != FitUnknown || reference == nil || reference.MeasuredAt.Cell != "long context" || reference.MeasuredAt.Concurrency != 4 || *reference.InsideTarget || !strings.Contains(reference.Statement, "outside your target in that run") {
+		t.Fatalf("outside reference: replicas %d %+v", missed.Replicas, missed.Fit.Latency)
+	}
+	// No cell bounds 16 at 50 in and 250 out: no reference, the nearest named.
+	setup = plan(16, 50, 250, LatencyTarget{TTFTP95MS: 500})
+	if setup.Fit.Latency.Reference != nil || !strings.Contains(setup.Fit.Latency.Reason, "the nearest was 16 requests at once, about 43 tokens in and 264 out (short chat)") {
+		t.Fatalf("no latency reference: %+v", setup.Fit.Latency)
+	}
+	if setup.Cost.PerMillionOutputTokens.Reference != nil || !strings.Contains(setup.Cost.PerMillionOutputTokens.Reason, "the nearest was") {
+		t.Fatalf("no cost reference: %+v", setup.Cost.PerMillionOutputTokens)
+	}
+	// Among the cells the workload is at least as fast as, the fastest.
+	if reference := plan(16, 800, 300, LatencyTarget{TTFTP95MS: 5000}).Cost.PerMillionOutputTokens.Reference; reference == nil || reference.MeasuredAt.Cell != "long context" || reference.MeasuredAt.Concurrency != 16 || *reference.OutputTokensPerSecond != 60.0 {
+		t.Fatalf("fastest comparable cell %+v", reference)
+	}
+	// Above the heaviest measured load (32 for Qwen3.8 on H100) there is no
+	// reference; the Qwen3.8 cell has no measured lengths, so it never is one.
+	for _, peak := range []int{40, 32} {
+		heavy, err := startPlanner(t).Plan(Request{Model: "qwen3.8-27b-fp8", Provider: "runpod", Workload: chat(peak, 5587, 564)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cost := heavy.Start.Suggested.Cost.PerMillionOutputTokens
+		if cost.Reference != nil || peak == 40 && !strings.Contains(cost.Reason, "more than InferCrane measured (32)") || peak == 32 && !strings.Contains(cost.Reason, "None of InferCrane's runs is comparable") {
+			t.Fatalf("peak %d: %+v", peak, cost)
+		}
+	}
+}
+
+// One copy's share of an uneven peak: the smallest for a lighter cell, the
+// largest for a heavier one.
+func TestStartSharesRoundTheSafeWay(t *testing.T) {
+	for _, test := range []struct{ peak, replicas, floor, ceil int }{{7, 2, 3, 4}, {11, 2, 5, 6}, {8, 2, 4, 4}, {1, 4, 1, 1}, {9, 1, 9, 9}} {
+		if shareFloor(test.peak, test.replicas) != test.floor || shareCeil(test.peak, test.replicas) != test.ceil {
+			t.Fatalf("%+v: floor %d ceil %d", test, shareFloor(test.peak, test.replicas), shareCeil(test.peak, test.replicas))
+		}
+	}
+}
+
+// A workload longer than the model's own context is never suggested, on any
+// GPU, and the reason names the model's limit.
+func TestStartRespectsTheModelsOwnContext(t *testing.T) {
+	for _, test := range []struct {
+		model         string
+		input, output int
+		limit         string
+	}{{"qwen3-8b", 60000, 1000, "40,960"}, {"deepseek-r1-0528-qwen3-8b", 200000, 1000, "131,072"}, {"glm-4.7-flash", 250000, 1000, "202,752"}} {
+		plan, err := startPlanner(t).Plan(Request{Model: test.model, Provider: "runpod", Workload: chat(1, test.input, test.output)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Start.Suggested != nil || len(plan.Start.NotSuggested) == 0 {
+			t.Fatalf("%s: suggested %+v", test.model, plan.Start.Suggested)
+		}
+		for _, exclusion := range plan.Start.NotSuggested {
+			if !strings.Contains(exclusion.Reason, "at most "+test.limit+" tokens per request") && !strings.Contains(exclusion.Reason, "--max-model-len") {
+				t.Fatalf("%s: %s: %s", test.model, exclusion.ID, exclusion.Reason)
+			}
+		}
+	}
+}
+
+// Agent traffic gets only setups whose command turns on tool calling.
+func TestStartGivesAgentTrafficOnlySetupsThatCallTools(t *testing.T) {
+	plan, err := startPlanner(t).Plan(Request{Provider: "runpod", Workload: &Workload{Kind: WorkloadAgent, PeakConcurrentRequests: 4, InputTokens: 2000, OutputTokens: 400}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if setup := heavy.Start.Suggested; setup.Replicas != 1 || setup.Cost.PerMillionOutputTokens.State != CostUnknown || setup.Cost.PerMillionOutputTokens.USD != nil || !strings.Contains(setup.Cost.PerMillionOutputTokens.Reason, "more than InferCrane measured (32)") {
-		t.Fatalf("beyond the measured load: replicas %d %+v", setup.Replicas, setup.Cost.PerMillionOutputTokens)
+	for _, setup := range append([]Setup{*plan.Start.Suggested}, plan.Start.Alternatives...) {
+		if !callsTools(setup.Engine.Args) {
+			t.Fatalf("%s does not call tools: %v", setup.ID, setup.Engine.Args)
+		}
 	}
-	// At the measured load it is bounded.
-	atLoad, _ := startPlanner(t).Plan(Request{Model: "qwen3.8-27b-fp8", Provider: "runpod", Workload: chat(32, 5587, 564)})
-	if tokens := atLoad.Start.Suggested.Cost.PerMillionOutputTokens; tokens.State != CostDerived || *tokens.MeasuredOutputTokensPerSecond != 792 {
-		t.Fatalf("at the measured load: %+v", tokens)
+	excluded := map[string]bool{}
+	for _, exclusion := range plan.Start.NotSuggested {
+		if strings.Contains(exclusion.Reason, "doesn't turn on tool calling") {
+			excluded[exclusion.ID] = true
+		}
 	}
-	// misses: 16 requests of 4,300 tokens need four copies of the model on
-	// L4s, so each serves about 4 at once; long context at 4 (3,901 in, 295
-	// out) is no heavier than that share, and missed the target.
-	missed := plan(16, 4000, 300, LatencyTarget{TTFTP95MS: 1000})
-	latency = missed.Fit.Latency
-	if missed.Replicas != 4 || latency.State != FitMisses || latency.MeasuredAt.Cell != "long context" || latency.MeasuredAt.Concurrency != 4 || !strings.HasPrefix(latency.Scope, scope) || !strings.Contains(latency.Scope, "spreads evenly over the 4 copies") || !strings.Contains(latency.Reason, "Measured outside your target") {
-		t.Fatalf("misses: replicas %d %+v", missed.Replicas, latency)
+	for _, id := range []string{"qwen3-8b-l4", "qwen3-8b-a10g", "qwen3-8b-l40s", "qwen3-8b-h100", "deepseek-r1-0528-qwen3-8b-l40s", "deepseek-r1-0528-qwen3-8b-h100"} {
+		if !excluded[id] {
+			t.Fatalf("%s was not excluded for agent traffic: %+v", id, plan.Start.NotSuggested)
+		}
 	}
-	// unknown: no cell at least as heavy met it and none lighter missed it;
-	// the reason names the nearest run.
-	setup = plan(16, 50, 250, LatencyTarget{TTFTP95MS: 500})
-	if latency := setup.Fit.Latency; latency.State != FitUnknown || latency.MeasuredAt != nil || !strings.Contains(latency.Reason, "The nearest was 16 requests at once, about 43 tokens in and 264 out (short chat)") {
-		t.Fatalf("unknown: %+v", latency)
+}
+
+// A price at InferCrane's rate decides nothing visible: with no provider
+// named on a managed plane, the same provider is chosen whatever the hidden
+// price. Where prices are shown, the lower one may choose.
+func TestStartChoosesNoProviderByAHiddenPrice(t *testing.T) {
+	choose := func(managed bool, aws float64) string {
+		t.Helper()
+		planner := startPlanner(t)
+		planner.ManagedCompute = managed
+		planner.Providers = []Provider{{ID: "runpod", Label: "RunPod", State: "ready"}, {ID: "aws", Label: "AWS", State: "ready"}}
+		planner.Prices[pricing.Request{Cloud: "aws", Region: "global", GPU: "NVIDIA L40S", GPUCount: 1, Replicas: 1}] = pricing.Estimate{Currency: "USD", Hourly: aws, CostScope: pricing.CostScopeInstanceTotal, Authority: pricing.PriceAuthorityProviderAPI, Source: "https://pricing.us-east-1.amazonaws.com", ObservedAt: planner.Now().Add(-time.Minute), StaleAfter: time.Hour}
+		plan, err := planner.Plan(Request{Model: "qwen3-8b", GPU: "L40S", Workload: chat(4, 500, 200)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan.Start.Suggested.Provider
 	}
-	// No cell is one this workload is at least as fast as: the cost per token
-	// is unknown, and the reason names the nearest run.
-	if tokens := setup.Cost.PerMillionOutputTokens; tokens.State != CostUnknown || tokens.USD != nil || tokens.Bound != "" || !strings.Contains(tokens.Reason, "The nearest was") {
-		t.Fatalf("cost unknown: %+v", tokens)
+	if cheap, dear := choose(true, .30), choose(true, .90); cheap != dear {
+		t.Fatalf("a hidden price chose the provider: %q at $0.30, %q at $0.90", cheap, dear)
 	}
-	// Among the cells no faster than the workload, the fastest gives the
-	// tightest bound: long context at 16, not at 4.
-	tokens = plan(16, 800, 300, LatencyTarget{TTFTP95MS: 5000}).Cost.PerMillionOutputTokens
-	if want := math.Round(.44/(60.0*3600)*1e6*100) / 100; tokens.State != CostDerived || *tokens.USD != want || tokens.MeasuredAt.Cell != "long context" || tokens.MeasuredAt.Concurrency != 16 {
-		t.Fatalf("tightest bound %+v, want %.2f", tokens, want)
+	if cheap, dear := choose(false, .30), choose(false, .90); cheap != "aws" || dear != "runpod" {
+		t.Fatalf("shown prices: %q at $0.30, %q at $0.90", cheap, dear)
+	}
+}
+
+// A setup that holds the workload but is not listed says why, truly.
+func TestStartSaysWhyASetupIsNotListed(t *testing.T) {
+	plan, err := startPlanner(t).Plan(Request{Provider: "runpod", Workload: chat(1, 500, 200)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasons := map[string]string{}
+	for _, exclusion := range plan.Start.NotSuggested {
+		reasons[exclusion.ID] = exclusion.Reason
+	}
+	listed := map[string]bool{plan.Start.Suggested.Model.Name: true}
+	for _, setup := range plan.Start.Alternatives {
+		listed[setup.Model.Name] = true
+	}
+	for id, reason := range reasons {
+		for name := range listed {
+			if strings.HasPrefix(id, name+"-") && !strings.Contains(reason, "Another setup of") {
+				t.Fatalf("%s: %s", id, reason)
+			}
+		}
+		if strings.Contains(reason, "Fits this workload too") {
+			t.Fatalf("%s: old reason %s", id, reason)
+		}
+	}
+	// On a managed plane no cost is compared, so no reason mentions one.
+	managed := startPlanner(t)
+	managed.ManagedCompute = true
+	plan, _ = managed.Plan(Request{Model: "qwen3-8b", Provider: "runpod", Workload: chat(1, 500, 200)})
+	for _, exclusion := range plan.Start.NotSuggested {
+		if strings.Contains(exclusion.Reason, "costs more") || strings.Contains(exclusion.Reason, "$") {
+			t.Fatalf("a hidden price in a reason: %s", exclusion.Reason)
+		}
+	}
+	if !strings.Contains(plan.Start.Suggested.Fit.Memory.Reason, "1 request of about") {
+		t.Fatalf("plural: %s", plan.Start.Suggested.Fit.Memory.Reason)
 	}
 }
 
@@ -189,7 +301,7 @@ func TestStartExplainsWhatItDidNotSuggest(t *testing.T) {
 	plan, _ = startPlanner(t).Plan(Request{Provider: "runpod", Workload: &Workload{Kind: WorkloadAgent, PeakConcurrentRequests: 4, InputTokens: 2000, OutputTokens: 400}})
 	excluded := 0
 	for _, exclusion := range plan.Start.NotSuggested {
-		if strings.HasPrefix(exclusion.ID, "deepseek-r1-0528-qwen3-8b") && strings.Contains(exclusion.Reason, "can't call tools") {
+		if strings.HasPrefix(exclusion.ID, "deepseek-r1-0528-qwen3-8b") && strings.Contains(exclusion.Reason, "doesn't turn on tool calling") {
 			excluded++
 		}
 	}
@@ -290,6 +402,7 @@ func TestStartRefusesAnUnboundedRequest(t *testing.T) {
 		"kind":       {Workload: &Workload{Kind: "voice", PeakConcurrentRequests: 1, InputTokens: 1, OutputTokens: 1}},
 		"peak":       {Workload: chat(0, 10, 10)},
 		"lengths":    {Workload: chat(1, 1<<20, 1)},
+		"overflow":   {Workload: chat(1, math.MaxInt, 1)},
 		"budget":     {Workload: chat(1, 10, 10), MonthlyBudgetUSD: budget(-1)},
 		"no target":  {Workload: &Workload{PeakConcurrentRequests: 1, InputTokens: 1, OutputTokens: 1, LatencyTarget: &LatencyTarget{}}},
 		"closed":     {CurrentClosedModel: strings.Repeat("g", 129)},
@@ -309,7 +422,7 @@ func TestStartRefusesAnUnboundedRequest(t *testing.T) {
 func TestStartShowsNoPriceAtInferCranesRate(t *testing.T) {
 	planner := startPlanner(t)
 	planner.ManagedCompute = true
-	request := Request{Model: "qwen3-8b", GPU: "L4", Provider: "runpod", Workload: chat(16, 50, 260), MonthlyBudgetUSD: budget(1500)}
+	request := Request{Model: "qwen3-8b", GPU: "L4", Provider: "runpod", Workload: chat(16, 40, 264), MonthlyBudgetUSD: budget(1500)}
 	plan, err := planner.Plan(request)
 	if err != nil {
 		t.Fatal(err)
@@ -318,17 +431,17 @@ func TestStartShowsNoPriceAtInferCranesRate(t *testing.T) {
 	if setup.Cost.PerMonth.State != CostNotShown || setup.Cost.PerMonth.USD != nil || setup.Cost.PerMonth.HourlyUSD != nil || setup.Cost.PerMonth.Source != "" || setup.Cost.PerMonth.Reason != "priced at InferCrane's rate, not shown" {
 		t.Fatalf("monthly %+v", setup.Cost.PerMonth)
 	}
-	if setup.Cost.PerMillionOutputTokens.State != CostNotShown || setup.Cost.PerMillionOutputTokens.USD != nil || setup.Fit.Budget.State != FitUnknown {
+	if setup.Cost.PerMillionOutputTokens.State != CostNotShown || setup.Cost.PerMillionOutputTokens.Reference == nil || setup.Cost.PerMillionOutputTokens.Reference.USDPerMillionOutputTokens != nil || setup.Fit.Budget.State != FitUnknown {
 		t.Fatalf("per token %+v budget %+v", setup.Cost.PerMillionOutputTokens, setup.Fit.Budget)
 	}
 	if plan.Evidence.Price.State != PriceNotShown || plan.Evidence.Price.HourlyUSDPerReplica != nil || plan.Evidence.Price.Source != "" {
 		t.Fatalf("plan price %+v", plan.Evidence.Price)
 	}
 	encoded, _ := json.Marshal(NewEnvelope(plan))
-	if strings.Contains(string(encoded), "0.44") || strings.Contains(string(encoded), "321.2") {
+	if strings.Contains(string(encoded), "0.44") || strings.Contains(string(encoded), "321.2") || strings.Contains(string(encoded), "usd_per_million_output_tokens") {
 		t.Fatalf("the rate leaked: %s", encoded)
 	}
-	planner.OwnCompute = map[string]bool{"runpod": true}
+	planner.OwnCompute = func(provider string) bool { return provider == "runpod" }
 	if plan, err = planner.Plan(request); err != nil || plan.Start.Suggested.Cost.PerMonth.State != CostCurrent || plan.Evidence.Price.State != "current" {
 		t.Fatalf("own account: %+v err=%v", plan.Start.Suggested.Cost.PerMonth, err)
 	}

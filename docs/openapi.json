@@ -16959,6 +16959,73 @@
         "required": [],
         "type": "object"
       },
+      "StartReference": {
+        "additionalProperties": false,
+        "description": "One of InferCrane's measured runs that is comparable with the workload, on another machine: never a claim about the customer's deployment.",
+        "properties": {
+          "inside_target": {
+            "description": "Whether the run was inside the workload's latency target, in that run.",
+            "type": "boolean"
+          },
+          "inter_token_p95_ms": {
+            "type": "number"
+          },
+          "measured_at": {
+            "additionalProperties": false,
+            "properties": {
+              "cell": {
+                "type": "string"
+              },
+              "concurrency": {
+                "type": "integer"
+              },
+              "input_tokens": {
+                "type": "integer"
+              },
+              "output_tokens": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cell",
+              "concurrency",
+              "input_tokens",
+              "output_tokens"
+            ],
+            "type": "object"
+          },
+          "measurement": {
+            "type": "string"
+          },
+          "output_tokens_per_second": {
+            "type": "number"
+          },
+          "ran_on": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "statement": {
+            "type": "string"
+          },
+          "ttft_p95_ms": {
+            "type": "number"
+          },
+          "usd_per_million_output_tokens": {
+            "description": "The run's speed at the provider's listed price; absent when the price is not shown or unknown. A reference, not a bound.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "measured_at",
+          "ran_on",
+          "measurement",
+          "source",
+          "statement"
+        ],
+        "type": "object"
+      },
       "StartSetup": {
         "additionalProperties": false,
         "properties": {
@@ -16968,58 +17035,19 @@
               "per_million_output_tokens": {
                 "additionalProperties": false,
                 "properties": {
-                  "bound": {
-                    "const": "at_most",
-                    "description": "The figure is an upper bound at the peak, never an estimate.",
-                    "type": "string"
-                  },
-                  "measured_at": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "cell": {
-                        "type": "string"
-                      },
-                      "concurrency": {
-                        "type": "integer"
-                      },
-                      "input_tokens": {
-                        "type": "integer"
-                      },
-                      "output_tokens": {
-                        "type": "integer"
-                      }
-                    },
-                    "required": [
-                      "cell",
-                      "concurrency",
-                      "input_tokens",
-                      "output_tokens"
-                    ],
-                    "type": "object"
-                  },
-                  "measured_output_tokens_per_second": {
-                    "type": "number"
-                  },
                   "reason": {
                     "type": "string"
                   },
-                  "scope": {
-                    "type": "string"
-                  },
-                  "source": {
-                    "type": "string"
+                  "reference": {
+                    "$ref": "#/components/schemas/StartReference"
                   },
                   "state": {
-                    "description": "derived: an upper bound (bound at_most) from the hourly price over the output speed of a receipt cell the workload is at least as fast as: load at most each copy's share of the peak, prompt at least the workload's, answer at most the workload's, total context at least the workload's; unknown above the heaviest load the receipt measured. not_shown: the price is InferCrane's rate.",
+                    "description": "unknown: the cost on your GPUs needs their speed, which the Proof measures. not_shown: the price is InferCrane's rate. A comparable run of InferCrane's is a reference, not a bound.",
                     "enum": [
-                      "derived",
                       "not_shown",
                       "unknown"
                     ],
                     "type": "string"
-                  },
-                  "usd": {
-                    "type": "number"
                   }
                 },
                 "required": [
@@ -17163,54 +17191,18 @@
               "latency": {
                 "additionalProperties": false,
                 "properties": {
-                  "inter_token_p95_ms": {
-                    "type": "number"
-                  },
-                  "measured_at": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "cell": {
-                        "type": "string"
-                      },
-                      "concurrency": {
-                        "type": "integer"
-                      },
-                      "input_tokens": {
-                        "type": "integer"
-                      },
-                      "output_tokens": {
-                        "type": "integer"
-                      }
-                    },
-                    "required": [
-                      "cell",
-                      "concurrency",
-                      "input_tokens",
-                      "output_tokens"
-                    ],
-                    "type": "object"
-                  },
                   "reason": {
                     "type": "string"
                   },
-                  "scope": {
-                    "description": "What a measured figure stands on: one GPU type, one run, and the run's prompts.",
-                    "type": "string"
-                  },
-                  "source": {
-                    "type": "string"
+                  "reference": {
+                    "$ref": "#/components/schemas/StartReference"
                   },
                   "state": {
-                    "description": "Sound bounds only: fits when a receipt cell at least as heavy as the workload (load, input and output length) met the target; misses when a cell no heavier missed it; otherwise unknown.",
+                    "description": "Always unknown: latency on your GPUs is what the Proof measures. A comparable run of InferCrane's is a reference, not a claim.",
                     "enum": [
-                      "fits",
-                      "misses",
                       "unknown"
                     ],
                     "type": "string"
-                  },
-                  "ttft_p95_ms": {
-                    "type": "number"
                   }
                 },
                 "required": [
@@ -17387,6 +17379,14 @@
               "label": {
                 "type": "string"
               },
+              "measured_image": {
+                "description": "The image digest the receipt ran.",
+                "type": "string"
+              },
+              "measured_image_note": {
+                "description": "How that image relates to the one this setup deploys, for example the amd64 image of the pinned list.",
+                "type": "string"
+              },
               "publisher_command_url": {
                 "type": "string"
               },
@@ -17474,6 +17474,7 @@
         "properties": {
           "input_tokens": {
             "description": "Typical prompt length. input_tokens + output_tokens is at most 1,048,576.",
+            "maximum": 1048576,
             "minimum": 1,
             "type": "integer"
           },
@@ -17498,6 +17499,7 @@
           },
           "output_tokens": {
             "description": "Typical answer length.",
+            "maximum": 1048576,
             "minimum": 1,
             "type": "integer"
           },

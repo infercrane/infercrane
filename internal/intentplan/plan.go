@@ -88,11 +88,17 @@ type Planner struct {
 	// ManagedCompute is a control plane that sells managed compute. There, a
 	// deploy on a provider the caller does not use with its own account runs
 	// on InferCrane's compute, so its price is InferCrane's rate, which no
-	// plan shows. OwnCompute names the providers the caller deploys on with
-	// its own account: workspace-owned providers and verified compute
-	// connections.
+	// plan shows or ranks by. OwnCompute reports whether the caller deploys on
+	// a provider with its own account (a workspace-owned provider or a
+	// verified compute connection); it is called only on such a control plane
+	// and only for a provider with a price, and nil means none.
 	ManagedCompute bool
-	OwnCompute     map[string]bool
+	OwnCompute     func(provider string) bool
+}
+
+// withheld reports a provider whose price is InferCrane's rate.
+func (p Planner) withheld(provider string) bool {
+	return p.ManagedCompute && provider != "" && (p.OwnCompute == nil || !p.OwnCompute(provider))
 }
 
 type Interpretation struct {
@@ -759,6 +765,11 @@ func (p Planner) cheapestComparableProvider(providers []Provider, compatibleClou
 		if !compatibleClouds[provider.ID] {
 			continue
 		}
+		// A price at InferCrane's rate is not shown, so it decides nothing
+		// visible either.
+		if p.withheld(provider.ID) {
+			continue
+		}
 		estimate, ok := p.selectPrice(provider.ID, region, gpu, gpuCount, true)
 		if !ok {
 			continue
@@ -807,7 +818,7 @@ func qualificationRank(state integration.QualificationState) int {
 const PriceNotShown = "not_shown"
 
 func (p Planner) priceEvidence(configuration Configuration) PriceEvidence {
-	if p.ManagedCompute && configuration.Provider != "" && !p.OwnCompute[configuration.Provider] {
+	if p.withheld(configuration.Provider) {
 		return PriceEvidence{State: PriceNotShown, DeploymentComparable: false, Reason: optimizationreport.PriceWithheldText}
 	}
 	selected, found := p.selectPrice(configuration.Provider, configuration.Region, configuration.GPU, configuration.GPUCount, true)

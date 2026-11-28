@@ -34,16 +34,13 @@ const (
 	FitFits       = "fits"
 	FitDoesNotFit = "does_not_fit"
 	FitOver       = "over"
-	FitMisses     = "misses"
 	FitUnknown    = "unknown"
 )
 
-// Cost states: a current price observation, a figure derived from a
-// receipt's measured speed and a current price, a price at InferCrane's rate
+// Cost states: a current price observation, a price at InferCrane's rate
 // that is not shown, or unknown.
 const (
 	CostCurrent  = "current"
-	CostDerived  = "derived"
 	CostNotShown = "not_shown"
 	CostUnknown  = "unknown"
 )
@@ -163,18 +160,34 @@ type BudgetFit struct {
 	Reason string `json:"reason"`
 }
 
-// LatencyFit compares the latency target with a receipt's measured latency
-// at a load no lighter than the workload's peak.
+// LatencyFit says what is known about latency on the customer's GPUs, which
+// is nothing until the Proof measures it: the state is always unknown. When a
+// receipt cell is comparable with the workload, Reference reports it as a
+// run on another machine, never as a claim.
 type LatencyFit struct {
-	State           string      `json:"state"`
-	Reason          string      `json:"reason"`
-	MeasuredAt      *MeasuredAt `json:"measured_at,omitempty"`
-	TTFTP95MS       *float64    `json:"ttft_p95_ms,omitempty"`
-	InterTokenP95MS *float64    `json:"inter_token_p95_ms,omitempty"`
-	Source          string      `json:"source,omitempty"`
-	// Scope says what the measured figure stands on: one GPU type, one run,
-	// and the run's prompts.
-	Scope string `json:"scope,omitempty"`
+	State     string     `json:"state"`
+	Reason    string     `json:"reason"`
+	Reference *Reference `json:"reference,omitempty"`
+}
+
+// Reference is one of InferCrane's measured runs that is comparable with the
+// workload, shown for what it is: a run on another machine (where it ran and
+// how it was measured), not a claim about the customer's deployment.
+type Reference struct {
+	MeasuredAt  MeasuredAt `json:"measured_at"`
+	RanOn       string     `json:"ran_on"`
+	Measurement string     `json:"measurement"`
+	Source      string     `json:"source"`
+	// Latency figures, and whether the run was inside the workload's target.
+	TTFTP95MS       *float64 `json:"ttft_p95_ms,omitempty"`
+	InterTokenP95MS *float64 `json:"inter_token_p95_ms,omitempty"`
+	InsideTarget    *bool    `json:"inside_target,omitempty"`
+	// Speed, and what a million output tokens would cost at that speed and
+	// the provider's listed price.
+	OutputTokensPerSecond     *float64 `json:"output_tokens_per_second,omitempty"`
+	USDPerMillionOutputTokens *float64 `json:"usd_per_million_output_tokens,omitempty"`
+	// Statement says it in one plain sentence for a screen.
+	Statement string `json:"statement"`
 }
 
 // MeasuredAt names the receipt cell a figure comes from.
@@ -207,19 +220,14 @@ type MonthlyCost struct {
 	Reason     string     `json:"reason"`
 }
 
-// TokenCost is the price of a million output tokens at a receipt's measured
-// speed: the hourly price over the tokens one replica served in an hour.
+// TokenCost is the cost of a million output tokens on the customer's GPUs,
+// which needs their speed: unknown until the Proof measures it, or not_shown
+// when the price is InferCrane's rate. Reference gives a comparable run on
+// another machine and the figure it gives at the provider's price.
 type TokenCost struct {
-	State                         string      `json:"state"`
-	USD                           *float64    `json:"usd,omitempty"`
-	MeasuredOutputTokensPerSecond *float64    `json:"measured_output_tokens_per_second,omitempty"`
-	MeasuredAt                    *MeasuredAt `json:"measured_at,omitempty"`
-	Source                        string      `json:"source,omitempty"`
-	// Bound is "at_most": the figure is an upper bound at the workload's
-	// peak, never an estimate of the expected cost.
-	Bound  string `json:"bound,omitempty"`
-	Scope  string `json:"scope,omitempty"`
-	Reason string `json:"reason"`
+	State     string     `json:"state"`
+	Reason    string     `json:"reason"`
+	Reference *Reference `json:"reference,omitempty"`
 }
 
 // SetupMissing says why a setup has no deployment draft yet.
@@ -271,7 +279,7 @@ func validateStart(request Request) error {
 	if workload.PeakConcurrentRequests < 1 || workload.PeakConcurrentRequests > modelcheck.MaxConcurrency {
 		return errors.Join(ErrInvalidRequest, fmt.Errorf("workload.peak_concurrent_requests must be between 1 and %d", modelcheck.MaxConcurrency))
 	}
-	if workload.InputTokens < 1 || workload.OutputTokens < 1 || workload.InputTokens+workload.OutputTokens > modelcheck.MaxContextTokens {
+	if workload.InputTokens < 1 || workload.OutputTokens < 1 || workload.InputTokens > modelcheck.MaxContextTokens || workload.OutputTokens > modelcheck.MaxContextTokens || workload.InputTokens+workload.OutputTokens > modelcheck.MaxContextTokens {
 		return errors.Join(ErrInvalidRequest, fmt.Errorf("workload.input_tokens and workload.output_tokens must be at least 1 and add up to at most %d", modelcheck.MaxContextTokens))
 	}
 	if target := workload.LatencyTarget; target != nil {
@@ -314,8 +322,7 @@ type startCandidate struct {
 // planStart answers a Start request. It sizes every starting setup that
 // matches the requested model and GPU, keeps those that hold the workload in
 // memory, and orders them: priced before unpriced, then within budget, then
-// meeting the latency target, then measured before documented, then by known
-// monthly cost, then popularity. The first is suggested and the next two, from other models
+// measured before documented, then by known monthly cost, then popularity. The first is suggested and the next two, from other models
 // when no model was named, are alternatives. The suggested setup also
 // becomes the plan's configuration, so its deployment draft is the plan's.
 func (p Planner) planStart(result Plan, request Request) (Plan, error) {
@@ -343,8 +350,8 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 		if request.GPU != "" && !strings.EqualFold(setup.Profile.GPUHint, request.GPU) && !provideridentity.MatchesGPU("", setup.Profile.GPUHint, request.GPU) {
 			continue
 		}
-		if workload.Kind == WorkloadAgent && !hasString(setup.Entry.Capabilities, "tool-calling") {
-			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: setup.ID(), Reason: setup.Entry.DisplayName + " can't call tools, and agent traffic needs them."})
+		if workload.Kind == WorkloadAgent && !callsTools(setup.Profile.RuntimeArgs) {
+			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: setup.ID(), Reason: "This setup's command doesn't turn on tool calling (--enable-auto-tool-choice with a --tool-call-parser), and agent traffic needs it."})
 			continue
 		}
 		sized, replicas, fits := p.sizeSetup(setup, workload, registries)
@@ -405,7 +412,7 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 	}
 	for _, candidate := range candidates {
 		if !chosenID(chosen, candidate.setup.ID()) {
-			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: candidate.setup.ID(), Reason: "Fits this workload too. Other setups are listed first because they fit your budget or latency target, have been measured, or cost less."})
+			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: candidate.setup.ID(), Reason: notListedReason(candidate, chosen, request.Model == "")})
 		}
 	}
 	planned.Start = &answer
@@ -451,13 +458,15 @@ func setupMatchesModel(setup curatedrecipe.Starting, model string) bool {
 	return wanted == normalizeIdentity(setup.Entry.Name) || wanted == normalizeIdentity(setup.Entry.Model) || wanted == normalizeIdentity(setup.Entry.DisplayName)
 }
 
-func hasString(values []string, value string) bool {
-	for _, candidate := range values {
-		if candidate == value {
-			return true
-		}
+// callsTools reports a vLLM command that turns on tool calling: vLLM parses
+// tool calls only with --enable-auto-tool-choice and a --tool-call-parser.
+func callsTools(args []string) bool {
+	choice, parser := false, false
+	for _, arg := range args {
+		choice = choice || arg == "--enable-auto-tool-choice"
+		parser = parser || arg == "--tool-call-parser" || strings.HasPrefix(arg, "--tool-call-parser=")
 	}
-	return false
+	return choice && parser
 }
 
 func startModelOptions() []Option {
@@ -501,7 +510,7 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 		gib := math.Round(float64(usable)*float64(profile.GPUCount)/1024*10) / 10
 		fit.GPUMemoryGiB = &gib
 	}
-	sized.Fit = SetupFit{Memory: fit, Budget: BudgetFit{State: FitUnknown, Reason: "No current monthly cost, so the budget fit is unknown."}, Latency: latencyFit(setup, workload)}
+	sized.Fit = SetupFit{Memory: fit, Budget: BudgetFit{State: FitUnknown, Reason: "No current monthly cost, so the budget fit is unknown."}, Latency: latencyFit(setup, workload, 1)}
 	if value, set := optimizationcapability.ContextLength(profile.RuntimeArgs); set && contextTokensOver(value, contextTokens) {
 		limit, _ := strconv.Atoi(value)
 		sized.Fit.Memory.State = FitDoesNotFit
@@ -509,6 +518,13 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 		return sized, 0, false
 	}
 	model, recorded := modelcheck.ReviewedModel(setup.Entry.Model, setup.Entry.Revision)
+	// The model's own context length bounds every request, whatever the GPU;
+	// the memory check alone would cap the request silently.
+	if recorded && model.Config != nil && model.Config.ContextLength > 0 && contextTokens > model.Config.ContextLength {
+		sized.Fit.Memory.State = FitDoesNotFit
+		sized.Fit.Memory.Reason = fmt.Sprintf("%s handles at most %s tokens per request (its own context length), and your requests need about %s.", setup.Entry.DisplayName, count(model.Config.ContextLength), count(contextTokens))
+		return sized, 0, false
+	}
 	usable, known := provideridentity.AcceleratorUsableMemoryMiB(profile.GPUHint)
 	memory, memoryKnown := provideridentity.AcceleratorMemoryGiB(profile.GPUHint)
 	if !recorded || !known || !memoryKnown {
@@ -532,7 +548,7 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 	if holds(report) {
 		sized.Fit.Memory.State = FitFits
 		sized.Fit.Memory.RequiredGiB = requiredGiB(report)
-		sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, the model and %s requests of about %s tokens fit in the memory of %s.", count(peak), count(contextTokens), gpuLabel)
+		sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, the model and %s of about %s tokens fit in the memory of %s.", requestsLabel(peak), count(contextTokens), gpuLabel)
 		sized.ReplicasReason = "One copy of the model has room for your peak in GPU memory. The Proof measures whether it answers fast enough."
 		return sized, 1, true
 	}
@@ -555,14 +571,11 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 	sized.Fit.Memory.State = FitFits
 	sized.Fit.Memory.Concurrency = low
 	sized.Fit.Memory.RequiredGiB = requiredGiB(evaluate(low))
-	sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, one copy of the model on %s has memory for %s requests of about %s tokens, so %s copies hold your peak of %s.", gpuLabel, count(low), count(contextTokens), count(replicas), count(peak))
+	sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, one copy of the model on %s has memory for %s of about %s tokens, so %s copies hold your peak of %s.", gpuLabel, requestsLabel(low), count(contextTokens), count(replicas), count(peak))
 	sized.ReplicasReason = fmt.Sprintf("%s copies of the model have room for your peak in GPU memory. The Proof measures whether they answer fast enough.", count(replicas))
-	// Each copy serves its share of the peak, so measured latency is read
-	// against that share.
-	sized.Fit.Latency = latencyFit(setup, shareOf(workload, replicas))
-	if sized.Fit.Latency.Scope != "" {
-		sized.Fit.Latency.Scope += fmt.Sprintf(" Assumes your peak spreads evenly over the %s copies, about %s requests at once each.", count(replicas), count(shareOf(workload, replicas).PeakConcurrentRequests))
-	}
+	// Each copy serves its share of the peak, so a reference is compared with
+	// that share.
+	sized.Fit.Latency = latencyFit(setup, workload, replicas)
 	return sized, replicas, true
 }
 
@@ -588,19 +601,23 @@ func contextTokensOver(value string, contextTokens int) bool {
 	return err == nil && limit > 0 && contextTokens > limit
 }
 
-// latencyFit compares the target with a receipt's measured latency, using
-// only sound bounds: latency grows with load and with request length. A cell
-// measured at no less load and no shorter lengths than the workload that met
-// the target says the workload meets it; a cell at no more load and no longer
-// lengths that missed it says the workload misses it. Anything else is
-// unknown.
-func latencyFit(setup curatedrecipe.Starting, workload StartWorkload) LatencyFit {
-	if workload.LatencyTarget == nil {
-		return LatencyFit{State: FitUnknown, Reason: "No latency target was given."}
+// latencyFit reports latency on the customer's GPUs as unknown, always: the
+// receipts ran on another machine, and a performance claim needs the exact
+// runtime, router, and provider. A receipt cell becomes a reference only when
+// it bounds the workload: at least as heavy as one copy's largest share (load,
+// prompt, and answer) and inside the target in that run, or no heavier than
+// its smallest share and outside the target.
+func latencyFit(setup curatedrecipe.Starting, workload StartWorkload, replicas int) LatencyFit {
+	unknown := LatencyFit{State: FitUnknown}
+	switch {
+	case workload.LatencyTarget == nil:
+		unknown.Reason = "No latency target was given."
+		return unknown
+	case len(setup.Profile.Starting.Measured) == 0:
+		unknown.Reason = "InferCrane has not measured this setup. The Proof measures latency on your GPUs."
+		return unknown
 	}
 	target := workload.LatencyTarget
-	// within reports whether every targeted figure was measured and inside
-	// the target, and whether any measured one was outside it.
 	within := func(point curatedrecipe.MeasuredPoint) (bool, bool) {
 		inside, outside := true, false
 		check := func(goal int, measured *float64) {
@@ -619,12 +636,16 @@ func latencyFit(setup curatedrecipe.Starting, workload StartWorkload) LatencyFit
 		check(target.TPOTP95MS, point.InterTokenP95MS)
 		return inside, outside
 	}
+	largest, smallest := shareCeil(workload.PeakConcurrentRequests, replicas), shareFloor(workload.PeakConcurrentRequests, replicas)
 	var meets, misses *curatedrecipe.MeasuredPoint
 	for index := range setup.Profile.Starting.Measured {
 		point := &setup.Profile.Starting.Measured[index]
+		if point.InputTokens == 0 {
+			continue
+		}
 		inside, outside := within(*point)
-		heavier := point.Concurrency >= workload.PeakConcurrentRequests && point.InputTokens >= workload.InputTokens && point.OutputTokens >= workload.OutputTokens
-		lighter := point.Concurrency <= workload.PeakConcurrentRequests && point.InputTokens <= workload.InputTokens && point.OutputTokens <= workload.OutputTokens
+		heavier := point.Concurrency >= largest && point.InputTokens >= workload.InputTokens && point.OutputTokens >= workload.OutputTokens
+		lighter := point.Concurrency <= smallest && point.InputTokens <= workload.InputTokens && point.OutputTokens <= workload.OutputTokens
 		if heavier && inside && (meets == nil || point.Concurrency < meets.Concurrency) {
 			meets = point
 		}
@@ -632,40 +653,50 @@ func latencyFit(setup curatedrecipe.Starting, workload StartWorkload) LatencyFit
 			misses = point
 		}
 	}
-	checks := func(point curatedrecipe.MeasuredPoint) string {
-		parts := []string{}
-		if target.TTFTP95MS > 0 && point.TTFTP95MS != nil {
-			parts = append(parts, fmt.Sprintf("p95 time to first token %s ms against your %s ms", count(int(math.Round(*point.TTFTP95MS))), count(target.TTFTP95MS)))
-		}
-		if target.TPOTP95MS > 0 && point.InterTokenP95MS != nil {
-			parts = append(parts, fmt.Sprintf("p95 time between tokens %.1f ms against your %s ms", *point.InterTokenP95MS, count(target.TPOTP95MS)))
-		}
-		return strings.Join(parts, "; ")
+	point, inside := meets, true
+	if point == nil {
+		point, inside = misses, false
 	}
-	source, scope := setup.Profile.Starting.Source.EvidenceURL, measuredScope(setup)
-	switch {
-	case meets != nil:
-		return LatencyFit{State: FitFits, MeasuredAt: measuredAt(*meets), TTFTP95MS: meets.TTFTP95MS, InterTokenP95MS: meets.InterTokenP95MS, Source: source, Scope: scope,
-			Reason: "Measured inside your target in InferCrane's run at " + describeCell(*meets) + ", a load at least as heavy as yours: " + checks(*meets) + ". The Proof confirms it on your traffic."}
-	case misses != nil:
-		return LatencyFit{State: FitMisses, MeasuredAt: measuredAt(*misses), TTFTP95MS: misses.TTFTP95MS, InterTokenP95MS: misses.InterTokenP95MS, Source: source, Scope: scope,
-			Reason: "Measured outside your target in InferCrane's run at " + describeCell(*misses) + ", a load no heavier than yours: " + checks(*misses) + ". The Proof measures it on your traffic."}
-	case len(setup.Profile.Starting.Measured) == 0:
-		return LatencyFit{State: FitUnknown, Reason: "InferCrane has not measured this setup's latency. The Proof measures it on your traffic."}
-	default:
-		nearest := nearestCell(setup, workload)
-		return LatencyFit{State: FitUnknown, Source: source, Scope: scope,
-			Reason: "No run of InferCrane's bounds your latency: none at least as heavy as your workload met the target, and none no heavier missed it. The nearest was " + describeCell(*nearest) + ". The Proof measures it on your traffic."}
+	if point == nil {
+		unknown.Reason = "None of InferCrane's runs is comparable with your workload, so there is no reference. The Proof measures latency on your GPUs."
+		if nearest := nearestCell(setup, workload); nearest != nil {
+			unknown.Reason = "None of InferCrane's runs is comparable with your workload, so there is no reference; the nearest was " + describeCell(*nearest) + ". The Proof measures latency on your GPUs."
+		}
+		return unknown
 	}
+	reference := newReference(setup, *point)
+	reference.TTFTP95MS, reference.InterTokenP95MS, reference.InsideTarget = point.TTFTP95MS, point.InterTokenP95MS, &inside
+	figures := []string{}
+	if target.TTFTP95MS > 0 && point.TTFTP95MS != nil {
+		figures = append(figures, fmt.Sprintf("p95 time to first token %s ms", count(int(math.Round(*point.TTFTP95MS)))))
+	}
+	if target.TPOTP95MS > 0 && point.InterTokenP95MS != nil {
+		figures = append(figures, fmt.Sprintf("p95 time between tokens %.1f ms", *point.InterTokenP95MS))
+	}
+	verdict := "outside your target in that run"
+	if inside {
+		verdict = "inside your target in that run"
+	}
+	reference.Statement = fmt.Sprintf("In %s, this setup had %s at %s, %s. The Proof measures it on your GPUs.", reference.RanOn, strings.Join(figures, " and "), describeCell(*point), verdict)
+	unknown.Reason = "Latency on your GPUs is unknown until the Proof measures it. The reference is a run on another machine, not a claim about yours."
+	unknown.Reference = &reference
+	return unknown
 }
 
-// shareOf is the workload one of replicas copies serves when the peak spreads
-// evenly over them.
-func shareOf(workload StartWorkload, replicas int) StartWorkload {
-	if replicas > 1 {
-		workload.PeakConcurrentRequests = (workload.PeakConcurrentRequests + replicas - 1) / replicas
-	}
-	return workload
+func newReference(setup curatedrecipe.Starting, point curatedrecipe.MeasuredPoint) Reference {
+	starting := setup.Profile.Starting
+	return Reference{MeasuredAt: *measuredAt(point), RanOn: starting.RanOn, Measurement: starting.Measurement, Source: starting.Source.EvidenceURL}
+}
+
+// shareCeil and shareFloor are one copy's largest and smallest share of the
+// peak when it spreads evenly over replicas copies: a heavier cell must be
+// compared with the largest share, a lighter one with the smallest.
+func shareCeil(peak, replicas int) int {
+	return (peak + max(replicas, 1) - 1) / max(replicas, 1)
+}
+
+func shareFloor(peak, replicas int) int {
+	return max(peak/max(replicas, 1), 1)
 }
 
 // nearestCell is the measured cell closest to the workload in load and
@@ -677,6 +708,9 @@ func nearestCell(setup curatedrecipe.Starting, workload StartWorkload) *curatedr
 	}
 	for index := range setup.Profile.Starting.Measured {
 		point := &setup.Profile.Starting.Measured[index]
+		if point.InputTokens == 0 {
+			continue
+		}
 		if nearest == nil || distance(*point) < distance(*nearest) {
 			nearest = point
 		}
@@ -684,14 +718,9 @@ func nearestCell(setup curatedrecipe.Starting, workload StartWorkload) *curatedr
 	return nearest
 }
 
-// measuredScope says what a receipt's figure stands on.
-func measuredScope(setup curatedrecipe.Starting) string {
-	return fmt.Sprintf("One run on one %s per server, measured %s on InferCrane's prompts, not yours; each figure is the median of the run's servers.", setup.Profile.GPUHint, setup.Profile.Starting.Source.Date)
-}
-
 // describeCell names a measured cell for a reason.
 func describeCell(point curatedrecipe.MeasuredPoint) string {
-	return fmt.Sprintf("%s requests at once, about %s tokens in and %s out (%s)", count(point.Concurrency), count(point.InputTokens), count(point.OutputTokens), point.Cell)
+	return fmt.Sprintf("%s at once, about %s tokens in and %s out (%s)", requestsLabel(point.Concurrency), count(point.InputTokens), count(point.OutputTokens), point.Cell)
 }
 
 func measuredAt(point curatedrecipe.MeasuredPoint) *MeasuredAt {
@@ -717,7 +746,8 @@ func (p Planner) priceSetup(sized *Setup, planned Plan, workload StartWorkload) 
 	switch {
 	case price.State == PriceNotShown:
 		sized.Cost.PerMonth = MonthlyCost{State: CostNotShown, Hours: HoursPerMonth, Replicas: sized.Replicas, Provider: sized.Provider, Region: sized.Region, Reason: optimizationreport.PriceWithheldText}
-		sized.Cost.PerMillionOutputTokens = TokenCost{State: CostNotShown, Reason: optimizationreport.PriceWithheldText}
+		sized.Cost.PerMillionOutputTokens = tokenCost(*sized, nil, workload)
+		sized.Cost.PerMillionOutputTokens.State, sized.Cost.PerMillionOutputTokens.Reason = CostNotShown, optimizationreport.PriceWithheldText
 		sized.Fit.Budget = BudgetFit{State: FitUnknown, Reason: "This setup runs on InferCrane's compute, whose price is not shown here, so the budget fit is unknown."}
 		return
 	case sized.Provider == "":
@@ -731,7 +761,10 @@ func (p Planner) priceSetup(sized *Setup, planned Plan, workload StartWorkload) 
 		monthly := math.Round(hourly*HoursPerMonth*float64(sized.Replicas)*100) / 100
 		sized.Cost.PerMonth = MonthlyCost{State: CostCurrent, USD: &monthly, HourlyUSD: &hourly, Hours: HoursPerMonth, Replicas: sized.Replicas, Provider: sized.Provider, Region: price.regionOr(sized.Region), Source: price.Source, ObservedAt: price.ObservedAt, ValidUntil: price.ValidUntil,
 			Reason: fmt.Sprintf("%s's listed price of $%.2f an hour for %s, for %s over %d hours. Stock, quota, discounts, and your invoice are separate.", sized.Provider, hourly, gpuCountLabel(sized.GPUCount, sized.GPU), replicasLabel(sized.Replicas), HoursPerMonth)}
-		sized.Cost.PerMillionOutputTokens = tokenCost(*sized, hourly, workload)
+		sized.Cost.PerMillionOutputTokens = tokenCost(*sized, &hourly, workload)
+	}
+	if sized.Cost.PerMonth.State == CostUnknown {
+		sized.Cost.PerMillionOutputTokens = tokenCost(*sized, nil, workload)
 	}
 	sized.Fit.Budget = budgetFit(sized.Cost.PerMonth, workload.MonthlyBudgetUSD)
 }
@@ -743,53 +776,62 @@ func (p PriceEvidence) regionOr(region string) string {
 	return "global"
 }
 
-// tokenCost bounds the cost of a million output tokens at the workload's
-// peak from above: one replica's hourly price over the output speed of a
-// receipt cell the workload is at least as fast as. Output speed rises with
-// load (up to the server's limit) and with answer length, which spreads each
-// prompt's prefill over more output; it falls with prompt length and with
-// total context, which slows every decode step. So a cell counts only when its
-// load is at most the peak, its prompt at least the workload's, its answer at
-// most the workload's, and its total context at least the workload's. Among
-// those, the fastest gives the tightest bound. Nothing else is comparable.
-func tokenCost(sized Setup, hourly float64, workload StartWorkload) TokenCost {
+// tokenCost reports the cost of a million output tokens on the customer's
+// GPUs as unknown: it needs their speed, which only the Proof measures. A
+// receipt cell becomes a reference when the workload is at least as fast as
+// it, so the figure it gives is not flattering: load at most one copy's
+// smallest share of the peak, prompt at least the workload's, answer at most
+// the workload's, and total context at least the workload's. Output speed
+// rises with load until a server is overloaded, so a share above the heaviest
+// load the receipt measured gives no reference. With hourly (a shown price),
+// the reference also gives the figure at that price.
+func tokenCost(sized Setup, hourly *float64, workload StartWorkload) TokenCost {
+	cost := TokenCost{State: CostUnknown, Reason: "The cost per million output tokens on your GPUs needs their speed, which the Proof measures."}
 	setup, found := startingSetup(sized.ID)
 	if !found || len(setup.Profile.Starting.Measured) == 0 {
-		return TokenCost{State: CostUnknown, Reason: "InferCrane has not measured this setup's speed, so the cost per million tokens is unknown. The Proof measures it on your traffic."}
+		cost.Reason += " InferCrane has not measured this setup, so there is no reference."
+		return cost
 	}
-	// Each copy serves its share of the peak. The bound assumes output speed
-	// does not fall as load rises to that share, which holds until a server
-	// is overloaded; the receipt shows it held up to the heaviest load it
-	// measured, so a share above that is unknown.
-	workload = shareOf(workload, sized.Replicas)
-	heaviest := 0
+	share, heaviest := shareFloor(workload.PeakConcurrentRequests, sized.Replicas), 0
 	for _, point := range setup.Profile.Starting.Measured {
 		heaviest = max(heaviest, point.Concurrency)
 	}
-	scope := measuredScope(setup) + fmt.Sprintf(" Assumes one copy of the model serves %s requests at once without overload; InferCrane measured up to %s, and the Proof measures yours.", count(workload.PeakConcurrentRequests), count(heaviest))
-	if sized.Replicas > 1 {
-		scope += fmt.Sprintf(" Your peak is spread evenly over %s copies.", count(sized.Replicas))
-	}
-	if workload.PeakConcurrentRequests > heaviest {
-		return TokenCost{State: CostUnknown, Scope: scope, Source: setup.Profile.Starting.Source.ReceiptURL,
-			Reason: fmt.Sprintf("Each copy of the model would serve %s requests at once, more than InferCrane measured (%s), where a server can be overloaded and serve fewer tokens, so the cost per million tokens is unknown. The Proof measures it on your traffic.", count(workload.PeakConcurrentRequests), count(heaviest))}
+	if shareCeil(workload.PeakConcurrentRequests, sized.Replicas) > heaviest {
+		cost.Reason += fmt.Sprintf(" Each copy of the model would serve up to %s at once, more than InferCrane measured (%s), where a server can be overloaded, so there is no reference.", requestsLabel(shareCeil(workload.PeakConcurrentRequests, sized.Replicas)), count(heaviest))
+		return cost
 	}
 	var best *curatedrecipe.MeasuredPoint
 	for index := range setup.Profile.Starting.Measured {
 		point := &setup.Profile.Starting.Measured[index]
-		slower := point.Concurrency <= workload.PeakConcurrentRequests && point.InputTokens >= workload.InputTokens && point.OutputTokens <= workload.OutputTokens && point.InputTokens+point.OutputTokens >= workload.InputTokens+workload.OutputTokens
+		if point.InputTokens == 0 {
+			continue
+		}
+		slower := point.Concurrency <= share && point.InputTokens >= workload.InputTokens && point.OutputTokens <= workload.OutputTokens && point.InputTokens+point.OutputTokens >= workload.InputTokens+workload.OutputTokens
 		if slower && (best == nil || point.OutputTokensPerSecond > best.OutputTokensPerSecond) {
 			best = point
 		}
 	}
 	if best == nil {
-		return TokenCost{State: CostUnknown, Scope: scope, Source: setup.Profile.Starting.Source.ReceiptURL,
-			Reason: "No run of InferCrane's is one your workload is at least as fast as (a load no heavier, prompts at least as long, answers no longer), so the cost per million tokens is unknown. The nearest was " + describeCell(*nearestCell(setup, workload)) + "."}
+		cost.Reason += " None of InferCrane's runs is comparable with your workload, so there is no reference."
+		if nearest := nearestCell(setup, workload); nearest != nil {
+			cost.Reason = strings.TrimSuffix(cost.Reason, ".") + "; the nearest was " + describeCell(*nearest) + "."
+		}
+		return cost
 	}
-	usd := math.Round(hourly/(best.OutputTokensPerSecond*3600)*1e6*100) / 100
+	reference := newReference(setup, *best)
 	speed := best.OutputTokensPerSecond
-	return TokenCost{State: CostDerived, Bound: "at_most", USD: &usd, MeasuredOutputTokensPerSecond: &speed, MeasuredAt: measuredAt(*best), Source: setup.Profile.Starting.Source.ReceiptURL, Scope: scope,
-		Reason: fmt.Sprintf("At most this at your peak: the hourly price over %.1f output tokens a second, measured at %s, a load no heavier than yours with prompts at least as long and answers no longer. Traffic lighter than that run's costs more per token.", speed, describeCell(*best))}
+	reference.OutputTokensPerSecond = &speed
+	reference.Source = setup.Profile.Starting.Source.ReceiptURL
+	reference.Statement = fmt.Sprintf("In %s, this setup served %.1f output tokens a second at %s.", reference.RanOn, speed, describeCell(*best))
+	if hourly != nil {
+		usd := math.Round(*hourly/(speed*3600)*1e6*100) / 100
+		reference.USDPerMillionOutputTokens = &usd
+		reference.Statement += fmt.Sprintf(" At %s's listed price that would be $%.2f per million output tokens.", sized.Provider, usd)
+	}
+	reference.Statement += " A reference from another machine, not a figure for yours; the Proof measures it on your GPUs."
+	cost.Reason = "The cost per million output tokens on your GPUs needs their speed, which the Proof measures. The reference is a run on another machine, not a bound."
+	cost.Reference = &reference
+	return cost
 }
 
 func startingSetup(id string) (curatedrecipe.Starting, bool) {
@@ -837,9 +879,6 @@ func startLess(a, b Setup) bool {
 	if x, y := rank(a.Fit.Budget.State, FitFits, FitUnknown, FitOver), rank(b.Fit.Budget.State, FitFits, FitUnknown, FitOver); x != y {
 		return x < y
 	}
-	if x, y := rank(a.Fit.Latency.State, FitFits, FitUnknown, FitMisses), rank(b.Fit.Latency.State, FitFits, FitUnknown, FitMisses); x != y {
-		return x < y
-	}
 	if x, y := rank(a.Source.Kind, curatedrecipe.SourceMeasuredByInferCrane), rank(b.Source.Kind, curatedrecipe.SourceMeasuredByInferCrane); x != y {
 		return x < y
 	}
@@ -868,6 +907,42 @@ func chooseStart(candidates []startCandidate, distinctModels bool) []startCandid
 		chosen = append(chosen, candidate)
 	}
 	return chosen
+}
+
+// notListedReason says why a setup that holds the workload is not among the
+// listed ones: another setup of its model is listed, or the first rule of the
+// order that puts the last listed setup ahead of it.
+func notListedReason(candidate startCandidate, chosen []startCandidate, distinctModels bool) string {
+	if distinctModels {
+		for _, listed := range chosen {
+			if listed.setup.Entry.Name == candidate.setup.Entry.Name {
+				return "It holds your workload too. Another setup of " + candidate.setup.Entry.DisplayName + " is listed, and the list shows one setup per model."
+			}
+		}
+	}
+	last, setup := chosen[len(chosen)-1].sized, candidate.sized
+	priced := func(cost MonthlyCost) bool { return cost.State == CostCurrent || cost.State == CostNotShown }
+	switch {
+	case priced(last.Cost.PerMonth) && !priced(setup.Cost.PerMonth):
+		return "It holds your workload too, but it has no current price on this cloud, and the listed setups have one."
+	case last.Fit.Budget.State != setup.Fit.Budget.State && setup.Fit.Budget.State == FitOver:
+		return "It holds your workload too, but its listed price is over your budget."
+	case last.Fit.Budget.State == FitFits && setup.Fit.Budget.State == FitUnknown:
+		return "It holds your workload too, but whether it fits your budget is unknown, and the listed setups fit it."
+	case last.Source.Kind == curatedrecipe.SourceMeasuredByInferCrane && setup.Source.Kind != curatedrecipe.SourceMeasuredByInferCrane:
+		return "It holds your workload too. The listed setups were measured by InferCrane; this one runs the publisher's command, unmeasured."
+	case last.Cost.PerMonth.USD != nil && setup.Cost.PerMonth.USD != nil && *last.Cost.PerMonth.USD < *setup.Cost.PerMonth.USD:
+		return fmt.Sprintf("It holds your workload too, but it costs more a month at listed prices ($%.2f).", *setup.Cost.PerMonth.USD)
+	default:
+		return "It holds your workload too. Up to three setups are listed, and the listed ones are of more popular models."
+	}
+}
+
+func requestsLabel(n int) string {
+	if n == 1 {
+		return "1 request"
+	}
+	return count(n) + " requests"
 }
 
 func replicasLabel(count int) string {

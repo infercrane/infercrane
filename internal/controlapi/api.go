@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/acceleratorlab"
@@ -967,28 +968,41 @@ func (a API) planIntent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, intentplan.NewEnvelope(plan))
 }
 
-// ownCompute names the providers the caller deploys on with its own account:
-// providers its workspace owns and its verified compute connections. On a
-// control plane that sells managed compute, any other provider's price is
-// InferCrane's rate, which a plan does not show.
-func (a API) ownCompute(ctx context.Context, actor domain.Principal) map[string]bool {
-	own := map[string]bool{}
-	for _, provider := range a.ComputeProviders {
-		if a.providerWorkspaceOwned(actor, provider) {
-			own[provider.ID] = true
-		}
-	}
-	if a.ComputeConnections != nil && a.ManagedDeployments.Enabled {
-		connections, err := a.ComputeConnections.List(ctx, actor.TenantID)
-		if err == nil {
-			for _, connection := range connections {
-				if connection.Status == "verified" {
-					own[connection.Provider] = true
-				}
+// ownCompute reports whether the caller deploys on a provider with its own
+// account: a provider its workspace owns, or one of its verified compute
+// connections. The planner calls it only on a control plane that sells
+// managed compute, and only for a provider with a price, so a planning request
+// reads compute connections at most once and only when a price depends on
+// it. When that read fails, no connection counts as the caller's own, so the
+// price is not shown: a plan never states InferCrane's rate by mistake.
+func (a API) ownCompute(ctx context.Context, actor domain.Principal) func(string) bool {
+	var (
+		once        sync.Once
+		connections map[string]bool
+	)
+	return func(provider string) bool {
+		for _, candidate := range a.ComputeProviders {
+			if candidate.ID == provider && a.providerWorkspaceOwned(actor, candidate) {
+				return true
 			}
 		}
+		once.Do(func() {
+			connections = map[string]bool{}
+			if a.ComputeConnections == nil {
+				return
+			}
+			items, err := a.ComputeConnections.List(ctx, actor.TenantID)
+			if err != nil {
+				return
+			}
+			for _, item := range items {
+				if item.Status == "verified" {
+					connections[item.Provider] = true
+				}
+			}
+		})
+		return connections[provider]
 	}
-	return own
 }
 
 func (a API) modelAPIModels(w http.ResponseWriter, r *http.Request) {

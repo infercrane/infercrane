@@ -38,6 +38,12 @@ type StartingSetup struct {
 	// LicenseNote says whether the model's license allows serving it in the
 	// customer's own account, and when the license was read.
 	LicenseNote string `json:"license_note"`
+	// RanOn names where a measured setup's receipt ran, for a reference line:
+	// for example "InferCrane's run on one L4 on Modal, no router".
+	RanOn string `json:"ran_on,omitempty"`
+	// Measurement is the receipt's own true sentence about how its figures
+	// were taken.
+	Measurement string `json:"measurement,omitempty"`
 }
 
 // SetupSource is where a starting setup's command comes from.
@@ -51,6 +57,10 @@ type SetupSource struct {
 	// the published evidence its measured points are read from.
 	ReceiptURL  string `json:"receipt_url,omitempty"`
 	EvidenceURL string `json:"evidence_url,omitempty"`
+	// MeasuredImage is the image digest the receipt ran, and
+	// MeasuredImageNote how it relates to the image this setup deploys.
+	MeasuredImage     string `json:"measured_image,omitempty"`
+	MeasuredImageNote string `json:"measured_image_note,omitempty"`
 	// PublisherCommandURL is where the publisher documents its command.
 	PublisherCommandURL string `json:"publisher_command_url"`
 	// Differences lists, in words, every change from the publisher's
@@ -60,10 +70,10 @@ type SetupSource struct {
 
 // MeasuredPoint is one traffic cell of a receipt: how many requests were in
 // flight, their typical lengths, and the output speed of the whole server.
-// Lengths are the cell's mean prompt and answer tokens, and every figure is
-// the median of the receipt's servers. Latency is present only when the
-// receipt's load generator ran beside the server, so it is what a client
-// next to the server sees.
+// Lengths are the cell's mean prompt and answer tokens as the evidence states
+// them, or 0 when it does not, and then the cell is never compared with a
+// workload. Latency is present only when the receipt's load generator ran
+// beside the server.
 type MeasuredPoint struct {
 	Cell                  string   `json:"cell"`
 	Concurrency           int      `json:"concurrency"`
@@ -191,6 +201,9 @@ func (s Starting) Validate(now time.Time) error {
 		if setup.Source.Label != "Measured by InferCrane" || !strings.HasPrefix(setup.Source.ReceiptURL, receiptBase) || !strings.HasPrefix(setup.Source.EvidenceURL, receiptBase+"evidence/") {
 			add("a measured setup links its public receipt and evidence in the docs")
 		}
+		if strings.TrimSpace(setup.RanOn) == "" || strings.TrimSpace(setup.Measurement) == "" || !digestImage.MatchString(setup.Source.MeasuredImage) || strings.TrimSpace(setup.Source.MeasuredImageNote) == "" {
+			add("a measured setup says where it ran, how it was measured, and which image digest it ran")
+		}
 		if len(setup.Measured) == 0 {
 			add("a measured setup lists the receipt's operating points")
 		}
@@ -202,8 +215,8 @@ func (s Starting) Validate(now time.Time) error {
 		add("unknown source kind %q", setup.Source.Kind)
 	}
 	for _, point := range setup.Measured {
-		if strings.TrimSpace(point.Cell) == "" || point.Concurrency < 1 || point.InputTokens < 1 || point.OutputTokens < 1 || point.OutputTokensPerSecond <= 0 {
-			add("measured point %q needs a cell, its load, and a positive speed", point.Cell)
+		if strings.TrimSpace(point.Cell) == "" || point.Concurrency < 1 || point.InputTokens < 0 || point.OutputTokens < 0 || (point.InputTokens == 0) != (point.OutputTokens == 0) || point.OutputTokensPerSecond <= 0 {
+			add("measured point %q needs a cell, its load, both lengths or neither, and a positive speed", point.Cell)
 		}
 		if point.TTFTP95MS != nil && *point.TTFTP95MS <= 0 || point.InterTokenP95MS != nil && *point.InterTokenP95MS <= 0 {
 			add("measured point %q has a latency that is not positive", point.Cell)
@@ -290,6 +303,10 @@ func qwen3StartingProfiles() []ServingProfile {
 		"Leaves out the card's --enable-reasoning --reasoning-parser deepseek_r1, as the measured run did: answers carry the model's reasoning inline, so add --reasoning-parser deepseek_r1 if your application reads it separately.",
 		"Adds --max-model-len 8192: the model's own 40,960-token context needs more KV cache than one L4 holds next to BF16 weights, and vLLM refuses to start then.",
 	)
+	l4.RanOn = "InferCrane's run on one L4 on Modal, no router"
+	l4.Measurement = "Three fresh servers on Modal, each with one L4; the load generator ran in each server's container, with no router; each figure is the median of the three servers, with reasoning off."
+	l4.Source.MeasuredImage = "vllm/vllm-openai@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484"
+	l4.Source.MeasuredImageNote = "The receipt ran sha256:cf5b2fdd…, the amd64 image of the list sha256:20fdb089… that this setup deploys."
 	a10g := publisherDocumented(publisher, "2026-11-28", apacheServingNote, qwen3DropsEnableReasoning,
 		"Adds --max-model-len 8192: the model's own 40,960-token context does not fit next to BF16 weights on 24 GB, as InferCrane measured on an L4 with the same limit.")
 	large := publisherDocumented(publisher, "2026-11-28", apacheServingNote, qwen3DropsEnableReasoning)
@@ -328,14 +345,20 @@ func qwen35StartingProfiles() []ServingProfile {
 // the current setup: the publisher's command for one H100 in FP8 from vLLM's
 // recipe page, with --max-num-seqs 512, on vLLM's Rust front end.
 func qwen38StartingProfiles() []ServingProfile {
-	// The point is the receipt's current setup: mean output tokens per second
-	// of its window turns, at 32 requests at once, on the recorded trace
-	// shape's mean lengths. Its latency crossed a tunnel, so none is recorded.
+	// The point is the receipt's current setup: the mean output tokens per
+	// second of one window's turns on one server, at 32 requests at once. The
+	// evidence records the replayed trace's shape, not the measured turns'
+	// lengths, so the point has none and is never compared with a workload.
+	// Its latency crossed a tunnel, so none is recorded.
 	setup := measuredByInferCrane("qwen38-27b-fp8-h100-campaign-2026-11-23.md", "qwen38-27b-fp8-h100-campaign-2026-11-23.json", "https://recipes.vllm.ai/Qwen/Qwen3.8-27B", "2026-11-23", apacheServingNote,
-		[]MeasuredPoint{{Cell: "replayed chat trace", Concurrency: 32, InputTokens: 5587, OutputTokens: 564, OutputTokensPerSecond: 792}},
+		[]MeasuredPoint{{Cell: "replayed chat trace", Concurrency: 32, OutputTokensPerSecond: 792}},
 		"Adds --max-num-seqs 512: the published command's 1,024 does not start on one H100 with vLLM 0.34.0.",
 		"Runs vLLM's Rust front end (VLLM_USE_RUST_FRONTEND=1), as the measured run did.",
 	)
+	setup.RanOn = "InferCrane's run on one H100 on Modal, through InferCrane's gateway and a tunnel"
+	setup.Measurement = "One server with one H100 on Modal, measured through InferCrane's gateway in a laptop cluster and a tunnel; 792 output tokens a second is the mean of one window's turns on that server, and the lengths of those turns are not recorded."
+	setup.Source.MeasuredImage = "vllm/vllm-openai@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+	setup.Source.MeasuredImageNote = "The receipt ran the list sha256:20fdb089… that this setup deploys."
 	return []ServingProfile{startingProfile("H100", 1,
 		[]string{"--tensor-parallel-size", "1", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder", "--reasoning-parser", "qwen3", "--mm-encoder-tp-mode", "data", "--max-num-seqs", "512"},
 		map[string]string{"VLLM_USE_RUST_FRONTEND": "1"}, setup,

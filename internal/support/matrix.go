@@ -50,6 +50,10 @@ type RuntimeImage struct {
 	Status string `json:"status"`
 	// Note says why a legacy image is still pinned and how revisions leave it.
 	Note string `json:"note,omitempty"`
+	// Platforms maps each platform of a multi-platform image list to its
+	// image digest, when it was read, so evidence recorded against one
+	// platform's image can be traced to the pinned list.
+	Platforms map[string]string `json:"platforms,omitempty"`
 }
 
 // legacySGLangNote is shown with every SGLang 0.5.12 image.
@@ -65,7 +69,9 @@ var runtimeImages = []RuntimeImage{
 	// tag's docker/Dockerfile.rocm_base), built for gfx90a, gfx942, and gfx950.
 	// Both read from registry-1.docker.io on 2026-11-26.
 	{Runtime: DefaultRuntime, Platform: provideridentity.PlatformCUDA, EngineVersion: DefaultRuntimeVersion, Status: ImageCurrent,
-		Image: "vllm/vllm-openai@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1", Tag: "vllm/vllm-openai:v0.34.0", Stack: "CUDA 13.0.2"},
+		Image: "vllm/vllm-openai@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1", Tag: "vllm/vllm-openai:v0.34.0", Stack: "CUDA 13.0.2",
+		// The list's entries, read from registry-1.docker.io on 2026-11-28.
+		Platforms: map[string]string{"linux/amd64": "sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484", "linux/arm64": "sha256:e40eb98263fa13418dda684147d73e8ec4a2b0e056a37e955dc189cd1b11dd16"}},
 	// One vLLM ROCm image serves both CDNA generations: its PyTorch and AITER
 	// builds list gfx942 and gfx950.
 	{Runtime: DefaultRuntime, Platform: provideridentity.PlatformROCmGFX942, EngineVersion: DefaultRuntimeVersion, Status: ImageCurrent,

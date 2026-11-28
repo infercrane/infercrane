@@ -71,7 +71,8 @@ func TestStartPrintsTheSuggestionInPlainWordsAndWritesItsSpec(t *testing.T) {
 		"For chat traffic: up to 16 requests at once, about 40 tokens in and 264 out, $1,500.00 a month.",
 		"You use gpt-4o-mini today. InferCrane does not guess", "/features/migration",
 		"Suggested starting setup", "Qwen3 8B on one L4 · vllm 0.34.0", "Measured by InferCrane (2026-11-26)",
-		"Per month   $321.20 on runpod", "Per 1M out  at most $0.50", "One run on one L4 per server", "Latency     fits", "--max-model-len 8192",
+		"Per month   $321.20 on runpod", "Per 1M out  unknown:", "In InferCrane's run on one L4 on Modal, no router, this setup served 242.7 output tokens a second", "At runpod's listed price that would be $0.50 per million output tokens",
+		"Latency     unknown:", "inside your target in that run", "--max-model-len 8192",
 		"Changes from the publisher's command:", "The Proof on your own traffic confirms or refuses it.", "infercrane deploy " + path,
 	} {
 		if !strings.Contains(output, expected) {

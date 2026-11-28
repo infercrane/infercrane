@@ -141,14 +141,17 @@ func printSetup(setup intentplan.Setup, detail bool) {
 	fmt.Printf("    Source      %s\n", source)
 	fmt.Printf("    Per month   %s\n", monthly(setup.Cost.PerMonth))
 	fmt.Printf("    Per 1M out  %s\n", perMillion(setup.Cost.PerMillionOutputTokens))
+	if reference := setup.Cost.PerMillionOutputTokens.Reference; reference != nil && detail {
+		fmt.Printf("                %s\n", reference.Statement)
+	}
 	fmt.Printf("    Budget      %s: %s\n", setup.Fit.Budget.State, setup.Fit.Budget.Reason)
 	if !detail {
 		return
 	}
 	fmt.Printf("    Memory      %s: %s\n", setup.Fit.Memory.State, setup.Fit.Memory.Reason)
 	fmt.Printf("    Latency     %s: %s\n", setup.Fit.Latency.State, setup.Fit.Latency.Reason)
-	if setup.Fit.Latency.MeasuredAt != nil && setup.Fit.Latency.Scope != "" {
-		fmt.Printf("                %s\n", setup.Fit.Latency.Scope)
+	if reference := setup.Fit.Latency.Reference; reference != nil {
+		fmt.Printf("                %s\n                %s\n", reference.Statement, reference.Measurement)
 	}
 	fmt.Printf("    License     %s\n", setup.Model.LicenseNote)
 	command := "vllm serve " + setup.Model.Repository + " --revision " + setup.Model.Revision
@@ -184,10 +187,7 @@ func perMillion(cost intentplan.TokenCost) string {
 	if cost.State == intentplan.CostNotShown {
 		return cost.Reason
 	}
-	if cost.State != intentplan.CostDerived || cost.USD == nil {
-		return "unknown: " + cost.Reason
-	}
-	return fmt.Sprintf("at most $%s (%s)", money(*cost.USD), cost.Reason)
+	return "unknown: " + cost.Reason
 }
 
 // money formats dollars with thousands separators and cents.

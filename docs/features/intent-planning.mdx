@@ -106,21 +106,26 @@ The answer is `plan.start` (schema `infercrane.start/v1`):
 - `closed_model`: for `current_closed_model`, `open_equivalent` is always `unknown` and `next_step`
   is `migration_proof`.
 
-Measured figures carry `scope`: one GPU type and one run, on InferCrane's prompts. An `unknown`
-latency or cost from a measured setup names the nearest measured cell in its reason.
+Latency and the cost per million output tokens on the caller's GPUs are never stated: InferCrane's
+runs were made on Modal, without the caller's runtime, router, and provider (see the invariants on
+performance claims). Where a run is comparable with the workload, `reference` reports it: the cell
+(`measured_at`), where it ran (`ran_on`), how it was measured (`measurement`), its figures, and a
+plain `statement`. Without one, the reason names the nearest measured cell. `performance_claims`
+stays `false`.
 
 Each setup carries `model` (pinned commit and license note), `engine` (release, image digest,
 arguments, environment), `gpu`, `gpu_count`, `replicas`, `source`, `fit`, `cost`,
 `deployment_draft`, `missing`, and `limitations`. `source.kind` is `measured_by_infercrane`, with
-`receipt_url` and `evidence_url`, or `publisher_documented`, with `differences` listing every change
-from the publisher's command.
+`receipt_url`, `evidence_url`, `measured_image` (the digest the receipt ran) and
+`measured_image_note`, or `publisher_documented`, with `differences` listing every change from the
+publisher's command.
 
 | Figure | States | Computed from |
 | --- | --- | --- |
 | `fit.memory` | `fits`, `does_not_fit`, `unknown` | The model check at the workload's lengths and peak. When one replica does not hold the peak, `replicas` holds it and `fit.memory.concurrency` is one replica's share. |
 | `cost.per_month` | `current`, `not_shown`, `unknown` | A provider's listed price for the whole machine, still valid, × 730 hours × `replicas` |
-| `cost.per_million_output_tokens` | `derived`, `not_shown`, `unknown` | An upper bound at the peak (`bound: at_most`): the hourly price over the output speed of the fastest receipt cell the workload is at least as fast as, with load at most each copy's share of the peak, prompt at least the workload's, answer at most the workload's, and total context at least the workload's; `measured_at` names the cell. It assumes a copy serves its share without overload (`scope` says so), so a share above the heaviest load the receipt measured is `unknown` |
-| `fit.latency` | `fits`, `misses`, `unknown` | A receipt's p95 latency as a bound, against each copy's share of the peak when `replicas` is more than 1: `fits` when a cell with at least that load and at least the workload's input and output lengths met the target; `misses` when a cell with at most them missed it; otherwise `unknown` |
+| `cost.per_million_output_tokens` | `not_shown`, `unknown` | Never stated. `reference`, when present, is the fastest receipt cell the workload is at least as fast as (load at most one copy's smallest share of the peak, prompt at least the workload's, answer at most the workload's, total context at least the workload's), with its speed and, at a shown price, `usd_per_million_output_tokens`. No reference above the heaviest load the receipt measured, where a server can be overloaded |
+| `fit.latency` | `unknown` | Never stated. `reference`, when present, is a receipt cell at least as heavy as one copy's largest share (load, prompt, answer) that was inside the target in that run, or one no heavier than its smallest share that was outside it; `inside_target` says which |
 | `fit.budget` | `fits`, `over`, `unknown` | `cost.per_month` against `monthly_budget_usd` |
 
 On a control plane that sells managed compute, a provider the caller does not use with its own
@@ -130,9 +135,11 @@ Its price is InferCrane's rate, which no plan shows: `cost.per_month`,
 "priced at InferCrane's rate, not shown", and the budget fit is `unknown`.
 
 Setups are ordered: with a price (shown or not) before without one, then within budget, then
-meeting the latency target, then measured before documented, then the lower known monthly cost,
-then catalog popularity. A setup that does not hold the workload in memory, or whose context limit
-is shorter than the workload's requests, is never suggested.
+measured before documented, then the lower known monthly cost, then catalog popularity. A hidden
+price ranks nothing, including the provider chosen when none is named. A setup is never suggested
+when it does not hold the workload in memory, when the workload's requests are longer than its
+context limit or the model's own context length, or, for agent traffic, when its command does not
+turn on tool calling (`--enable-auto-tool-choice` with a `--tool-call-parser`).
 
 ## Evidence boundary
 
