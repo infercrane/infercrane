@@ -507,6 +507,52 @@ func TestStartGivesTheEmptyStateForAModelWithoutAStartingSetup(t *testing.T) {
 	}
 }
 
+// A model named only in the intent is the model asked for: it gets its own
+// setups or the empty state, never another model's setup. An intent that
+// names two models equally asks which one.
+func TestStartCountsAModelNamedInTheIntent(t *testing.T) {
+	for _, test := range []struct {
+		intent, model, reason string
+	}{
+		{"Deploy Mistral 7B Instruct on runpod", "", "Mistral 7B Instruct has no starting setup yet, so InferCrane can't size it for your workload."},
+		{"Deploy microsoft/phi-4 for our support chat", "", "microsoft/phi-4 has no starting setup yet, so InferCrane can't size it for your workload."},
+		{"Deploy https://huggingface.co/microsoft/phi-4.", "", "microsoft/phi-4 has no starting setup yet"},
+		{"Deploy Qwen3 8B on runpod", "qwen3-8b", ""},
+		{"Serve Qwen/Qwen3.5-9B for agents", "qwen3.5-9b", ""},
+		{"Deploy DeepSeek R1 0528 Qwen3 8B", "", "Your request names more than one model (DeepSeek R1 0528 Qwen3 8B, Qwen3 8B), so InferCrane can't tell which to size. Choose one."},
+	} {
+		plan, err := startPlanner(t).Plan(Request{Intent: test.intent, Provider: "runpod", Workload: chat(4, 500, 200)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if test.model == "" {
+			if plan.Status != "needs_input" || plan.Configuration != nil || plan.DeploymentDraft != nil || plan.Start.Suggested != nil || !strings.HasPrefix(plan.Start.Reason, test.reason) || len(plan.Missing) != 1 || plan.Missing[0].Field != "model" {
+				t.Fatalf("%q: status %s draft %t start %+v missing %+v", test.intent, plan.Status, plan.DeploymentDraft != nil, plan.Start, plan.Missing)
+			}
+			continue
+		}
+		listed := listedSetups(plan)
+		if plan.Status != "ready" || len(listed) == 0 {
+			t.Fatalf("%q: status %s start %+v", test.intent, plan.Status, plan.Start)
+		}
+		for _, setup := range listed {
+			if setup.Model.Name != test.model {
+				t.Fatalf("%q: listed %s, want only %s", test.intent, setup.ID, test.model)
+			}
+		}
+	}
+	// The tie offers the two models it names.
+	plan, _ := startPlanner(t).Plan(Request{Intent: "Deploy DeepSeek R1 0528 Qwen3 8B", Workload: chat(4, 500, 200)})
+	if options := plan.Missing[0].Options; len(options) != 2 || options[0].Value != "deepseek-r1-0528-qwen3-8b" || options[1].Value != "qwen3-8b" {
+		t.Fatalf("tie options %+v", options)
+	}
+	// An intent that names no model plans across models.
+	plan, err := startPlanner(t).Plan(Request{Intent: "A support chatbot for our docs", Provider: "runpod", Workload: chat(4, 500, 200)})
+	if err != nil || plan.Status != "ready" || plan.Start.Suggested == nil || len(plan.Start.Alternatives) != 2 {
+		t.Fatalf("no model named: %s %+v err=%v", plan.Status, plan.Start, err)
+	}
+}
+
 // context_tokens and concurrency size a plan without a workload; beside any
 // Start field they are refused, not silently ignored.
 func TestStartRefusesContextTokensBesideAWorkload(t *testing.T) {
