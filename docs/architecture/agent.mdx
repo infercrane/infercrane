@@ -414,7 +414,14 @@ measures itself:
    unknown never qualifies. The evidence is signed and labelled InferCrane-run. The agent cannot
    read the endpoint's own engine flags, so its operator declares them (`declared_setup` beside
    `diagnosis_endpoint` on `POST /api/v1/optimization/proposals`); the plan and the run's copy start
-   from that. Until a setup is declared, whether a setup changes answers is not known, so every setup
+   from that. An [upgrade Proof](/features/upgrade-proof) carries the declaration in its own proposal
+   (`input.starting_setup` naming the endpoint): the control plane checks it when the run is created,
+   as it checks one it records, and only for a run on that endpoint (`invalid_declared_setup`
+   otherwise). A model change in an upgrade Proof must answer a task set of at least 100 items:
+   answers from any other kind of eval set leave it inconclusive
+   (`quality_model_change_needs_task_set`), and so do answers on fewer items
+   (`quality_model_change_task_set_too_small`). A setup declared without a diagnosis is accepted
+   only in an upgrade Proof. Until a setup is declared, whether a setup changes answers is not known, so every setup
    must show its answers held within 1 point, and no divergence is read. A setup measured again on a
    new server is judged on that server's answers, pooled with its first server's on a task set when
    it must show its answers held, exactly as the control plane pools a run it measures itself

@@ -132,8 +132,11 @@ no running deployment:
   template, `INFERCRANE_DYNAMO_VLLM_IMAGE_DIGEST`), not a pinned image. Move them by changing that
   image and its recorded version.
 
-Move each 0.22.1 deployment with a candidate revision on 0.34.0, measured against the running one,
-the same way as any other runtime change:
+Prove the move first on your own traffic with an [upgrade Proof](/features/upgrade-proof): the same
+setup on 0.22.1 and on 0.34.0, each on its own server, with nothing else changed
+(`infercrane optimize upgrade SPEC.yaml --engine-version 0.34.0`). Then move each 0.22.1 deployment
+with a candidate revision on 0.34.0, measured against the running one, the same way as any other
+runtime change:
 
 ```bash
 infercrane plan deployment-vllm-034.yaml --output json

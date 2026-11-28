@@ -1546,6 +1546,23 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	// A declared live setup the proposal carries itself (an upgrade Proof on
+	// an agent's endpoint) is checked here, as the proposal API checks one
+	// it records. A diagnosed plan's was checked when it was planned.
+	if setup := request.Proposal.Input.StartingSetup; setup != nil && setup.Endpoint != "" && (request.TargetEndpoint != "" || request.Proposal.Input.Diagnosis == nil) {
+		if refused := proposalDeclaredSetup(request.Proposal, request.TargetEndpoint); refused != "" {
+			writeError(w, http.StatusUnprocessableEntity, "invalid_declared_setup", refused)
+			return
+		}
+	}
+	// A model change is judged on a task set. An agent keeps its eval sets
+	// beside it, so its answers say which kind it used; the control plane
+	// reads an uploaded one now.
+	if upgrade := request.Proposal.Upgrade; upgrade != nil && upgrade.Kind == optimizer.UpgradeModel && request.TargetEndpoint == "" {
+		if !a.validModelChangeTaskSet(w, r, actor.TenantID, request.Proposal.Input.QualityEvalSet) {
+			return
+		}
+	}
 	if migration := request.Proposal.Input.Migration; migration != nil {
 		if request.Intent != optimizationcampaign.IntentNewEndpoint {
 			writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_intent", "a migration Proof measures new owned setups; it cannot evolve a deployment")

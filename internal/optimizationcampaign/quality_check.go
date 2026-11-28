@@ -25,10 +25,17 @@ const (
 	// FailureQualityAnswersNotShownHeld ends a setup that changes answers and
 	// could not show them held within a point: unknown, never qualified.
 	FailureQualityAnswersNotShownHeld = "quality_answers_not_shown_held"
-	retryQualityEvidencePending       = "optimization_quality_evidence_pending"
-	retryQualityEvalSetPending        = "optimization_quality_eval_set_pending"
-	retryQualityCheckFailed           = "optimization_quality_check_failed"
-	maxQualityCheckDuration           = 30 * time.Minute
+	// FailureQualityModelChangeNeedsTaskSet ends a model change whose answers
+	// were not checked on a task set: agreement with another model's answers
+	// cannot show its answers held, so it is unknown, never qualified.
+	FailureQualityModelChangeNeedsTaskSet = "quality_model_change_needs_task_set"
+	// FailureQualityModelChangeTaskSetTooSmall ends a model change judged on
+	// fewer task items than its 1-point rule needs (optimizer.ModelChangeMinItems).
+	FailureQualityModelChangeTaskSetTooSmall = "quality_model_change_task_set_too_small"
+	retryQualityEvidencePending              = "optimization_quality_evidence_pending"
+	retryQualityEvalSetPending               = "optimization_quality_eval_set_pending"
+	retryQualityCheckFailed                  = "optimization_quality_check_failed"
+	maxQualityCheckDuration                  = 30 * time.Minute
 	// maxTaskQualityCheckDuration bounds a check on a task set: up to 1,000 items with worked
 	// answers on both servers, 32 at a time (qualitycheck), about 25 minutes on an L4.
 	maxTaskQualityCheckDuration = 45 * time.Minute
@@ -393,6 +400,16 @@ func changesAnswers(campaign domain.OptimizationCampaign, candidate domain.Optim
 		}
 	}
 	return false
+}
+
+// modelChange reports whether the candidate is the replacement model of a
+// model-change upgrade Proof.
+func modelChange(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun) bool {
+	var proposal optimizer.Proposal
+	if json.Unmarshal([]byte(campaign.ProposalJSON), &proposal) != nil || proposal.Upgrade == nil || proposal.Upgrade.Kind != optimizer.UpgradeModel {
+		return false
+	}
+	return proposal.StartingPoint != nil && candidate.ProposalCandidateID != proposal.StartingPoint.CandidateID
 }
 
 // precisionFlags are the engine flags that set numeric precision.
