@@ -26,7 +26,7 @@ func migrateCommand(ctx context.Context, cfg config.Config, args []string) error
 	}
 	action, resource := args[0], args[1]
 	fs := newFlagSet("migrate " + action)
-	binding := fs.String("binding", "", "the closed API's binding (capture); default: every binding of the endpoint")
+	binding := fs.String("binding", "", "the baseline's binding, a closed API's or a deployment's (capture); default: every binding of the endpoint")
 	window := fs.Duration("window", 0, "capture window (default 24h) or Release Guard window for primary (default 1h)")
 	maxRequests := fs.Int("max-requests", 1000, "maximum captured requests")
 	authority := fs.String("authority", "", "list_price (the supplier's published price) or contract (your own price)")
@@ -155,8 +155,8 @@ func migrateCommand(ctx context.Context, cfg config.Config, args []string) error
 
 var migrationStepWords = map[string]string{
 	"canary":   "the canary",
-	"primary":  "your deployment first, the closed API as fallback",
-	"rollback": "the closed API alone",
+	"primary":  "your deployment first, the baseline as fallback",
+	"rollback": "the baseline alone",
 }
 
 func rateCardBody(authority, input, cached, output, validUntil, source string) (map[string]any, error) {

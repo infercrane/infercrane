@@ -237,17 +237,18 @@ var commandExamples = map[string]string{
 // commandLong explains a command whose action names are the control API's
 // verbs, in the words the dashboard uses.
 var commandLong = map[string]string{
-	"migrate": `A migration Proof measures your closed API (OpenAI, Anthropic, or any
-OpenAI-compatible API) as the baseline, then compares open models you own with it
-on cost, speed, and graded answer quality before anything switches.
+	"migrate": `A migration Proof measures your current model as the baseline: a closed API
+(OpenAI, Anthropic, or any OpenAI-compatible API), or an open model the endpoint
+already serves. It compares open models you own with it on cost, speed, and graded
+answer quality before anything switches.
 
-  capture   capture the closed API's traffic shape (no prompts or answers stored)
-  price     record what the closed API charges per token: list price or your contract
+  capture   capture the baseline's traffic shape (no prompts or answers stored)
+  price     record what a closed API charges per token: list price or your contract
   verdicts  list the signed quality verdicts a migration run recorded
   canary    send at most 5% of the endpoint's traffic to your deployment
-  primary   serve from your deployment first, with the closed API as fallback;
+  primary   serve from your deployment first, with the baseline as fallback;
             Release Guard compares the two on the canary's live traffic
-  rollback  go back to the closed API alone
+  rollback  go back to the baseline alone
 
 Run the comparison with: infercrane optimize create MODEL --migrate-from ENDPOINT/BINDING`,
 	"optimize": `An optimization run measures setups side by side on the same traffic and checks
@@ -651,7 +652,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 		boolFlag("acknowledge-cost", "acknowledge that execution can consume provider capacity")
 		stringFlag("revision", "candidate", "revision used by explicit execution")
 	case "migrate":
-		stringFlag("binding", "", "the closed API's binding (capture)")
+		stringFlag("binding", "", "the baseline's binding (capture)")
 		stringFlag("window", "", "capture window (default 24h) or Release Guard window for primary (default 1h)")
 		intFlag("max-requests", 1000, "maximum captured requests")
 		stringFlag("authority", "", "list_price or contract (price)")
