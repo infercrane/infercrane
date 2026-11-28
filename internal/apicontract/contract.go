@@ -1034,7 +1034,7 @@ func optimizationCampaignReportSchema() map[string]any {
 		"code":     map[string]any{"type": "string", "enum": []string{"measured_error_rate_regression", "measured_output_length_regression"}},
 		"metric":   map[string]any{"type": "string", "enum": []string{"error_rate_percent", "output_tokens_per_request"}},
 		"baseline": number, "value": number,
-		"basis":  map[string]any{"type": "string", "enum": []string{"same_window", "separate_runs"}, "description": "same_window compares with the baseline runs measured in turns with the setup; separate_runs with the baseline's own runs."},
+		"basis":  map[string]any{"type": "string", "enum": []string{"same_window", "separate_runs"}, "description": "same_window compares with the baseline's runs measured in the same time window as the setup's, each on its own server; separate_runs with the baseline's own runs."},
 		"reason": text,
 	})
 	comparison := object([]string{"metric", "change_percent", "noise_floor_percent", "decision"}, map[string]any{"metric": text, "change_percent": number, "noise_floor_percent": number, "decision": decision,

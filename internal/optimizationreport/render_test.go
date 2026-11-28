@@ -31,7 +31,7 @@ func TestTextLeadsWithOutcomesThenEvidence(t *testing.T) {
 		"Cost per 1M output tokens", "p95 time to first token", "Output tokens/s per user", "Output tokens/s per GPU", "Requests/s", "Answer quality · gsm8k", "Monthly cost at your traffic",
 		"How it was measured", "Noise band: ±3.0% on output throughput", "Load: a replay of your traffic",
 		"Every setup measured", "Bottleneck signals", "\nWinning setup\n", "\nYour current setup\n", "\nEvidence\n", "this report")
-	for _, want := range []string{"−23.1%", "better  noise ±3.0%", "no real difference  noise ±8.0%", "3 of the winner, taken in turns", "PASS", "730-hour month", "--max-num-seqs 256", "1 × H100 · aws eu-central-1 elastic · 1–2 replicas"} {
+	for _, want := range []string{"−23.1%", "better  noise ±3.0%", "no real difference  noise ±8.0%", "3 of the winner, each on its own server in the same time window", "PASS", "730-hour month", "--max-num-seqs 256", "1 × H100 · aws eu-central-1 elastic · 1–2 replicas"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("text lacks %q:\n%s", want, text)
 		}

@@ -729,12 +729,14 @@ upgraded spec can be given as a second file instead, as a pull request has it. I
 like `optimize compare`, and it refuses a pair that changes anything else, or the engine release and
 the model together. An engine upgrade must change the image that runs: a new version on the same
 image is refused. Each setup names its `runtime.version`, and a version or image given by flag is
-checked as a spec file would be. A model change needs a task set of at least 100 items:
+checked as a spec file would be. A setup on InferCrane's pinned image, with `runtime.workload` left
+out or spelled out as its release's own, upgrades with `--engine-version` alone. A model change needs a task set of at least 100 items:
 `--eval-set` takes its digest or its file, and the command refuses without one. `--endpoint ENDPOINT` runs it on an endpoint an InferCrane agent
 serves, against the endpoint's own server, with CURRENT.yaml as your declaration of what that server
 runs. `--plan` shows what the run would prove without contacting the control plane; with `--output
-json` it prints `change` (`engine`, `model`, `none`, or `other`, with the `reason`), so a script
-can skip a change that changes nothing and stop on one that is not an upgrade. `--max-cost-usd` also approves the run (`--expires-in`, default `3h`; `--yes` skips
+json` it prints `change` (`engine`, `model`, `none`, `same_image`, or `other`, with the `reason`), so a script
+can skip a change that changes nothing and stop on one that is not an upgrade. `same_image` is a new
+version that would run the same image; its `reason` says which image to name. `--max-cost-usd` also approves the run (`--expires-in`, default `3h`; `--yes` skips
 the question), and `--wait` also waits for the proof gate's verdict and exits non-zero on `BLOCK` or
 `UNKNOWN`. With `--output json`, approve and gate with their own commands. See
 [Prove an engine upgrade](/features/upgrade-proof).

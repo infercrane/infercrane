@@ -42,6 +42,8 @@ model. A new engine release means a new image runs: a new `runtime.version`, or 
 and spends nothing until the CLI's offline plan says the pull request is an upgrade:
 
 - A pull request that changes nothing it would measure is skipped.
+- One that names a new `runtime.version` but would run the same image fails the check and says
+  which image to name.
 - One that changes anything else, alone or with the upgrade, fails the check and says what it
   changes. Prove such a change with `proof: change`.
 

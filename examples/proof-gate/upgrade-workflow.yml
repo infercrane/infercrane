@@ -5,9 +5,10 @@
 # runs the upgraded setup on its own server beside the endpoint's server, on
 # the same requests, confirms a gain on a fresh server, and checks the answers.
 # The check fails on BLOCK or UNKNOWN. A pull request that changes nothing the
-# run would measure is skipped and spends nothing. One that changes anything
-# else, such as an engine argument or a new runtime.version on the same image,
-# fails and says what it changes: prove it with proof: change.
+# run would measure is skipped and spends nothing. A new runtime.version on the
+# same image fails and says which image to name. One that changes anything
+# else, such as an engine argument, fails and says what it changes: prove it
+# with proof: change.
 name: upgrade proof
 on:
   pull_request:

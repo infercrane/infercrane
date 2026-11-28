@@ -12,7 +12,10 @@ import (
 
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
+	"github.com/infercrane/infercrane/internal/runtimecontract"
+	"github.com/infercrane/infercrane/internal/support"
 	"github.com/infercrane/infercrane/internal/testtools/proofgatefixture"
+	"gopkg.in/yaml.v3"
 )
 
 // upgradeSpec is the setup the product itself ran before vLLM 0.34.0, on a
@@ -124,8 +127,25 @@ func TestOptimizeUpgradePlansFromTwoSpecsOffline(t *testing.T) {
 	relabelled := filepath.Join(directory, "relabelled.yaml")
 	_ = os.WriteFile(relabelled, []byte(strings.Replace(upgradeSpec, "version: 0.22.1", "version: v0.22.1", 1)), 0o600)
 	stdout, _, err = runCLI(t, "optimize", "upgrade", current, relabelled, "--plan", "--output", "json")
-	if err != nil || !strings.Contains(stdout, `"change": "other"`) || !strings.Contains(stdout, "name the same pinned release") {
+	if err != nil || !strings.Contains(stdout, `"change": "same_image"`) || !strings.Contains(stdout, "name the same pinned release") {
 		t.Fatalf("relabelled release: %v\n%s", err, stdout)
+	}
+	// A spec that spells out InferCrane's pinned image and contract for its
+	// release upgrades by flag like one that leaves them out.
+	pinned := support.ServedWorkloadFor("vllm", "0.22.1", "NVIDIA-L4", runtimecontract.Workload{})
+	next := support.ServedWorkloadFor("vllm", "0.34.0", "NVIDIA-L4", runtimecontract.Workload{})
+	workload, err := yaml.Marshal(pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spelled := filepath.Join(directory, "spelled.yaml")
+	_ = os.WriteFile(spelled, []byte(strings.Replace(upgradeSpec, "  args: [--enable-prefix-caching]\n",
+		"  args: [--enable-prefix-caching]\n  workload:\n    "+strings.ReplaceAll(strings.TrimSpace(string(workload)), "\n", "\n    ")+"\n", 1)), 0o600)
+	for _, args := range [][]string{{"--engine-version", "0.34.0"}, {"--engine-version", "0.34.0", "--image", next.Image}} {
+		stdout, stderr, err = runCLI(t, append([]string{"optimize", "upgrade", spelled, "--plan", "--output", "json"}, args...)...)
+		if err != nil || !strings.Contains(stdout, `"change": "engine"`) || !strings.Contains(stdout, next.Image) {
+			t.Fatalf("spelled-out pinned setup %v: %v\n%s%s", args, err, stdout, stderr)
+		}
 	}
 	// The flag path is checked as a spec file is, before anything is planned.
 	if _, stderr, err = runCLI(t, "optimize", "upgrade", current, "--engine-version", "9.9.9", "--plan"); err == nil || !strings.Contains(stderr, "runtime vllm 9.9.9 is not pinned") {

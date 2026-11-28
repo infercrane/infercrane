@@ -1,5 +1,6 @@
 # The pull request's change: a larger prefill batch. Same model, engine,
-# and GPU, so one run measures both setups on one kind of machine.
+# and GPU, so each setup runs on its own server of the same kind, in the
+# same time window.
 apiVersion: infercrane.dev/v1
 kind: Deployment
 name: qwen-chat

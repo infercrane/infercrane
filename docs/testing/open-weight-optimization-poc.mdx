@@ -126,15 +126,16 @@ python3 tools/poc-modal/poc_modal.py run --budget-usd 10
 ```
 
 The run replays Mooncake FAST'25 rows through the gateway and reads vLLM's own metrics to pick
-candidates. Then the control plane measures each candidate against the live current setup in turns,
+candidates. Then the control plane measures each candidate against the live current setup, each on
+its own server, in the same time window,
 runs its signed answer check, and ranks the setups. It stops at the proposal. Latency is measured from
 the laptop, so it includes the network path to the GPU. See `tools/poc-modal/README.md`.
 
 The first run, on 2026-11-20, used Qwen3-8B (`b968826d`) on vLLM 0.22.1 with one H100 per setup.
 It replayed 200 Mooncake rows, a content-free shape averaging 4,813 input and 192 output tokens.
-AIPerf drove 32 concurrent streams for three runs per arm, each candidate taking turns with the live
-current setup. The current setup's row shows its means from the FP8-weights turns. In the FP8 KV
-cache turns it measured 912 output tokens/s, 2,000 ms p95 TTFT, and 17,122 ms p95 latency:
+AIPerf drove 32 concurrent streams for three runs per arm, each candidate on its own H100 in the
+same time window as the live current setup. The current setup's row shows its means from its runs
+beside the FP8-weights candidate. Beside the FP8 KV cache candidate it measured 912 output tokens/s, 2,000 ms p95 TTFT, and 17,122 ms p95 latency:
 
 | Setup | Output tokens/s | p95 TTFT | p95 latency | $ per 1M output tokens | Answers (24 prompts) | Decision |
 |---|---|---|---|---|---|---|

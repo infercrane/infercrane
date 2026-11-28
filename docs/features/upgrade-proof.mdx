@@ -32,7 +32,7 @@ choose. On fresh servers of the same GPU it can replay your captured traffic.
 | What changes | The image the server runs: a new `runtime.version`, or a new `runtime.workload.image` for a setup that pins its own | `model.id` and `model.revision`, pinned to a commit |
 | What must stay the same | Everything else: engine, flags, environment, GPU, provider, scaling | Everything else: engine release, flags, GPU, provider, scaling |
 | Answer check | The built-in check, or your eval set, against the current setup's answers | A [task set](/features/semantic-quality#task-sets) of at least 100 items is required. The new model's answers must hold within 1 point |
-| Name it with | `--engine-version VERSION` or `--image IMAGE` | `--model OWNER/NAME@COMMIT --eval-set TASK_SET` |
+| Name it with | `--engine-version VERSION`, or `--image IMAGE` too for a setup that pins its own image | `--model OWNER/NAME@COMMIT --eval-set TASK_SET` |
 
 The run is an ordinary optimization run of two setups, judged by the same judge as any other: the
 paired comparison against the noise measured in the same window, the confirmation on a fresh server,
@@ -43,7 +43,15 @@ together, so the run can tell which one made the difference, and a pair that als
 else. An engine upgrade must change the image that runs. A new `runtime.version` on the same pinned
 image, or a version that names the same release (`0.34.0` and `v0.34.0`), is refused, because the
 new release would never run. Each setup names its `runtime.version`, and a version or image named
-with a flag is checked as it would be in a spec file, before anything is planned. Prove another kind of change with [`optimize compare`](/cli#optimize-create), and moving to another engine
+with a flag is checked as it would be in a spec file, before anything is planned.
+
+A setup that runs InferCrane's pinned image upgrades with `--engine-version` alone. That holds whether
+its spec leaves `runtime.workload` out or spells out that release's pinned image and contract: the
+upgraded setup gets the new release's. `--image` names the new image of a setup that pins its own. To
+move from InferCrane's image to one of your own, pass the upgraded spec as a second file:
+`optimize upgrade CURRENT.yaml UPGRADED.yaml`.
+
+Prove another kind of change with [`optimize compare`](/cli#optimize-create), and moving to another engine
 (vLLM to SGLang, for example) too, because it changes every default.
 
 ## Worked example: vLLM 0.22.1 to 0.34.0
@@ -148,7 +156,15 @@ an eval set graded `answer_line`, with one expected answer per item and at least
 model passes only when the lower end of the 95% interval of the per-item difference lies above −1
 point (the rule for a setup that changes answers, [task sets](/features/semantic-quality#task-sets)).
 With fewer than 100 items one item moves the score by more than a point, so the rule cannot be
-resolved, and two models that score alike on a few items would pass it:
+resolved, and two models that score alike on a few items would pass it.
+
+Expect most base-model changes to end `UNKNOWN` or `BLOCK`. The interval's width comes from the
+items the two models answer differently: each item that only one of them gets right widens it. Two base models
+usually disagree on many items, so even when their scores are close the interval reaches below −1
+point, and the answers are not shown to hold. A base-model change passes only when the two models
+agree on nearly all graded items, or when the new model is right clearly more often (the whole
+interval above zero). That is the check working: a similar score is not evidence that the answers
+held.
 
 ```bash
 infercrane optimize upgrade deploy/support-bot.yaml \
@@ -197,10 +213,12 @@ The spec on the pull request's base commit is the current setup. The gate first 
 until that answer is an upgrade:
 
 - A pull request that keeps the engine release and the model and changes nothing else is skipped.
+- One that names a new `runtime.version` but would run the same image fails the check, because the
+  new release would never run. The message says how to fix the spec: name the new release's image in
+  `runtime.workload.image`, or, on InferCrane's pinned image, a release that has its own image.
 - One that changes something other than the engine release or the model fails the check and says
-  what it changes. Examples: an engine argument such as `--kv-cache-dtype fp8`, another engine, or a
-  new `runtime.version` on the same image. Prove those with `proof: change`, which proves any change
-  to the spec.
+  what it changes. Examples: an engine argument such as `--kv-cache-dtype fp8`, or another engine.
+  Prove those with `proof: change`, which proves any change to the spec.
 - One that changes an upgrade together with something else fails the same way.
 
 A model change is planned on its task set, so set `eval-set` to the set's file or digest. Pin a

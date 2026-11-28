@@ -50,6 +50,10 @@ var (
 	// ErrNotAnUpgrade means the proposed setup changes something other than
 	// the engine release or the model, and neither of those.
 	ErrNotAnUpgrade = errors.New("not an upgrade")
+	// ErrSameImage means the proposed setup names a new engine release but
+	// runs the same image, so the new release would never run. It is also
+	// ErrNotAnUpgrade.
+	ErrSameImage = fmt.Errorf("%w: both setups run the same image", ErrNotAnUpgrade)
 )
 
 // UpgradeComparison is an upgrade Proof's input: the setup that serves today,
@@ -167,11 +171,11 @@ func UpgradeOf(current, proposed DeploymentDraft) (Upgrade, error) {
 		return Upgrade{}, fmt.Errorf("%w: %v", ErrNotAnUpgrade, err)
 	}
 	if imageDigest(from) == imageDigest(to) {
-		hint := "runtime.version " + current.Runtime.Version + " and " + proposed.Runtime.Version + " name the same pinned release"
+		hint := "runtime.version " + current.Runtime.Version + " and " + proposed.Runtime.Version + " name the same pinned release; name another release (pinned releases: " + strings.Join(support.RuntimeVersions(current.Runtime.Engine), ", ") + ")"
 		if !builtInWorkload(current) {
 			hint = "a pinned image runs the release it was built from, whatever runtime.version says; name the new release's image in runtime.workload.image"
 		}
-		return Upgrade{}, fmt.Errorf("%w: both setups run the same image (%s), so the new release would never run: %s", ErrNotAnUpgrade, from, hint)
+		return Upgrade{}, fmt.Errorf("%w (%s), so the new release would never run: %s", ErrSameImage, from, hint)
 	}
 	return Upgrade{Kind: UpgradeEngine, From: engineRelease(current), To: engineRelease(proposed)}, nil
 }
@@ -237,12 +241,19 @@ func Upgraded(current spec.Deployment, engineVersion, image, model string) (spec
 	proposed := current
 	proposed.Runtime.Args = slices.Clone(current.Runtime.Args)
 	proposed.Runtime.Env = maps.Clone(current.Runtime.Env)
-	builtIn := builtInWorkload(DraftFromSpec(current))
+	draft := DraftFromSpec(current)
+	builtIn := builtInWorkload(draft)
+	version := strings.TrimSpace(engineVersion)
 	if builtIn {
-		// Normalize fills a built-in runtime's image in for the new release.
+		// A built-in runtime runs the new release's pinned image and
+		// contract. A spec that spells out its release's contract gets the
+		// new release's, and Normalize fills an empty one in for SGLang.
 		proposed.Runtime.Workload = runtimecontract.Workload{}
+		if version != "" && !current.Runtime.Workload.Empty() {
+			proposed.Runtime.Workload = support.ServedWorkloadFor(current.Runtime.Engine, version, draft.Resources.GPU, runtimecontract.Workload{})
+		}
 	}
-	if version := strings.TrimSpace(engineVersion); version != "" {
+	if version != "" {
 		proposed.Runtime.Version = version
 		// A pinned image belongs to the release it was built from: the new
 		// release needs its own image, named with it.
@@ -252,9 +263,14 @@ func Upgraded(current spec.Deployment, engineVersion, image, model string) (spec
 	}
 	if image = strings.TrimSpace(image); image != "" {
 		if builtIn {
-			return spec.Deployment{}, fmt.Errorf("the current setup runs InferCrane's pinned %s image for its release; upgrade it with --engine-version instead", current.Runtime.Engine)
+			// --image may only repeat the new release's pinned image.
+			pinned := support.ServedWorkloadFor(current.Runtime.Engine, version, draft.Resources.GPU, runtimecontract.Workload{}).Image
+			if version == "" || pinned == "" || imageDigest(pinned) != imageDigest(image) {
+				return spec.Deployment{}, fmt.Errorf("the current setup runs InferCrane's pinned %s image for its release: upgrade it with --engine-version alone, which runs the new release's pinned image, or pass the upgraded setup as a second file to run an image of your own", current.Runtime.Engine)
+			}
+		} else {
+			proposed.Runtime.Workload.Image = image
 		}
-		proposed.Runtime.Workload.Image = image
 	}
 	if model = strings.TrimSpace(model); model != "" {
 		id, revision, found := strings.Cut(model, "@")
@@ -313,8 +329,12 @@ func validateUpgrade(proposal Proposal) error {
 }
 
 // changedParts names what differs between two setups other than their name,
-// engine version, image, and model.
+// engine version, image, and model. Two setups that each run their release's
+// pinned contract differ in it only by their releases.
 func changedParts(current, proposed DeploymentDraft) []string {
+	if builtInWorkload(current) && builtInWorkload(proposed) {
+		current.Runtime.Workload, proposed.Runtime.Workload = runtimecontract.Workload{}, runtimecontract.Workload{}
+	}
 	// Compare what is left once the parts an upgrade may change are equal.
 	proposed.Name = current.Name
 	proposed.Runtime.Version = current.Runtime.Version

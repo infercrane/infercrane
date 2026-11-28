@@ -11318,7 +11318,7 @@
                         "type": "number"
                       },
                       "basis": {
-                        "description": "same_window compares with the baseline runs measured in turns with the setup; separate_runs with the baseline's own runs.",
+                        "description": "same_window compares with the baseline's runs measured in the same time window as the setup's, each on its own server; separate_runs with the baseline's own runs.",
                         "enum": [
                           "same_window",
                           "separate_runs"

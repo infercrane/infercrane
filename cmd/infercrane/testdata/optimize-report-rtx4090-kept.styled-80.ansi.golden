@@ -35,8 +35,8 @@
 [1mHow it was measured[m [38;2;63;63;70m────────────────────────────────────────────────────────────[m
   [38;2;161;161;170mNoise band        [m  ±5.1% on p95 time to first token; your current setup
                       varied 1.3% between runs (limit 5%); 4 runs of your
-                      current setup and 3 of the closest challenger, taken in
-                      turns in the same window.
+                      current setup and 3 of the closest challenger, each on its
+                      own server in the same time window.
   [38;2;161;161;170mClosest challenger[m  p95 time to first token +14.1% against your current setup,
                       worse.
   [38;2;161;161;170mLoad              [m  a replay of your traffic (profile interactive, 1

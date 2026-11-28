@@ -88,9 +88,13 @@ func optimizeUpgradeCommand(ctx context.Context, args []string) error {
 	upgrade, err := optimizer.UpgradeOf(optimizer.DraftFromSpec(current), optimizer.DraftFromSpec(upgraded))
 	if *plan && (errors.Is(err, optimizer.ErrNothingToUpgrade) || errors.Is(err, optimizer.ErrNotAnUpgrade)) {
 		// The proof gate asks first, so a pull request that upgrades nothing
-		// costs nothing: none changes nothing, other changes something else.
+		// costs nothing: none changes nothing, same_image names a new release
+		// on the same image, other changes something else.
 		change := "none"
-		if errors.Is(err, optimizer.ErrNotAnUpgrade) {
+		switch {
+		case errors.Is(err, optimizer.ErrSameImage):
+			change = "same_image"
+		case errors.Is(err, optimizer.ErrNotAnUpgrade):
 			change = "other"
 		}
 		if *output == "json" {
