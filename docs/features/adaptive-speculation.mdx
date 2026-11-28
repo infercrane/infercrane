@@ -363,37 +363,42 @@ gave far more than one draft token.
 
 `TestStandInReplayReachesTheBandWinnerInEveryBand` (`internal/specswitch`) runs three stand-in
 engines whose per-request speeds and rooms are the map's, 50 times faster than real time, at 32, 64,
-96 and 128 at once: through the switch and against each engine alone. Through the switch the output
-matched the best engine alone in each band (the recorded run), every swap ended inside the warm-up,
-no request failed and none reached a sleeping engine. The record is
-`docs/testing/evidence/specswitch-stand-in-replay-2026-11-28.json`. A stand-in's speeds are the
-map's by construction, so this shows the switch's logic and the cost of its swaps, not a gain on a
-GPU.
+96 and 128 at once: through the switch and against each engine alone. Two records hold it: one made
+on the real clock on 26 November (`docs/testing/evidence/specswitch-stand-in-replay-2026-11-26.json`)
+and one made on a fake clock on 28 November
+(`docs/testing/evidence/specswitch-stand-in-replay-2026-11-28.json`). In both, the output through
+the switch matched the best engine alone in each band, every swap ended inside the warm-up, no
+request failed and none reached a sleeping engine. A stand-in's speeds are the map's by
+construction, so this shows the switch's logic and the cost of its swaps, not a gain on a GPU.
 
-Both stand-in tests run on a fake clock: a `testing/synctest` bubble with the switch, the engines
-and the clients on an in-memory network. The engines' service times, the switch's sampling and
-swaps, and the measuring windows all move on the bubble's clock, which advances only when every
-goroutine waits. The host's load cannot change what they measure. On the real clock, the load of a
-parallel test run changed what the replay measured, and it could fail its bar with no change in the
-switch. The fake clock leaves out the time a request's trip through the switch takes, which a proxy
-hop costs on a real server.
+Since 28 November both stand-in tests run on a fake clock: a `testing/synctest` bubble with the
+switch, the engines and the clients on an in-memory network. The engines' service times, the
+switch's sampling and swaps, and the measuring windows all move on the bubble's clock, which
+advances only when every goroutine waits, so the host's load cannot change what they measure. On
+the real clock it did: under the load of parallel test runs the replay failed its bar with no change
+in the switch, in 20 of 20 runs of a reproduction, against none of 40 on the fake clock. The fake
+clock leaves out the time a request's trip through the switch takes, which a proxy hop costs on a
+real server.
 
 ### Across bands
 
 `TestStandInTraceAcrossBands` holds 32, then 128, then 32 requests at once, and scores the whole
 trace for the switch and each engine alone, by all output and by output whose first token, every
-queue included, came within one second. The grid
-(`docs/testing/evidence/specswitch-stand-in-trace-2026-11-28.json`) varies the phase length (5 or
-15 minutes) and the time of each sleep and each wake (2, 8 or 20 s).
+queue included, came within one second. The grid varies the phase length (5 or 15 minutes) and the
+time of each sleep and each wake (2, 8 or 20 s). Two records hold it, and they differ:
 
-At every point the switch came out ahead of the best engine alone on output within one second, and
-ahead of it or even on all output. Longer phases gave it more, and slower swaps less: with short
-phases and middling swaps it was even on all output. An earlier record of this grid, made on the
-real clock, differed both ways: behind at two points, and further ahead within one second at two
-others. The host's scheduling moved those results; the fake clock leaves it out.
+- On the fake clock (`docs/testing/evidence/specswitch-stand-in-trace-2026-11-28.json`), which
+  leaves out the proxy hop's cost, the switch came out ahead of the best engine alone on output
+  within one second at every point, and ahead of it or even on all output. Longer phases gave it
+  more, and slower swaps less.
+- On the real clock, on a laptop (`docs/testing/evidence/specswitch-stand-in-trace-2026-11-26.json`),
+  it came out behind at two points and further ahead within one second at two others. The replay's
+  failures under load have since shown that the host's load moves such numbers on the real clock.
 
 The switch pays when load stays in a band long against the time a swap takes. That is the stand-in's
-answer with the map's speeds, not a gain on a GPU; the swap time on a GPU decides it.
+answer with the map's speeds; the swap time on a GPU decides it. Whether the switch gains once the
+proxy hop's real cost is counted is not known until it is measured on a GPU. The feature's
+"lab-proven" label rests on the H100 lab runs above, not on either stand-in record.
 
 ## Limits
 
