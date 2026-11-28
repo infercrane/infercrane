@@ -557,6 +557,12 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 	sized.Fit.Memory.RequiredGiB = requiredGiB(evaluate(low))
 	sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, one copy of the model on %s has memory for %s requests of about %s tokens, so %s copies hold your peak of %s.", gpuLabel, count(low), count(contextTokens), count(replicas), count(peak))
 	sized.ReplicasReason = fmt.Sprintf("%s copies of the model have room for your peak in GPU memory. The Proof measures whether they answer fast enough.", count(replicas))
+	// Each copy serves its share of the peak, so measured latency is read
+	// against that share.
+	sized.Fit.Latency = latencyFit(setup, shareOf(workload, replicas))
+	if sized.Fit.Latency.Scope != "" {
+		sized.Fit.Latency.Scope += fmt.Sprintf(" Assumes your peak spreads evenly over the %s copies, about %s requests at once each.", count(replicas), count(shareOf(workload, replicas).PeakConcurrentRequests))
+	}
 	return sized, replicas, true
 }
 
@@ -653,6 +659,15 @@ func latencyFit(setup curatedrecipe.Starting, workload StartWorkload) LatencyFit
 	}
 }
 
+// shareOf is the workload one of replicas copies serves when the peak spreads
+// evenly over them.
+func shareOf(workload StartWorkload, replicas int) StartWorkload {
+	if replicas > 1 {
+		workload.PeakConcurrentRequests = (workload.PeakConcurrentRequests + replicas - 1) / replicas
+	}
+	return workload
+}
+
 // nearestCell is the measured cell closest to the workload in load and
 // lengths, by the sum of absolute log ratios.
 func nearestCell(setup curatedrecipe.Starting, workload StartWorkload) *curatedrecipe.MeasuredPoint {
@@ -742,6 +757,23 @@ func tokenCost(sized Setup, hourly float64, workload StartWorkload) TokenCost {
 	if !found || len(setup.Profile.Starting.Measured) == 0 {
 		return TokenCost{State: CostUnknown, Reason: "InferCrane has not measured this setup's speed, so the cost per million tokens is unknown. The Proof measures it on your traffic."}
 	}
+	// Each copy serves its share of the peak. The bound assumes output speed
+	// does not fall as load rises to that share, which holds until a server
+	// is overloaded; the receipt shows it held up to the heaviest load it
+	// measured, so a share above that is unknown.
+	workload = shareOf(workload, sized.Replicas)
+	heaviest := 0
+	for _, point := range setup.Profile.Starting.Measured {
+		heaviest = max(heaviest, point.Concurrency)
+	}
+	scope := measuredScope(setup) + fmt.Sprintf(" Assumes one copy of the model serves %s requests at once without overload; InferCrane measured up to %s, and the Proof measures yours.", count(workload.PeakConcurrentRequests), count(heaviest))
+	if sized.Replicas > 1 {
+		scope += fmt.Sprintf(" Your peak is spread evenly over %s copies.", count(sized.Replicas))
+	}
+	if workload.PeakConcurrentRequests > heaviest {
+		return TokenCost{State: CostUnknown, Scope: scope, Source: setup.Profile.Starting.Source.ReceiptURL,
+			Reason: fmt.Sprintf("Each copy of the model would serve %s requests at once, more than InferCrane measured (%s), where a server can be overloaded and serve fewer tokens, so the cost per million tokens is unknown. The Proof measures it on your traffic.", count(workload.PeakConcurrentRequests), count(heaviest))}
+	}
 	var best *curatedrecipe.MeasuredPoint
 	for index := range setup.Profile.Starting.Measured {
 		point := &setup.Profile.Starting.Measured[index]
@@ -750,7 +782,6 @@ func tokenCost(sized Setup, hourly float64, workload StartWorkload) TokenCost {
 			best = point
 		}
 	}
-	scope := measuredScope(setup)
 	if best == nil {
 		return TokenCost{State: CostUnknown, Scope: scope, Source: setup.Profile.Starting.Source.ReceiptURL,
 			Reason: "No run of InferCrane's is one your workload is at least as fast as (a load no heavier, prompts at least as long, answers no longer), so the cost per million tokens is unknown. The nearest was " + describeCell(*nearestCell(setup, workload)) + "."}

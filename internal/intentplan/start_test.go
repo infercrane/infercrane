@@ -125,14 +125,31 @@ func TestStartUsesTheReceiptForAMeasuredSetup(t *testing.T) {
 	// at least as long, answer no longer, context at least as long), so it
 	// bounds the cost per token from above.
 	tokens := setup.Cost.PerMillionOutputTokens
-	if want := math.Round(.44/(242.7*3600)*1e6*100) / 100; tokens.State != CostDerived || tokens.Bound != "at_most" || tokens.USD == nil || *tokens.USD != want || *tokens.MeasuredOutputTokensPerSecond != 242.7 || tokens.MeasuredAt.Cell != "short chat" || !strings.HasPrefix(tokens.Scope, scope) || !strings.HasPrefix(tokens.Reason, "At most this at your peak") {
+	if want := math.Round(.44/(242.7*3600)*1e6*100) / 100; tokens.State != CostDerived || tokens.Bound != "at_most" || tokens.USD == nil || *tokens.USD != want || *tokens.MeasuredOutputTokensPerSecond != 242.7 || tokens.MeasuredAt.Cell != "short chat" || !strings.HasPrefix(tokens.Scope, scope) || !strings.Contains(tokens.Scope, "Assumes one copy of the model serves 16 requests at once without overload; InferCrane measured up to 64") || !strings.HasPrefix(tokens.Reason, "At most this at your peak") {
 		t.Fatalf("per million tokens %+v, want %.2f", tokens, want)
 	}
-	// misses: long context at 16 (3,914 in, 295 out) is no heavier than 16 at
-	// 4,000 in and 300 out, and missed the target.
-	latency = plan(16, 4000, 300, LatencyTarget{TTFTP95MS: 1000}).Fit.Latency
-	if latency.State != FitMisses || latency.MeasuredAt.Cell != "long context" || latency.MeasuredAt.Concurrency != 16 || !strings.HasPrefix(latency.Scope, scope) || !strings.Contains(latency.Reason, "Measured outside your target") {
-		t.Fatalf("misses: %+v", latency)
+	// A share of the peak above the heaviest load the receipt measured may
+	// overload a server, so no bound is given: Qwen3.8-27B FP8 was measured
+	// at 32 at once on one H100, and 40 at once fit one copy in memory.
+	heavy, err := startPlanner(t).Plan(Request{Model: "qwen3.8-27b-fp8", Provider: "runpod", Workload: chat(40, 5587, 564)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setup := heavy.Start.Suggested; setup.Replicas != 1 || setup.Cost.PerMillionOutputTokens.State != CostUnknown || setup.Cost.PerMillionOutputTokens.USD != nil || !strings.Contains(setup.Cost.PerMillionOutputTokens.Reason, "more than InferCrane measured (32)") {
+		t.Fatalf("beyond the measured load: replicas %d %+v", setup.Replicas, setup.Cost.PerMillionOutputTokens)
+	}
+	// At the measured load it is bounded.
+	atLoad, _ := startPlanner(t).Plan(Request{Model: "qwen3.8-27b-fp8", Provider: "runpod", Workload: chat(32, 5587, 564)})
+	if tokens := atLoad.Start.Suggested.Cost.PerMillionOutputTokens; tokens.State != CostDerived || *tokens.MeasuredOutputTokensPerSecond != 792 {
+		t.Fatalf("at the measured load: %+v", tokens)
+	}
+	// misses: 16 requests of 4,300 tokens need four copies of the model on
+	// L4s, so each serves about 4 at once; long context at 4 (3,901 in, 295
+	// out) is no heavier than that share, and missed the target.
+	missed := plan(16, 4000, 300, LatencyTarget{TTFTP95MS: 1000})
+	latency = missed.Fit.Latency
+	if missed.Replicas != 4 || latency.State != FitMisses || latency.MeasuredAt.Cell != "long context" || latency.MeasuredAt.Concurrency != 4 || !strings.HasPrefix(latency.Scope, scope) || !strings.Contains(latency.Scope, "spreads evenly over the 4 copies") || !strings.Contains(latency.Reason, "Measured outside your target") {
+		t.Fatalf("misses: replicas %d %+v", missed.Replicas, latency)
 	}
 	// unknown: no cell at least as heavy met it and none lighter missed it;
 	// the reason names the nearest run.

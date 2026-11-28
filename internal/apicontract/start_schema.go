@@ -90,7 +90,7 @@ func startSchemas() map[string]any {
 					"provider": text, "region": text, "source": text, "observed_at": timestamp, "valid_until": timestamp, "reason": text,
 				}),
 				"per_million_output_tokens": object([]string{"state", "reason"}, map[string]any{
-					"state": state("derived: an upper bound (bound at_most) from the hourly price over the output speed of a receipt cell the workload is at least as fast as: load at most the peak, prompt at least the workload's, answer at most the workload's, total context at least the workload's. not_shown: the price is InferCrane's rate.", "derived", "not_shown", "unknown"),
+					"state": state("derived: an upper bound (bound at_most) from the hourly price over the output speed of a receipt cell the workload is at least as fast as: load at most each copy's share of the peak, prompt at least the workload's, answer at most the workload's, total context at least the workload's; unknown above the heaviest load the receipt measured. not_shown: the price is InferCrane's rate.", "derived", "not_shown", "unknown"),
 					"usd":   number, "measured_output_tokens_per_second": number, "measured_at": measuredAt,
 					"bound": map[string]any{"type": "string", "const": "at_most", "description": "The figure is an upper bound at the peak, never an estimate."}, "scope": text, "source": text, "reason": text,
 				}),

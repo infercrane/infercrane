@@ -119,8 +119,8 @@ from the publisher's command.
 | --- | --- | --- |
 | `fit.memory` | `fits`, `does_not_fit`, `unknown` | The model check at the workload's lengths and peak. When one replica does not hold the peak, `replicas` holds it and `fit.memory.concurrency` is one replica's share. |
 | `cost.per_month` | `current`, `not_shown`, `unknown` | A provider's listed price for the whole machine, still valid, × 730 hours × `replicas` |
-| `cost.per_million_output_tokens` | `derived`, `not_shown`, `unknown` | An upper bound at the peak (`bound: at_most`): the hourly price over the output speed of the fastest receipt cell the workload is at least as fast as, with load at most the peak, prompt at least the workload's, answer at most the workload's, and total context at least the workload's; `measured_at` names the cell |
-| `fit.latency` | `fits`, `misses`, `unknown` | A receipt's p95 latency as a bound: `fits` when a cell with at least the peak's load and at least the workload's input and output lengths met the target; `misses` when a cell with at most them missed it; otherwise `unknown` |
+| `cost.per_million_output_tokens` | `derived`, `not_shown`, `unknown` | An upper bound at the peak (`bound: at_most`): the hourly price over the output speed of the fastest receipt cell the workload is at least as fast as, with load at most each copy's share of the peak, prompt at least the workload's, answer at most the workload's, and total context at least the workload's; `measured_at` names the cell. It assumes a copy serves its share without overload (`scope` says so), so a share above the heaviest load the receipt measured is `unknown` |
+| `fit.latency` | `fits`, `misses`, `unknown` | A receipt's p95 latency as a bound, against each copy's share of the peak when `replicas` is more than 1: `fits` when a cell with at least that load and at least the workload's input and output lengths met the target; `misses` when a cell with at most them missed it; otherwise `unknown` |
 | `fit.budget` | `fits`, `over`, `unknown` | `cost.per_month` against `monthly_budget_usd` |
 
 On a control plane that sells managed compute, a provider the caller does not use with its own

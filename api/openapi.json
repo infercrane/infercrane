@@ -17010,7 +17010,7 @@
                     "type": "string"
                   },
                   "state": {
-                    "description": "derived: an upper bound (bound at_most) from the hourly price over the output speed of a receipt cell the workload is at least as fast as: load at most the peak, prompt at least the workload's, answer at most the workload's, total context at least the workload's. not_shown: the price is InferCrane's rate.",
+                    "description": "derived: an upper bound (bound at_most) from the hourly price over the output speed of a receipt cell the workload is at least as fast as: load at most each copy's share of the peak, prompt at least the workload's, answer at most the workload's, total context at least the workload's; unknown above the heaviest load the receipt measured. not_shown: the price is InferCrane's rate.",
                     "enum": [
                       "derived",
                       "not_shown",
