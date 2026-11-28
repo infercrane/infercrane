@@ -38,12 +38,15 @@ type NotifierStore interface {
 // the queued deliveries. Every replica may run it: queuing is idempotent per
 // destination and event, and a send holds a lease on its delivery.
 type Notifier struct {
-	Service  Service
-	Store    NotifierStore
-	Reports  optimizationreport.Store
-	Interval time.Duration
-	Logger   *slog.Logger
-	Now      func() time.Time
+	Service Service
+	Store   NotifierStore
+	Reports optimizationreport.Store
+	// ReportOptions are the control plane's facts the campaign report reads:
+	// on InferCrane Cloud a message never states InferCrane's rate.
+	ReportOptions optimizationreport.Options
+	Interval      time.Duration
+	Logger        *slog.Logger
+	Now           func() time.Time
 }
 
 // RetryDelay is the wait after the given failed attempt: 30 seconds, then
@@ -188,7 +191,7 @@ func (n Notifier) outcome(ctx context.Context, tenant, campaignID string) *Outco
 	if n.Reports == nil {
 		return nil
 	}
-	report, err := optimizationreport.Load(ctx, n.Reports, tenant, campaignID)
+	report, err := optimizationreport.Load(ctx, n.Reports, tenant, campaignID, n.ReportOptions)
 	if err != nil {
 		n.logger().Warn("notification outcome report unavailable", "campaign_id", campaignID, "error", err)
 		return nil

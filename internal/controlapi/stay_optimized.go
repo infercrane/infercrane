@@ -656,7 +656,7 @@ func (a API) pastRunChange(ctx context.Context, tenant string, decided []string)
 	}
 	var history []continualoptimizer.PastRunChange
 	for _, id := range decided {
-		report, err := optimizationreport.Load(ctx, reports, tenant, id)
+		report, err := optimizationreport.Load(ctx, reports, tenant, id, a.reportOptions())
 		if err != nil || report.SimulatedAccelerator || report.Outcome.Kind != optimizationreport.OutcomeWinnerSelected {
 			continue
 		}

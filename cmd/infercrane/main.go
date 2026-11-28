@@ -67,6 +67,7 @@ import (
 	"github.com/infercrane/infercrane/internal/operations"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizationcapability"
+	"github.com/infercrane/infercrane/internal/optimizationreport"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/performanceprofile"
 	"github.com/infercrane/infercrane/internal/planning"
@@ -5178,7 +5179,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		}
 	}()
 	if notificationService != nil {
-		go notification.Notifier{Service: *notificationService, Store: s, Reports: s, Logger: logger}.Run(ctx)
+		go notification.Notifier{Service: *notificationService, Store: s, Reports: s, ReportOptions: optimizationreport.Options{ManagedCompute: cfg.ManagedDeploymentsEnabled}, Logger: logger}.Run(ctx)
 	}
 	// Stay optimized checks run off the inference path. They propose runs
 	// that wait for approval; a lease keeps one check per endpoint at a time.
