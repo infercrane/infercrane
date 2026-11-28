@@ -750,6 +750,22 @@ WATCH band. The monthly projection assumes servers stay busy, so idle capacity
 is not included. It is only made for a run that replayed your traffic, and only when every
 replayed request recorded its output tokens.
 
+#### Runs on InferCrane's managed compute
+
+No report states an InferCrane price. On a control plane that sells managed compute
+(`INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED=true`, InferCrane Cloud), a setup measured without your own
+compute connection ran on InferCrane's compute, so what it costs you is InferCrane's rate, and the price
+recorded with the measurement is InferCrane's own supply cost. Neither is shown. For such a setup the
+report empties its hourly price and price source (`price_withheld: infercrane_rate`), its cost per 1M
+output tokens (`cost_withheld` on the setup, `withheld` on the cost outcome), and the monthly dollar
+amounts (`monthly.withheld`); renderings print "priced at InferCrane's rate, not shown". What states no
+price stays: output per GPU, GPU hours, every decision, and the percentage change in cost between two
+setups that are both at InferCrane's rate. Against a setup at a price the report shows (your own
+connection), that percentage would state the rate, so it is withheld too, and so is the chosen setup's
+side of a comparison with your current closed API. The redaction happens after every decision and before
+the report digest, so the signed report is the one served and verifies as it is. A setup on your own
+compute connection, and every setup on a self-hosted control plane, keeps its recorded price.
+
 A capture keeps at most its request limit, newest first. When it reached the limit, its requests
 arrived in less time than the capture window, so the projection divides their volume by the time from
 the first to the last kept request instead. The report says so under how it was measured and sets

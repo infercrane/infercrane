@@ -17,12 +17,14 @@ func proofReportSchemas() map[string]any {
 	setup := map[string]any{"oneOf": []any{object([]string{"label", "model", "engine", "engine_version", "args", "accelerator", "accelerator_count", "hourly_usd_per_replica"}, map[string]any{
 		"label": text, "model": text, "engine": text, "engine_version": text, "image_digest": text, "args": texts, "env": map[string]any{"type": "object", "additionalProperties": text},
 		"accelerator": text, "accelerator_count": maybeInt, "provider": text, "region": text,
-		"hourly_usd_per_replica": map[string]any{"type": []any{"number", "null"}, "description": "The hourly price of one replica recorded with the measurement: the customer's own compute price, never an InferCrane price. Null when none was recorded."},
+		"hourly_usd_per_replica": map[string]any{"type": []any{"number", "null"}, "description": "The hourly price of one replica recorded with the measurement, as price_source names it: a price the customer supplied, a provider's list price, or the customer's own account's; never an InferCrane price. Null when none was recorded, or when price_withheld is set."},
 		"price_source":           text,
+		"price_withheld":         withheldSchema("hourly_usd_per_replica and price_source are empty."),
 	}), map[string]any{"type": "null"}}}
 	number := object([]string{"key", "label", "unit", "higher_is_better", "before", "after", "change_percent", "noise_floor_percent", "decision", "basis"}, map[string]any{
 		"key": text, "label": text, "unit": text, "higher_is_better": map[string]any{"type": "boolean"}, "before": maybe, "after": maybe, "change_percent": maybe, "noise_floor_percent": maybe,
-		"decision": map[string]any{"type": "string", "enum": []string{"improved", "regressed", "no_measurable_difference", "unchanged", "unknown"}}, "basis": text, "reason": text})
+		"decision": map[string]any{"type": "string", "enum": []string{"improved", "regressed", "no_measurable_difference", "unchanged", "unknown"}}, "basis": text, "reason": text,
+		"withheld": withheldSchema("A cost value is null and the decision stands.")})
 	target := object([]string{"key", "label", "unit", "limit", "at_most", "before", "after", "before_met", "after_met"}, map[string]any{
 		"key": map[string]any{"type": "string", "enum": []string{"ttft_p95_ms", "tpot_p95_ms", "error_rate", "output_tokens_per_second"}}, "label": text, "unit": text,
 		"limit": map[string]any{"type": "number"}, "at_most": map[string]any{"type": "boolean"}, "before": maybe, "after": maybe, "before_met": maybeBool, "after_met": maybeBool, "explanation": text})
@@ -40,7 +42,8 @@ func proofReportSchemas() map[string]any {
 		"reasons": texts, "output_per_gpu_change_percent": maybe, "cost_per_million_change_percent": maybe, "gpu_hours_change_percent": maybe, "monthly_output_tokens": maybe,
 		"monthly_gpu_hours_before": maybe, "monthly_gpu_hours_after": maybe, "monthly_cost_before_usd": maybe, "monthly_cost_after_usd": maybe, "monthly_saving_usd": maybe,
 		"annual_saving_usd": map[string]any{"type": []any{"number", "null"}, "description": "Twelve months at the captured rate: a projection."},
-		"assumption":        text, "monthly_unavailable_reason": text})
+		"assumption":        text, "monthly_unavailable_reason": text,
+		"withheld": withheldSchema("The dollar amounts are null; the percentages and the state stand.")})
 	record := object([]string{"kind", "digest"}, map[string]any{"kind": text, "id": text, "digest": text, "subject": text})
 	run := object([]string{"campaign_id", "load", "finished", "outcome", "headline", "objective", "simulated_accelerator", "before", "after", "workload", "baseline", "numbers", "targets", "quality", "claim", "saving", "evidence", "rerun", "warnings"}, map[string]any{
 		"campaign_id": text, "load": maybeInt, "finished": map[string]any{"type": "boolean"}, "outcome": map[string]any{"type": "string", "enum": []string{"winner_selected", "baseline_kept", "no_winner", "in_progress", "cancelled"}},
@@ -69,7 +72,8 @@ func proofReportSchemas() map[string]any {
 		"summary": object([]string{"headline", "workloads", "verified_workloads", "monthly_saving_usd", "annual_saving_usd", "output_per_gpu_change_percent"}, map[string]any{
 			"headline": text, "workloads": map[string]any{"type": "integer"}, "verified_workloads": map[string]any{"type": "integer"},
 			"monthly_saving_usd": map[string]any{"type": []any{"number", "null"}, "description": "The sum of every workload's verified monthly saving; saving_covers says how many workloads that is."},
-			"annual_saving_usd":  maybe, "saving_covers": text, "saving_assumption": text, "output_per_gpu_change_percent": maybe}),
+			"annual_saving_usd":  maybe, "saving_covers": text, "saving_assumption": text, "output_per_gpu_change_percent": maybe,
+			"cost_per_million_change_percent": map[string]any{"type": []any{"number", "null"}, "description": "The smallest cost-per-output-token reduction across the verified workloads that state one, in percent; it stands where a price is withheld."}}),
 		"claim_rule": text, "workloads": map[string]any{"type": "array", "items": workload}, "limits": texts, "unknown": texts,
 		"report_digest": map[string]any{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "SHA-256 of the compact report JSON with report_digest emptied; it is the last member."},
 	})

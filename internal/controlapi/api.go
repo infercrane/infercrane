@@ -1639,6 +1639,13 @@ func (a API) campaignSpend(ctx context.Context, tenant string, campaign domain.O
 // finished run's report is signed with the passport signing key; without the
 // key, or before the run finishes, the signature is null and the response
 // says why.
+// reportOptions are the facts every campaign report this control plane serves
+// reads: on InferCrane Cloud, which sells managed compute, a report never
+// states InferCrane's rate (optimizationreport.Evidence.ManagedCompute).
+func (a API) reportOptions() optimizationreport.Options {
+	return optimizationreport.Options{ManagedCompute: a.ManagedDeployments.Enabled}
+}
+
 func (a API) optimizationCampaignReport(w http.ResponseWriter, r *http.Request) {
 	store, ok := a.Store.(optimizationreport.Store)
 	if !ok {
@@ -1646,7 +1653,7 @@ func (a API) optimizationCampaignReport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	report, err := optimizationreport.Load(r.Context(), store, actor.TenantID, r.PathValue("id"))
+	report, err := optimizationreport.Load(r.Context(), store, actor.TenantID, r.PathValue("id"), a.reportOptions())
 	if errors.Is(err, domain.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "optimization run was not found")
 		return
@@ -1679,7 +1686,7 @@ func (a API) optimizationBandStudy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	study, err := optimizationreport.LoadBandStudy(r.Context(), store, actor.TenantID, ids)
+	study, err := optimizationreport.LoadBandStudy(r.Context(), store, actor.TenantID, ids, a.reportOptions())
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "an optimization run of the study was not found")
@@ -1714,7 +1721,7 @@ func (a API) optimizationProofReport(w http.ResponseWriter, r *http.Request) {
 	}
 	request := proofreport.Request{Title: query.Get("title"), PreparedFor: query.Get("prepared_for"), CampaignIDs: strings.Split(query.Get("campaigns"), ",")}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	report, err := proofreport.Load(r.Context(), store, actor.TenantID, request)
+	report, err := proofreport.Load(r.Context(), store, actor.TenantID, request, a.reportOptions())
 	switch {
 	case errors.Is(err, proofreport.ErrInvalidRequest):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
