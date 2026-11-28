@@ -122,7 +122,8 @@
               "features/model-artifacts",
               "features/custom-oci",
               "features/provisioning",
-              "features/revisions"
+              "features/revisions",
+              "offline"
             ]
           },
           {
@@ -210,6 +211,14 @@
             ]
           },
           {
+            "group": "Serving stacks",
+            "pages": [
+              "integrations/dynamo",
+              "integrations/aibrix",
+              "integrations/llm-d"
+            ]
+          },
+          {
             "group": "SDKs and automation",
             "pages": [
               "integrations/python",
@@ -229,7 +238,6 @@
               "integrations/kubernetes-install",
               "integrations/amd-instinct",
               "integrations/bare-metal",
-              "integrations/dynamo",
               "integrations/provider-profiles",
               "architecture/provider-contract"
             ]
