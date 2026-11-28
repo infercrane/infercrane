@@ -179,17 +179,17 @@ own qualification evidence.
 
 ## Reviewed deployment collections
 
-The built-in catalog follows application tasks rather than chasing a weekly popularity ranking.
-Selection considers current ecosystem adoption, an official upstream model card, license clarity,
-and compatibility with InferCrane's qualified runtime line. Older compact models are useful here
-because they make frequent single-GPU lifecycle qualification affordable; they do not define the
-marketing story.
+`infercrane models` lists the catalog in popularity order: text models by their 30-day Hugging
+Face downloads, read on 28 November 2026, then embedding models. Selection also considers an
+official upstream model card, license clarity, and compatibility with InferCrane's qualified runtime
+line. Five popular models have [starting setups](/start#starting-setups) for a first deploy:
+Qwen3.8 27B FP8, Qwen3 8B, Qwen3.5 9B, GLM-4.7 Flash, and DeepSeek R1 0528 Qwen3 8B.
 
 | Collection | Reviewed starting points | Typical application |
 | --- | --- | --- |
-| General chat | Mistral 7B Instruct, Qwen3 8B, Llama 3.1 8B Instruct | Support, assistants, generation |
-| Reasoning | Qwen3 8B, DeepSeek R1 Distill Qwen 7B | Analysis and multi-step tasks |
-| Coding | Qwen2.5 Coder 7B Instruct | Completion, explanation, transformation, repair |
+| General chat | Qwen3 8B, Qwen3.5 9B, Llama 3.1 8B Instruct, Mistral 7B Instruct | Support, assistants, generation |
+| Reasoning | Qwen3 8B, DeepSeek R1 0528 Qwen3 8B, DeepSeek R1 Distill Qwen 7B | Analysis and multi-step tasks |
+| Coding and agents | Qwen3.8 27B FP8, GLM-4.7 Flash, Qwen2.5 Coder 7B Instruct | Completion, repair, tools, agents |
 | Vision and documents | Gemma 3 4B IT, Qwen2.5 VL 7B Instruct | Screenshots, forms, diagrams, visual question answering |
 | Embeddings and RAG | BGE-M3 | Multilingual search and private retrieval |
 | Extraction and summarization | Granite 3.3 8B Instruct | Controlled enterprise text pipelines |
@@ -291,7 +291,10 @@ The GPU fit sizes one replica for `concurrency` requests (default 8) at `context
 (default 8192, capped at the model's declared context length). It assumes vLLM's default 90% memory
 use, 2 GiB per GPU for activations and buffers, a 16-bit KV cache in every layer (an upper bound for
 sliding-window models), and 32-bit weights served at 16 bits. Multi-head latent attention models
-cache their compressed latent instead. The fit lists every priced GPU type that holds the model.
+cache their compressed latent instead. Hybrid models such as Qwen3.5 and Qwen3.8 keep the KV cache
+only in their full-attention layers (`layer_types` or `full_attention_interval` in `config.json`);
+each request adds the linear-attention layers' fixed state at the declared `mamba_ssm_dtype`. When
+`config.json` does not size those layers, every layer counts as full attention. The fit lists every priced GPU type that holds the model.
 
 ```bash
 infercrane models check microsoft/phi-4

@@ -443,6 +443,37 @@ func TestPricedGPUsAndLoadBounds(t *testing.T) {
 	}
 }
 
+// EvaluateExact never sizes a load other than the one asked for: where
+// Evaluate would cap it, it says so.
+func TestEvaluateExactRefusesALoadItWouldCap(t *testing.T) {
+	model, ok := ReviewedModel("mistralai/Mistral-7B-Instruct-v0.3", "c170c708c41dac9275d15a8fff4eca08d52bab71")
+	if !ok {
+		t.Fatal("no recorded Mistral")
+	}
+	gpus := []GPU{{Name: "L40S", MemoryGiB: 48}}
+	for _, test := range []struct {
+		context, concurrency int
+		field                string
+		limit                int
+		declared             bool
+	}{
+		{61000, 1, "context_tokens", 32768, true},
+		{100, 1, "context_tokens", MinContextTokens, false},
+		{4096, 0, "concurrency", 1, false},
+		{4096, MaxConcurrency + 1, "concurrency", MaxConcurrency, false},
+	} {
+		_, err := EvaluateExact(model, EvaluateOptions{ContextTokens: test.context, Concurrency: test.concurrency, GPUs: gpus})
+		var load *LoadError
+		if !errors.As(err, &load) || load.Field != test.field || load.Requested != test.context && load.Requested != test.concurrency || load.Limit != test.limit || load.Declared != test.declared {
+			t.Fatalf("%+v: err %v", test, err)
+		}
+	}
+	report, err := EvaluateExact(model, EvaluateOptions{ContextTokens: 9000, Concurrency: 16, GPUs: gpus})
+	if err != nil || report.Memory.ContextTokens != 9000 || report.Memory.Concurrency != 16 {
+		t.Fatalf("exact load: %+v err %v", report.Memory, err)
+	}
+}
+
 func TestParseConfigNestedAndInvalid(t *testing.T) {
 	config, err := ParseConfig([]byte(`{"architectures":["Gemma3ForConditionalGeneration"],"model_type":"gemma3","text_config":{"num_hidden_layers":34,"hidden_size":2560,"num_attention_heads":8,"num_key_value_heads":4,"head_dim":256,"max_position_embeddings":131072},"torch_dtype":"bfloat16","auto_map":{}}`))
 	if err != nil || config.Layers != 34 || config.KVHeads != 4 || config.ContextLength != 131072 || config.DType != "bfloat16" || config.CustomCode {

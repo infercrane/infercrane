@@ -509,7 +509,7 @@ func schemas() map[string]any {
 		"Error":                       map[string]any{"type": "object", "required": []string{"code", "message"}, "properties": map[string]any{"code": map[string]any{"type": "string"}, "category": map[string]any{"type": "string"}, "message": map[string]any{"type": "string"}, "request_id": map[string]any{"type": "string"}, "retryable": map[string]any{"type": "boolean"}, "remediation": map[string]any{"type": "string"}}},
 		"ErrorEnvelope":               map[string]any{"type": "object", "required": []string{"error"}, "properties": map[string]any{"error": ref("Error")}},
 		"ConsoleIdentityProvisioning": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"provider", "external_user_id", "external_organization_id", "display_name", "role", "access"}, "properties": map[string]any{"provider": map[string]any{"type": "string", "enum": []string{"clerk"}}, "external_user_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 255}, "external_organization_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 255}, "display_name": map[string]any{"type": "string", "minLength": 1, "maxLength": 255}, "role": map[string]any{"type": "string", "enum": []string{"viewer", "operator", "admin"}}, "scopes": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 32}, "access": map[string]any{"type": "boolean"}}},
-		"IntentPlanRequest":           map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"intent": map[string]any{"type": "string", "maxLength": 2048}, "model": map[string]any{"type": "string", "maxLength": 256, "description": "Reviewed catalog name or Hugging Face repository. A repository outside the reviewed catalog is checked automatically when the operator enabled Hugging Face metadata access."}, "provider": map[string]any{"type": "string", "maxLength": 64}, "region": map[string]any{"type": "string", "maxLength": 128}, "gpu": map[string]any{"type": "string", "maxLength": 128}, "objective": map[string]any{"type": "string", "enum": []string{"interactive", "latency", "throughput", "cost-efficiency"}}, "compute_mode": map[string]any{"type": "string", "enum": []string{"elastic", "serverless"}}, "model_revision": map[string]any{"type": "string", "maxLength": 128, "description": "Branch, tag, or commit of an unreviewed model; the plan pins the commit it read. Reviewed models always use their reviewed commit."}, "model_secret_reference_id": map[string]any{"type": "string", "maxLength": 255, "description": "Saved Hugging Face token reference for gated or private models. The token never enters the plan."}, "context_tokens": map[string]any{"type": "integer", "minimum": 256, "maximum": 1048576, "description": "Tokens per request an unreviewed model's GPU is sized for. Defaults to 8192."}, "concurrency": map[string]any{"type": "integer", "minimum": 1, "maximum": 1024, "description": "Concurrent requests an unreviewed model's GPU is sized for. Defaults to 8."}}, "anyOf": []map[string]any{{"required": []string{"intent"}}, {"required": []string{"model"}}}},
+		"IntentPlanRequest":           map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"intent": map[string]any{"type": "string", "maxLength": 2048}, "model": map[string]any{"type": "string", "maxLength": 256, "description": "Reviewed catalog name or Hugging Face repository. A repository outside the reviewed catalog is checked automatically when the operator enabled Hugging Face metadata access."}, "provider": map[string]any{"type": "string", "maxLength": 64}, "region": map[string]any{"type": "string", "maxLength": 128}, "gpu": map[string]any{"type": "string", "maxLength": 128}, "objective": map[string]any{"type": "string", "enum": []string{"interactive", "latency", "throughput", "cost-efficiency"}}, "compute_mode": map[string]any{"type": "string", "enum": []string{"elastic", "serverless"}}, "model_revision": map[string]any{"type": "string", "maxLength": 128, "description": "Branch, tag, or commit of an unreviewed model; the plan pins the commit it read. Reviewed models always use their reviewed commit."}, "model_secret_reference_id": map[string]any{"type": "string", "maxLength": 255, "description": "Saved Hugging Face token reference for gated or private models. The token never enters the plan."}, "context_tokens": map[string]any{"type": "integer", "minimum": 256, "maximum": 1048576, "description": "Tokens per request an unreviewed model's GPU is sized for. Defaults to 8192."}, "concurrency": map[string]any{"type": "integer", "minimum": 1, "maximum": 1024, "description": "Concurrent requests an unreviewed model's GPU is sized for. Defaults to 8."}, "workload": map[string]any{"allOf": []any{ref("StartWorkloadRequest")}, "description": "Asks for a starting setup: the plan's start answer suggests one setup and up to two alternatives for this traffic."}, "monthly_budget_usd": map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 10000000, "description": "Monthly budget the start answer's setups are checked against, at providers' listed prices."}, "current_closed_model": map[string]any{"type": "string", "maxLength": 128, "description": "The closed model used today. InferCrane does not guess an open equivalent; the start answer points to the migration Proof."}}, "anyOf": []map[string]any{{"required": []string{"intent"}}, {"required": []string{"model"}}, {"required": []string{"workload"}}, {"required": []string{"current_closed_model"}}, {"required": []string{"monthly_budget_usd"}}}},
 		"IntentPlanOption":            intentPlanOptionSchema(),
 		"IntentPlanChoice":            intentPlanChoiceSchema(),
 		"IntentPlanMissingChoice":     intentPlanMissingChoiceSchema(),
@@ -761,6 +761,9 @@ func schemas() map[string]any {
 	for name, schema := range resultRecordSchemas() {
 		result[name] = schema
 	}
+	for name, schema := range startSchemas() {
+		result[name] = schema
+	}
 	return result
 }
 
@@ -866,12 +869,13 @@ func intentPlanConfigurationSchema() map[string]any {
 		"provider": map[string]any{"type": "string"}, "provider_adapter": map[string]any{"type": "string"}, "region": map[string]any{"type": "string"},
 		"gpu": map[string]any{"type": "string"}, "gpu_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 1024},
 		"min_replicas": map[string]any{"type": "integer", "minimum": 0}, "max_replicas": map[string]any{"type": "integer", "minimum": 0}, "routing": map[string]any{"type": "string"},
+		"runtime_env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Reviewed engine environment switches the profile sets."},
 	}}
 }
 
 func intentPlanPriceEvidenceSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"state", "deployment_comparable", "reason"}, "properties": map[string]any{
-		"state": map[string]any{"type": "string", "enum": []string{"current", "unavailable"}}, "currency": map[string]any{"type": "string"},
+		"state": map[string]any{"type": "string", "enum": []string{"current", "unavailable", "not_shown"}, "description": "not_shown: on a control plane that sells managed compute, the provider is not one the caller uses with its own account, so the price is InferCrane's rate, which is not shown."}, "currency": map[string]any{"type": "string"},
 		"hourly_usd_per_replica": map[string]any{"type": "number", "minimum": 0}, "cost_scope": map[string]any{"type": "string"},
 		"price_authority": map[string]any{"type": "string"}, "source": map[string]any{"type": "string"},
 		"observed_at": map[string]any{"type": "string", "format": "date-time"}, "valid_until": map[string]any{"type": "string", "format": "date-time"},
@@ -905,13 +909,14 @@ func intentPlanArchitectureSchema() map[string]any {
 }
 
 func intentPlanSchema() map[string]any {
-	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"schema_version", "status", "mutation", "interpretation", "choices", "missing_choices", "architecture", "evidence", "warnings"}, "properties": map[string]any{
+	return map[string]any{"type": "object", "additionalProperties": false, "description": "configuration is absent, never null, when no configuration is formed: for example when start suggests nothing.", "required": []string{"schema_version", "status", "mutation", "interpretation", "choices", "missing_choices", "architecture", "evidence", "warnings"}, "properties": map[string]any{
 		"schema_version": map[string]any{"type": "string", "const": "infercrane.intent-plan/v1"}, "status": map[string]any{"type": "string", "enum": []string{"ready", "needs_input", "unsupported"}, "description": "unsupported: the automatic check found the model cannot run on the pinned runtimes; missing_choices names the reason and the nearest reviewed models."},
 		"mutation": map[string]any{"type": "string", "const": "none"}, "interpretation": ref("IntentPlanInterpretation"), "model": ref("IntentPlanModel"),
 		"configuration": ref("IntentPlanConfiguration"), "choices": map[string]any{"type": "array", "items": ref("IntentPlanChoice")},
 		"missing_choices": map[string]any{"type": "array", "items": ref("IntentPlanMissingChoice")}, "architecture": ref("IntentPlanArchitecture"),
 		"evidence": ref("IntentPlanEvidence"), "warnings": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		"model_check": ref("ModelCheck"),
+		"start":       map[string]any{"allOf": []any{ref("StartAnswer")}, "description": "Present when the request sent workload, monthly_budget_usd, or current_closed_model."},
 	}}
 }
 
@@ -944,7 +949,7 @@ func modelCheckSchema() map[string]any {
 }
 
 func intentPlanEnvelopeSchema() map[string]any {
-	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"plan", "provider_mutation", "capacity_reserved", "performance_claims", "selection_boundary"}, "properties": map[string]any{
+	return map[string]any{"type": "object", "additionalProperties": false, "description": "deployment_draft is present only when plan.status is ready; otherwise it is absent, never null (for example when plan.start suggests nothing).", "required": []string{"plan", "provider_mutation", "capacity_reserved", "performance_claims", "selection_boundary"}, "properties": map[string]any{
 		"plan": ref("IntentPlan"), "deployment_draft": ref("DeploymentCreate"), "provider_mutation": map[string]any{"type": "boolean", "const": false},
 		"capacity_reserved": map[string]any{"type": "boolean", "const": false}, "performance_claims": map[string]any{"type": "boolean", "const": false},
 		"selection_boundary": map[string]any{"type": "string"},

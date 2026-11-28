@@ -30,8 +30,8 @@ type reviewedSize struct {
 	Weights map[string]int64
 }
 
-// reviewedSizes covers the reviewed catalog's models on the built-in
-// runtimes. Two have no entry: meta-llama/Llama-3.1-8B-Instruct and
+// reviewedSizes covers the reviewed catalog's models that have a profile on a
+// built-in runtime. Two have no entry: meta-llama/Llama-3.1-8B-Instruct and
 // google/gemma-3-4b-it are gated, and their config.json is not readable
 // without a token. The catalog's custom-image models set their own context
 // in their commands, and a deploy never sizes a custom image.
@@ -83,6 +83,38 @@ var reviewedSizes = []reviewedSize{
 		Architectures: []string{"GraniteForCausalLM"},
 		Config:        Config{Layers: 40, HiddenSize: 4096, AttentionHeads: 32, KVHeads: 8, ContextLength: 131072},
 		Weights:       map[string]int64{"BF16": 8170864640},
+	},
+	{
+		// Hybrid attention: 16 of 64 layers keep a KV cache, the other 48 a
+		// fixed state per request (layer_types, linear_* and mamba_ssm_dtype).
+		Repository: "Qwen/Qwen3.8-27B-FP8", Commit: "c3a462cc3d38cf351f3b26cbd763469eeb74ef81",
+		ConfigDigest:  "sha256:74227dd615bf1ea975aa676bdf355a0379858c12f394b5365cd9dfa5fc2c70bc",
+		Architectures: []string{"Qwen3_5ForConditionalGeneration"},
+		Config:        Config{Layers: 64, HiddenSize: 5120, AttentionHeads: 24, KVHeads: 4, HeadDim: 256, ContextLength: 262144, FullAttentionLayers: 16, RecurrentStateBytes: 153944064},
+		Weights:       map[string]int64{"BF16": 3082220272, "F8_E4M3": 24699207680},
+	},
+	{
+		// Hybrid attention: 8 of 32 layers keep a KV cache.
+		Repository: "Qwen/Qwen3.5-9B", Commit: "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
+		ConfigDigest:  "sha256:d0883072e01861ed0b2d47be3c16c36a8e81c224c7ffaa310c6558fb3f932b05",
+		Architectures: []string{"Qwen3_5ForConditionalGeneration"},
+		Config:        Config{Layers: 32, HiddenSize: 4096, AttentionHeads: 16, KVHeads: 4, HeadDim: 256, ContextLength: 262144, FullAttentionLayers: 8, RecurrentStateBytes: 51511296},
+		Weights:       map[string]int64{"BF16": 9653100528, "F32": 3840},
+	},
+	{
+		Repository: "deepseek-ai/DeepSeek-R1-0528-Qwen3-8B", Commit: "6e8885a6ff5c1dc5201574c8fd700323f23c25fa",
+		ConfigDigest:  "sha256:1b1cbbba841c180e94192f7a25d2d97e21498fc1a0a0b4785942158af5eee183",
+		Architectures: []string{"Qwen3ForCausalLM"},
+		Config:        Config{Layers: 36, HiddenSize: 4096, AttentionHeads: 32, KVHeads: 8, HeadDim: 128, ContextLength: 131072},
+		Weights:       map[string]int64{"BF16": 8190735360},
+	},
+	{
+		// Multi-head latent attention: the KV cache holds the compressed latent.
+		Repository: "zai-org/GLM-4.7-Flash", Commit: "7dd20894a642a0aa287e9827cb1a1f7f91386b67",
+		ConfigDigest:  "sha256:dc9b97c7c9bed726a2e6939da4234d5c43abb3edec8812068c9a1af1dbc13acb",
+		Architectures: []string{"Glm4MoeLiteForCausalLM"},
+		Config:        Config{Layers: 47, HiddenSize: 2048, AttentionHeads: 20, KVHeads: 20, KVLoRARank: 512, QKRopeHeadDim: 64, ContextLength: 202752},
+		Weights:       map[string]int64{"BF16": 31221485568, "F32": 3008},
 	},
 }
 
