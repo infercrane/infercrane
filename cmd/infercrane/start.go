@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"github.com/infercrane/infercrane/internal/config"
+	"github.com/infercrane/infercrane/internal/curatedrecipe"
 	"github.com/infercrane/infercrane/internal/intentplan"
+	"github.com/infercrane/infercrane/internal/modelcheck"
 )
 
 const startUsage = "usage: infercrane start [MODEL] [--kind chat|agent|rag|batch] --peak N --input-tokens N --output-tokens N [--ttft-p95-ms N] [--tpot-p95-ms N] [--budget USD] [--closed-model NAME] [--cloud PROVIDER] [--region REGION] [--gpu GPU] [--spec FILE] [--output human|json]"
@@ -79,12 +81,29 @@ func startCommand(ctx context.Context, cfg config.Config, args []string) error {
 		return printJSON(envelope)
 	}
 	printStart(start)
-	if *specPath != "" {
+	switch {
+	case *specPath != "":
 		fmt.Printf("\nDeploymentSpec: %s\nNext: infercrane deploy %s --wait\n", *specPath, *specPath)
-	} else if start != nil && start.Suggested != nil && start.Suggested.DeploymentDraft != nil {
+	case start != nil && start.Suggested != nil && start.Suggested.DeploymentDraft != nil:
 		fmt.Printf("\nNext: add --spec start.yaml, then infercrane deploy start.yaml --wait\n")
+	case start != nil && start.Suggested == nil && model != "" && !intentplan.HasStartingSetup(model):
+		fmt.Printf("\n%s\n", withoutStartingSetup(model))
 	}
 	return nil
+}
+
+// withoutStartingSetup is the command for a model Start does not size: its
+// reviewed configuration, or the automatic check of a Hugging Face model.
+func withoutStartingSetup(model string) string {
+	for _, entry := range curatedrecipe.All() {
+		if strings.EqualFold(model, entry.Name) || strings.EqualFold(model, entry.Model) || strings.EqualFold(model, entry.DisplayName) {
+			return "Next: `infercrane models inspect " + entry.Name + "` shows its reviewed configuration, or run `infercrane start` with one of the models above."
+		}
+	}
+	if modelcheck.ValidRepository(model) {
+		return "Next: `infercrane models check " + model + "` checks it and proposes a setup, or run `infercrane start` with one of the models above."
+	}
+	return "Next: run `infercrane start` with one of the models above, or `infercrane models` to find a model."
 }
 
 func printStart(start *intentplan.StartAnswer) {
@@ -93,7 +112,11 @@ func printStart(start *intentplan.StartAnswer) {
 		return
 	}
 	workload := start.Workload
-	fmt.Printf("For %s traffic: up to %d requests at once, about %d tokens in and %d out", workload.Kind, workload.PeakConcurrentRequests, workload.InputTokens, workload.OutputTokens)
+	requests := "requests"
+	if workload.PeakConcurrentRequests == 1 {
+		requests = "request"
+	}
+	fmt.Printf("For %s traffic: up to %s %s at once, about %s tokens in and %s out", workload.Kind, thousands(workload.PeakConcurrentRequests), requests, thousands(workload.InputTokens), thousands(workload.OutputTokens))
 	if workload.MonthlyBudgetUSD != nil {
 		fmt.Printf(", $%s a month", money(*workload.MonthlyBudgetUSD))
 	}
@@ -188,6 +211,11 @@ func perMillion(cost intentplan.TokenCost) string {
 		return cost.Reason
 	}
 	return "unknown: " + cost.Reason
+}
+
+// thousands formats a count with thousands separators.
+func thousands(value int) string {
+	return strings.TrimSuffix(money(float64(value)), ".00")
 }
 
 // money formats dollars with thousands separators and cents.
