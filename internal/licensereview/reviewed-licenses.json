@@ -1,0 +1,96 @@
+{
+  "schema_version": "infercrane.dev/reviewed-licenses/v1",
+  "reviewed_at": "2026-11-26",
+  "licenses": [
+    {
+      "id": "Apache-2.0",
+      "name": "Apache License 2.0",
+      "text_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "read_on": "2026-11-26",
+      "reviewed_for": ["model-weights", "teacher-outputs", "dataset-training", "dataset-evaluation"],
+      "obligations": [
+        {"id": "keep-notices", "when": "distribution", "text": "Keep the licence text and any NOTICE file with copies you give to others, and mark files you changed."}
+      ]
+    },
+    {
+      "id": "MIT",
+      "name": "MIT License",
+      "text_url": "https://opensource.org/license/mit",
+      "read_on": "2026-11-26",
+      "reviewed_for": ["model-weights", "teacher-outputs", "dataset-training", "dataset-evaluation"],
+      "obligations": [
+        {"id": "keep-notice", "when": "distribution", "text": "Keep the copyright and permission notice with copies you give to others."}
+      ]
+    },
+    {
+      "id": "BSD-3-Clause",
+      "name": "BSD 3-Clause License",
+      "text_url": "https://opensource.org/license/bsd-3-clause",
+      "read_on": "2026-11-26",
+      "reviewed_for": ["model-weights", "teacher-outputs", "dataset-training", "dataset-evaluation"],
+      "obligations": [
+        {"id": "keep-notice", "when": "distribution", "text": "Keep the copyright notice, conditions, and disclaimer with copies you give to others."},
+        {"id": "no-endorsement", "when": "always", "text": "Do not use the copyright holder's or contributors' names to promote what you make without their permission."}
+      ]
+    },
+    {
+      "id": "BSD-2-Clause",
+      "name": "BSD 2-Clause License",
+      "text_url": "https://opensource.org/license/bsd-2-clause",
+      "read_on": "2026-11-26",
+      "reviewed_for": ["dataset-training", "dataset-evaluation"],
+      "obligations": [
+        {"id": "keep-notice", "when": "distribution", "text": "Keep the copyright notice, conditions, and disclaimer with copies you give to others."}
+      ]
+    },
+    {
+      "id": "CC0-1.0",
+      "name": "Creative Commons Zero 1.0",
+      "text_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+      "read_on": "2026-11-26",
+      "reviewed_for": ["dataset-training", "dataset-evaluation"]
+    },
+    {
+      "id": "CC-BY-4.0",
+      "name": "Creative Commons Attribution 4.0",
+      "text_url": "https://creativecommons.org/licenses/by/4.0/legalcode",
+      "read_on": "2026-11-26",
+      "reviewed_for": ["dataset-training", "dataset-evaluation"],
+      "obligations": [
+        {"id": "attribution", "when": "distribution", "text": "Credit the creators, link the licence, and say whether you changed the material when you share it or material adapted from it."}
+      ]
+    },
+    {
+      "id": "ODC-BY-1.0",
+      "name": "Open Data Commons Attribution 1.0",
+      "text_url": "https://opendatacommons.org/licenses/by/1-0/",
+      "read_on": "2026-11-26",
+      "reviewed_for": ["dataset-training", "dataset-evaluation"],
+      "obligations": [
+        {"id": "attribution", "when": "distribution", "text": "Attribute the database as its licence asks when you use it publicly or share it or a work produced from it."}
+      ]
+    },
+    {
+      "id": "CC-BY-SA-3.0",
+      "name": "Creative Commons Attribution-ShareAlike 3.0",
+      "text_url": "https://creativecommons.org/licenses/by-sa/3.0/legalcode",
+      "read_on": "2026-11-26",
+      "reviewed_for": ["dataset-evaluation"],
+      "obligations": [
+        {"id": "attribution", "when": "distribution", "text": "Credit the creators and link the licence when you share the material."},
+        {"id": "share-alike", "when": "distribution", "text": "Share adaptations of the material under the same licence. Whether a trained model is an adaptation is unsettled, so this set is reviewed for evaluation only."}
+      ]
+    },
+    {
+      "id": "CC-BY-SA-4.0",
+      "name": "Creative Commons Attribution-ShareAlike 4.0",
+      "text_url": "https://creativecommons.org/licenses/by-sa/4.0/legalcode",
+      "read_on": "2026-11-26",
+      "reviewed_for": ["dataset-evaluation"],
+      "obligations": [
+        {"id": "attribution", "when": "distribution", "text": "Credit the creators and link the licence when you share the material."},
+        {"id": "share-alike", "when": "distribution", "text": "Share adaptations of the material under the same licence. Whether a trained model is an adaptation is unsettled, so this set is reviewed for evaluation only."}
+      ]
+    }
+  ]
+}

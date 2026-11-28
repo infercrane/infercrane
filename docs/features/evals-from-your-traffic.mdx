@@ -1,0 +1,128 @@
+---
+title: Evals from your own traffic
+description: Turn requests you already serve and a few graded answers into a task set, so every Proof checks that answers stay right on your work, not on a public benchmark. Built on your machine; your prompts stay with you.
+---
+
+# Evals from your own traffic
+
+A Proof is only as good as the questions it asks. Public benchmarks say little about your support
+tickets, your routing rules, or your extraction jobs. A task set from your own traffic does: it
+holds requests you really served, each with the answer you know is right, and every Proof grades the
+current setup and each candidate against those answers.
+
+You build it on your own machine from files you already have. InferCrane reads nothing until you
+choose to register the set's manifest (names, counts, digests, licence, dates) or upload the set.
+
+```bash
+infercrane evaluation set build --traffic requests.jsonl --grades grades.jsonl --name support-tasks
+```
+
+## What stays where
+
+| | Where it is | What InferCrane receives |
+|---|---|---|
+| Your requests (`requests.jsonl`) | Your machine | Nothing |
+| Your grades (`grades.jsonl`) | Your machine | Nothing |
+| The task set the build writes | Next to them, readable only by you; then beside your agent, in your bucket, or on your volume | Nothing, until you upload it |
+| Its manifest | Next to the set | With `--register`: names, counts, digests, the licence `LicenseRef-Customer-Owned`, and dates. No prompt or answer |
+| An uploaded set | InferCrane's database | The set's text, because you chose to upload it |
+
+InferCrane's own traffic recording keeps the shape of each request only (token counts and timing),
+never its text. The requests file comes from your own logs.
+
+## 1. Export your requests
+
+One request a line, as you sent it to your model: a `prompt` (with an optional `system`), or the
+`messages` of a conversation that ends with the user's turn. Give each one an `id`, and a `time` on
+every line or on none (then the file's order is the order of time).
+
+```json
+{"id": "t-1042", "time": "2026-11-20T09:14:03Z", "prompt": "Customer: my parcel arrived damaged. Which queue handles it?"}
+{"id": "t-1043", "time": "2026-11-20T09:14:11Z", "messages": [{"role": "system", "content": "You route support messages."}, {"role": "user", "content": "I was charged twice for order 5521."}]}
+```
+
+Other fields on a line, such as the answer your model gave, are ignored and never written anywhere.
+Requests that use tools are left out: a task set grades answer text.
+
+## 2. Grade a few
+
+Pick requests from the end of the window and write down the right final answer: a number, a letter
+from A to D, or one of up to four labels.
+
+```json
+{"id": "t-1042", "expected": "shipping"}
+{"id": "t-1043", "expected": "billing"}
+```
+
+Two graded requests make a set; a [migration Proof](/features/migration) needs at least 30, and more
+items narrow the interval every verdict rests on. A set holds at most 1,000.
+
+## 3. Build the set
+
+```bash
+infercrane evaluation set build --traffic requests.jsonl --grades grades.jsonl \
+  --name support-tasks --choices shipping,billing,refund,other
+```
+
+```text
+Task set support-tasks: 124 items, sha256:6f1c…
+  Requests read     2400
+  Graded            130 (6 repeated text, kept once)
+  Held out from     2026-11-20T09:14:03Z
+  Before it         1980 may train a model (removed: 31 same text as an item, 4 near copies, 12 repeats, 3 with tools)
+  After it          259 not graded, not used
+```
+
+The build:
+
+- **Turns each graded request into an item.** It adds one line asking the model to end with
+  `Answer: <number>` or `Answer: <letter>`, so the check can read the answer. With `--choices`, the
+  labels are offered as A to D and your label becomes its letter. Use `--no-instruction` when your
+  prompts already ask for that line.
+- **Holds the graded requests out.** Everything from the first graded request on is the held-out
+  side. Only requests from before it may train a model, for example when you
+  [right-size a model](/architecture/right-size-models).
+- **Checks for overlap.** A request before the split that repeats an item's text, or shares a run of
+  13 words with one, is removed from the training side, so a model is never proven on what it
+  learned from. `--train-location` writes that side too (`NAME.train.jsonl` and its manifest).
+- **Checks the result.** The set must pass the same decoder the answer check uses, and its manifest
+  the [Data](/architecture/data-area) rules: your licence, an expiry (90 days by default, at most 365
+  with `--expires-days`), and evaluation only.
+
+It writes `support-tasks.task-set.json` and `support-tasks.task-set.manifest.json`, readable only by
+you, and never overwrites a file.
+
+## 4. Use it in a Proof
+
+| Where the run checks answers | What it needs |
+|---|---|
+| Your cluster, through the InferCrane agent | Keep the set beside the agent (Helm `executor.evalSets`) and name it in the run with `--eval-set sha256:DIGEST`. The agent finds it by digest; its prompts and answers stay in your cluster |
+| The control plane, including a migration Proof | Upload it: `infercrane evaluation set upload support-tasks.task-set.json`. InferCrane then stores its text |
+
+```bash
+infercrane optimize create Qwen/Qwen3-8B --provider kubernetes --gpu L40S --eval-set sha256:DIGEST
+```
+
+The check grades the current setup and each candidate against your answers
+([task sets](/features/semantic-quality#task-sets)): a setup whose share of right answers falls by a
+measurable amount is blocked.
+
+## Keep track of your sets
+
+```bash
+infercrane evaluation set build ... --register   # or later: infercrane data register support-tasks.task-set.manifest.json
+infercrane data list
+infercrane data inspect sha256:DIGEST
+infercrane data delete sha256:DIGEST
+```
+
+`data list` shows each set's kind, size, where you keep it, when it expires, and whether InferCrane
+also stores its text because you uploaded it. Deleting a registration leaves your files alone: they
+are yours to delete where they live.
+
+## What a result can and cannot say
+
+- The set says whether answers stay right on the requests you graded. Requests you did not grade are
+  not checked.
+- Few items give a wide interval: a Proof then reports **not settled** rather than a pass.
+- A set ages with your traffic. Build a new one when your traffic changes, and let the old one expire.

@@ -1,0 +1,249 @@
+---
+title: Data (design)
+description: One place for the evaluation and training sets your proofs and trained models use, with their licences, retention, and lineage. The text stays in your account; InferCrane keeps manifests only. Partly built.
+---
+
+# Data
+
+Data is where you see every evaluation and training set: what it is, where it lives, its licence,
+when it expires, and which proofs and models used it. You can delete any of them, and the models
+built from them are listed so nothing trained on deleted data goes unnoticed. The text of a set
+stays in your account. InferCrane keeps a manifest: names, counts, digests, licence, and dates.
+
+<Warning>
+This page is partly built. Licences below were read from the datasets' Hugging Face cards on
+2026-11-26. A card is the publisher's statement, not a legal review.
+</Warning>
+
+| Part | State |
+|---|---|
+| The manifest and its checks (`internal/dataset`), and the reviewed licences they use (`internal/licensereview`) | Built |
+| A task set from your own traffic, with a held-out split and an overlap check: [Evals from your own traffic](/features/evals-from-your-traffic) | Built |
+| Registering, listing, inspecting, and deleting sets by manifest (`/api/v1/datasets`, `infercrane data`) | Built |
+| Capture from an endpoint, retention enforced by the agent, deletion receipts, the open dataset catalog file and its download job, the screen | Planned |
+
+## Two rules
+
+- **Never scrape.** A set comes from your own traffic or files, or from a dataset its publisher
+  released under a licence. InferCrane does not crawl websites, forums, or another service's
+  outputs, and the catalog excludes a dataset that was itself scraped, even when its card names a
+  permissive licence: a card cannot grant rights its uploader did not have.
+- **Your content stays in your account.** Captures, prompt sets, pairs, and graded sets built from
+  your traffic live on your volume, in your bucket, or beside your agent. Jobs in your cluster read
+  them. The control plane and the hosted dashboard never receive their text.
+
+## Kinds of set
+
+| Kind | Holds | Used for |
+|---|---|---|
+| `capture` | Prompts sampled from an endpoint after capture was turned on | Raw material for the sets below |
+| `prompt_set` | Prompts | Training (the current model answers them) and held-out checks |
+| `pairs_set` | Prompts with answers to learn | Training |
+| `graded_eval_set` | Prompts with the answers that count as right | Evaluation only: the gate of a proof |
+| `task_set` | Items with one gold number or letter | Evaluation only |
+
+A graded set or task set is never trained on. The manifest check refuses `training` for both.
+
+## The manifest
+
+```json
+{
+  "schema": "infercrane.dev/dataset/v1",
+  "name": "support-chat-prompts",
+  "version": "2026-11-26",
+  "kind": "prompt_set",
+  "source": "traffic_capture",
+  "uses": ["training"],
+  "location": {"kind": "customer-bucket", "uri": "s3://acme-ml/infercrane/support-chat/2026-11-26"},
+  "content_digest": "sha256:…",
+  "records": 9000,
+  "bytes": 18874368,
+  "license": {"spdx": "LicenseRef-Customer-Owned"},
+  "authorship": {"written_by": "people"},
+  "consent": {"endpoint": "support-chat", "capture_id": "cap-01", "turned_on_at": "2026-11-01T09:00:00Z", "sample_rate": 0.01},
+  "created_at": "2026-11-26T09:00:00Z",
+  "expires_at": "2027-02-24T09:00:00Z",
+  "derived_from": ["sha256:…"]
+}
+```
+
+`dataset.DecodeManifest` refuses unknown fields and anything over 64 KiB, so a manifest cannot carry
+text. Every field is an identifier, a count, a digest, a licence, or a time.
+
+| Field | Rule |
+|---|---|
+| `location.kind` | `customer-volume` (`pvc://NAMESPACE/CLAIM/PATH`), `customer-bucket` (`s3://` or `gs://`), `agent-local` (`local:NAME`, the agent's local eval sets), or `hugging-face` (`OWNER/NAME` pinned to a 40-character commit) |
+| `origin` | Open datasets only: the Hugging Face repository and commit the copy came from |
+| `content_digest` | The sha256 of the set's bytes as stored; it names the set in proofs and reports |
+| `license.spdx` | `LicenseRef-Customer-Owned` for your content; for an open dataset an SPDX identifier, the URL it was read from, and the date |
+| `authorship` | Who wrote the text: `people`, `models`, `mixed`, or `unknown`, and each generating model with its terms |
+| `consent` | Captures and sets derived from them: the endpoint, the capture, when it was turned on, and the sample rate |
+| `expires_at` | Required for your content (see [Retention](#retention)) |
+| `derived_from` | The digests of the sets this one was cut from, so deletion can follow them |
+
+### Who wrote the content
+
+Text written by a model carries that model's terms. The check applies them:
+
+- A set written by a closed API's model (terms `closed-api`) may train only when **you** record
+  that your agreement allows it (`training_allowed` on that generator). InferCrane never makes that
+  call for you, and never for an open dataset: an open dataset written by a closed API is
+  evaluation only.
+- A model with an open licence may generate training text when its licence is on the training list
+  below.
+- `unknown` authorship never trains.
+
+### Licences an open dataset may carry
+
+Licences are data: the check looks each one up in the reviewed licences (`internal/licensereview`,
+`reviewed-licenses.json`). Each entry records the URL and date its text was read, what it was
+reviewed for (serving model weights, training on a model's answers, training on a dataset, evaluating
+on one), and its obligations in plain words, for example attribution. Code never judges a licence; a
+licence is added only by a review that reads its text. Serving model weights is reviewed for the same
+licences the checkpoint catalog approves, and a test keeps the two equal. The built-in review today:
+
+| Reviewed for | Licences |
+|---|---|
+| Training and evaluation | Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, CC0-1.0, CC-BY-4.0, ODC-BY-1.0 |
+| Evaluation only | CC-BY-SA-3.0, CC-BY-SA-4.0 (whether share-alike reaches model weights is unsettled) |
+| Not reviewed, so never used | non-commercial licences (any `-NC-`), no licence, `other`, `unknown`, and anything else until a review adds it |
+
+Text written by a model may train only when that model's licence is reviewed for training on its
+answers, or, for a closed API, when you record that your agreement allows it.
+
+## Capture from your traffic (planned)
+
+Capture is the one designed for [trained drafts](/features/trained-drafts#capture-from-an-endpoint-designed-not-built):
+off by default, turned on per endpoint by an operator, only on an endpoint an InferCrane agent
+serves in your cluster, prompts only (never answers, headers, keys, user IDs, or addresses), a 1%
+sample by default, at most 50,000 records or 2 GiB a capture, written by the agent's data plane to a
+volume or bucket you name. Right-sizing adds three things:
+
+- **Scope by API key.** The operator may list the API keys whose requests are sampled, for example
+  only an internal application's key. Requests from other keys are never captured.
+- **Skipped content.** Requests with images, audio, or tool results are skipped and counted.
+- **Optional redaction in your account.** A pattern pass (email addresses, phone numbers, card-like
+  numbers) rewrites matches before a record is written and reports how many it changed. It is
+  never described as removing all personal data.
+
+The control plane sees capture on or off, counts, bytes, the oldest record's age, the skipped and
+redacted counts, and a digest of the record IDs. No text.
+
+## Retention
+
+A manifest of your own content must name its expiry, and the checks refuse one beyond its limit
+(built). Deleting expired files is planned for the agent; until then they are yours to delete.
+
+| What | Default | Limit |
+|---|---|---|
+| A capture | 14 days | 30 days; the agent deletes expired records every hour |
+| A set cut from a capture | the capture's expiry | an explicit date up to 365 days from creation, set by an operator and kept in the audit log |
+| A set from a file you own | none: you set it | 365 days from creation, then renew or delete |
+| A training job's working copy (prompts, teacher answers) | deleted when the job ends | — |
+| An open dataset's copy | none | follows its licence |
+
+A model or adapter trained on a set will be listed under that set (planned), whether it was trained
+here or imported with the set's digest in its provenance. Deleting the set marks each such
+model **trained on deleted data** and asks the operator to keep or delete it. A trained model
+cannot be made to forget one record, so the choice is the operator's, and the dashboard shows it
+until it is made.
+
+## Deletion
+
+Deleting a set's registration is built (`infercrane data delete`); the set's files are yours, and
+you delete them where they live. The rest is planned:
+
+- **A set, a capture, or every capture of an endpoint:** the agent deletes the files with its own
+  identity and returns a receipt: counts, the digests of what was deleted, and the time. The
+  receipt is kept in the audit log. Turning capture off deletes that endpoint's records within an
+  hour.
+- **A person's records** (for an erasure request): a search runs in your cluster on text you give
+  it, never sent to InferCrane, and returns record IDs and counts. You then delete those records,
+  and every set derived from them is cut again or deleted.
+- **Versioned buckets:** deleting an object leaves earlier versions. The agent reads the bucket's
+  versioning setting and reports it; when it is on, you must also expire earlier versions. When the
+  agent cannot read the setting, it says so; it is never assumed off.
+
+## Splits and integrity
+
+For sets cut from your traffic, the build does all three (built):
+
+- **Time split.** Training sets come from traffic up to a date; proof sets from traffic after it.
+- **Duplicates.** Exact duplicates (by normalized-text hash) are removed before a split.
+- **Overlap.** Requests that repeat a held-out item, or share a run of 13 words with one, are
+  removed from the training side. Counts only.
+
+For a model trained on other data, its training sets will be compared with the proof set the same
+way before the proof (planned): any exact overlap, or near overlap above 1% of the proof set, makes
+the proof UNKNOWN.
+- **Fingerprints.** A set is named by `content_digest`; a training report names the sets it read by
+  their digests, as the draft report's `dataset_fingerprint` does.
+
+## Open dataset catalog (planned)
+
+Each entry is reviewed before anyone can use it: the licence on the card and in the licence text,
+who wrote the content and that model's terms, personal data, commercial use, gating terms, and a
+pinned commit. A download job in your account copies a pinned commit into your storage.
+
+First review, read 2026-11-26:
+
+| Dataset | Commit | Card licence | Written by | Verdict |
+|---|---|---|---|---|
+| `OpenAssistant/oasst1` | `fdf72ae0827c` | Apache-2.0 | people | Training and evaluation |
+| `OpenAssistant/oasst2` | `179dd21fc551` | Apache-2.0 | people | Training and evaluation |
+| `openai/gsm8k` | `740312add88f` | MIT | people | Training (train split) and evaluation (test split) |
+| `cais/mmlu` | `c30699e8356d` | MIT | people | Evaluation: kept as a guard, never trained on |
+| `google/IFEval` | `966cd89545d6` | Apache-2.0 | people | Evaluation |
+| `openai/openai_humaneval` | `7dce6050a7d6` | MIT | people | Evaluation |
+| `TIGER-Lab/MMLU-Pro` | `b189ec765aa7` | MIT | mixed: options added by a closed API's model | Evaluation only |
+| `databricks/databricks-dolly-15k` | `bdd27f4d94b9` | CC-BY-SA-3.0 | people | Evaluation only (share-alike) |
+| `HuggingFaceH4/ultrachat_200k` | `8049631c405a` | MIT | a closed API's model | Evaluation only |
+| `Open-Orca/SlimOrca` | `ce9ed009ef32` | MIT | a closed API's model | Evaluation only |
+| `allenai/tulu-3-sft-mixture` | `b14afda60f1b` | ODC-BY-1.0 | mixed; subsets carry their own licences | Needs review, subset by subset |
+| `gorilla-llm/Berkeley-Function-Calling-Leaderboard` | `61fc0608cfd8` | Apache-2.0 | not read | Needs review |
+| `glaiveai/glaive-function-calling-v2` | `e7f4b6456019` | Apache-2.0 | models, not named on the card | Needs review |
+| `Salesforce/xlam-function-calling-60k` | `26d14ebfe18b` | CC-BY-4.0 | models; gated by an agreement | Needs review |
+| `nvidia/Nemotron-Post-Training-Dataset-v2` | `5c89e01dd720` | CC-BY-4.0 | models; gated by an agreement | Needs review |
+| `HuggingFaceTB/smoltalk` | `5feaf2fd3ffc` | none in the card's metadata | not read | Needs review |
+| `HuggingFaceH4/MATH-500` | `6e4ed1a2a79a` | none in the card's metadata | people | Needs review |
+| `allenai/WildChat-1M` | `7d6490e46228` | ODC-BY-1.0 | real users' chats with a closed API | Excluded: personal data and closed-API answers |
+| `lmsys/lmsys-chat-1m` | `200748d9d3cd` | none; gated by an agreement | real users' chats | Excluded |
+| `anon8231489123/ShareGPT_Vicuna_unfiltered` | `192ab2185289` | Apache-2.0 on the card | conversations collected from a closed API's share pages | Excluded: scraped |
+| `teknium/OpenHermes-2.5` | `b82037821055` | none on the card | models | Excluded: no licence |
+| `tatsu-lab/alpaca` | `dce01c9b08f8` | CC-BY-NC-4.0 | a closed API's model | Excluded: non-commercial |
+| `HuggingFaceH4/no_robots` | `e6f9a4ac5c37` | CC-BY-NC-4.0 | people | Excluded: non-commercial |
+
+Commits are shortened here; the catalog will pin the full 40 characters. A gated dataset's agreement is
+accepted by you, never by InferCrane.
+
+## What the control plane stores
+
+The `datasets` table (built) holds one registration per tenant and content digest: the name, kind,
+record count, the validated manifest and its digest, the expiry, who registered it, and when.
+Registering another manifest for the same content is refused rather than replacing the first. A run
+references a set by its content digest.
+
+Eval sets uploaded with `infercrane evaluation set upload` are the exception: their text is stored
+in InferCrane's database (`quality_eval_sets`) because the control plane's check sends them. A
+registration says so (`stored_by_infercrane`), and a set kept beside your agent needs no upload for
+a run on your own cluster.
+
+## The screen (planned)
+
+One job per screen, little text:
+
+- **Data:** a list of sets with kind, where it lives, records, licence, expiry, and how many proofs
+  and models used it. A capture switch per endpoint, with what it stores in one sentence and a
+  confirmation.
+- **One set:** its manifest in plain words, what used it, and Delete.
+- **Advanced:** digests, fingerprints, consent details, and deletion receipts.
+
+The hosted dashboard never shows a set's text. Looking at samples happens in your cluster (the
+CLI against your agent), never in a browser page served by InferCrane.
+
+## What is unknown
+
+- Whether a pattern redaction pass is enough for your obligations; it is a tool, not a guarantee.
+- How share-alike licences apply to model weights.
+- Whether a set of a given size is enough for a given workload.
+- Gated datasets' agreements, read per dataset at review.
