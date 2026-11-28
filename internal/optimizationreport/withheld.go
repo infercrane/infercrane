@@ -1,5 +1,7 @@
 package optimizationreport
 
+import "github.com/infercrane/infercrane/internal/pricewithheld"
+
 // No InferCrane price is published. On a control plane that sells managed
 // compute (Evidence.ManagedCompute), a setup measured without the tenant's
 // own compute connection ran on InferCrane's compute: what the customer pays
@@ -9,11 +11,12 @@ package optimizationreport
 // GPU hours, every decision, and a cost change between two setups that are
 // both at InferCrane's rate, whose ratio does not depend on it.
 
-// PriceWithheldInferCraneRate marks a price the report does not show.
-const PriceWithheldInferCraneRate = "infercrane_rate"
+// PriceWithheldInferCraneRate marks a price the report does not show, the
+// same marker every served benchmark carries (pricewithheld).
+const PriceWithheldInferCraneRate = pricewithheld.Marker
 
 // PriceWithheldText is how every rendering says so.
-const PriceWithheldText = "priced at InferCrane's rate, not shown"
+const PriceWithheldText = pricewithheld.Text
 
 // withholdInferCraneRate empties every amount that states a price at
 // InferCrane's rate, after every decision has been made from it. A change

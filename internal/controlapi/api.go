@@ -56,6 +56,7 @@ import (
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/performanceprofile"
+	"github.com/infercrane/infercrane/internal/pricewithheld"
 	"github.com/infercrane/infercrane/internal/pricing"
 	"github.com/infercrane/infercrane/internal/proofreport"
 	"github.com/infercrane/infercrane/internal/provideridentity"
@@ -1580,7 +1581,7 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 		status = http.StatusCreated
 	}
 	w.Header().Set("Location", "/api/v1/optimization/campaigns/"+campaign.ID)
-	writeJSON(w, status, map[string]any{"campaign": optimizationCampaignResponse(campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "created": created, "provider_mutation": false})
+	writeJSON(w, status, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "created": created, "provider_mutation": false})
 }
 
 // campaignCandidateRuns turns a validated proposal's setups into run rows. A
@@ -1630,7 +1631,7 @@ func (a API) optimizationCampaign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "optimization run could not be loaded")
 		return
 	}
-	response := optimizationCampaignResponse(campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID])
+	response := optimizationCampaignResponse(a.servedCampaign(campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID])
 	response["spend"] = a.campaignSpend(r.Context(), actor.TenantID, campaign)
 	writeJSON(w, http.StatusOK, map[string]any{"campaign": response})
 }
@@ -1863,7 +1864,7 @@ func (a API) optimizationCampaigns(w http.ResponseWriter, r *http.Request) {
 	data := make([]map[string]any, 0, len(campaigns))
 	quality := a.campaignQualityInputs(r.Context(), actor.TenantID, campaigns...)
 	for _, campaign := range campaigns {
-		data = append(data, optimizationCampaignResponse(campaign, quality[campaign.ID]))
+		data = append(data, optimizationCampaignResponse(a.servedCampaign(campaign), quality[campaign.ID]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": data})
 }
@@ -1896,7 +1897,7 @@ func (a API) approveOptimizationCampaign(w http.ResponseWriter, r *http.Request)
 		writeError(w, failure.status, failure.code, failure.message)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(approved.campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, approved.campaign)[approved.campaign.ID]), "execution": "queued", "operation": operationResponse(approved.operation), "provider_mutation": false, "machine_replacements_covered": approved.replacementsCovered})
+	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(approved.campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, approved.campaign)[approved.campaign.ID]), "execution": "queued", "operation": operationResponse(approved.operation), "provider_mutation": false, "machine_replacements_covered": approved.replacementsCovered})
 }
 
 type campaignApproval struct {
@@ -2003,7 +2004,7 @@ func (a API) cancelOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "optimization_campaign.cancel", ResourceType: "optimization_campaign", ResourceName: campaign.ID, Outcome: "succeeded"})
-	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "cleanup_operation": operationResponse(cleanup)})
+	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "cleanup_operation": operationResponse(cleanup)})
 }
 
 func (a API) activateOptimizationCampaign(w http.ResponseWriter, r *http.Request) {
@@ -2048,7 +2049,7 @@ func (a API) activateOptimizationCampaign(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if selected.State == optimizationcampaign.CandidatePromoted || selected.State == optimizationcampaign.CandidateObserved {
-		writeJSON(w, http.StatusOK, map[string]any{"campaign": optimizationCampaignResponse(campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "activation": "already_completed", "automatic_promotion": false})
+		writeJSON(w, http.StatusOK, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "activation": "already_completed", "automatic_promotion": false})
 		return
 	}
 	if campaign.ApprovalExpiresAt == nil || !campaign.ApprovalExpiresAt.After(time.Now().UTC()) {
@@ -2062,7 +2063,7 @@ func (a API) activateOptimizationCampaign(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "optimization_campaign.activate", ResourceType: "optimization_campaign", ResourceName: campaign.ID, Outcome: "succeeded"})
-	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "activation_operation": operationResponse(operation), "automatic_promotion": false})
+	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "activation_operation": operationResponse(operation), "automatic_promotion": false})
 }
 
 func optimizationCampaignResponse(campaign domain.OptimizationCampaign, quality campaignQualityInputs) map[string]any {
@@ -4204,7 +4205,9 @@ func (a API) createFinOpsReport(w http.ResponseWriter, r *http.Request) {
 				ObservedAt *time.Time `json:"observed_at"`
 				ExpiresAt  *time.Time `json:"expires_at"`
 			}
-			if json.Unmarshal([]byte(b.CostMetadataJSON), &cost) == nil && cost.Available && cost.Hourly != nil && cost.Source != "" && cost.Currency != "" && cost.ObservedAt != nil && !cost.ObservedAt.Before(start) && !cost.ObservedAt.After(end) {
+			// A benchmark priced at InferCrane's rate is not the customer's
+			// cost, so it is no FinOps evidence.
+			if json.Unmarshal([]byte(pricewithheld.CostMetadata(a.managedCompute(), b.CostMetadataJSON)), &cost) == nil && cost.Available && cost.Hourly != nil && cost.Source != "" && cost.Currency != "" && cost.ObservedAt != nil && !cost.ObservedAt.Before(start) && !cost.ObservedAt.After(end) {
 				evidence = append(evidence, finops.CostEvidence{ID: b.ID, Scope: "deployment_hourly_rate", Resource: name, Source: cost.Source, Currency: cost.Currency, BillingUnit: "gpu_hour", EvidenceClass: "provider_reported", Amount: *cost.Hourly, ObservedAt: *cost.ObservedAt, ValidUntil: cost.ExpiresAt})
 			}
 		}
@@ -5098,7 +5101,7 @@ func (a API) runBenchmark(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal", "benchmark result could not be persisted")
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"benchmark": benchmarkResponse(persisted)})
+	writeJSON(w, http.StatusCreated, map[string]any{"benchmark": a.benchmarkResponse(persisted)})
 }
 
 func benchmarkCostMetadata(ctx context.Context, candidate any, tenant, deploymentID, revisionID string, startedAt, endedAt time.Time) []byte {
@@ -5126,6 +5129,8 @@ func benchmarkCostMetadata(ctx context.Context, candidate any, tenant, deploymen
 			"billing_unit": row.BillingUnit, "source": row.Source, "resource": row.Resource,
 			"evidence_class": row.EvidenceClass, "observed_at": row.ObservedAt,
 			"valid_until": row.ValidUntil, "revision_id": row.RevisionID,
+			// Cost evidence is what the tenant recorded for its deployment.
+			pricewithheld.OriginKey: pricewithheld.OriginTenantRecorded,
 		})
 		return encoded
 	}
@@ -5176,12 +5181,42 @@ func (a API) benchmarks(w http.ResponseWriter, r *http.Request) {
 	}
 	data := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		data = append(data, benchmarkResponse(row))
+		data = append(data, a.benchmarkResponse(row))
 	}
 	writeJSON(w, 200, map[string]any{"data": data})
 }
 
-func benchmarkResponse(row domain.BenchmarkResult) map[string]any {
+// managedCompute says this control plane sells managed compute (InferCrane
+// Cloud): a price from the operator's catalog is then InferCrane's, and
+// nothing it serves states it (pricewithheld).
+func (a API) managedCompute() bool { return a.ManagedDeployments.Enabled }
+
+// withholdInferCraneRate is the benchmarks as a reader may see them: a price
+// at InferCrane's rate is replaced by the reason it is not shown.
+func (a API) withholdInferCraneRate(rows []domain.BenchmarkResult) []domain.BenchmarkResult {
+	out := make([]domain.BenchmarkResult, len(rows))
+	for index, row := range rows {
+		row.CostMetadataJSON = pricewithheld.CostMetadata(a.managedCompute(), row.CostMetadataJSON)
+		out[index] = row
+	}
+	return out
+}
+
+// servedCampaign is a campaign as a reader may see it: each candidate's
+// measured evidence carries a copy of its benchmark's cost metadata, which
+// passes through the same rule as the benchmark rows.
+func (a API) servedCampaign(campaign domain.OptimizationCampaign) domain.OptimizationCampaign {
+	candidates := make([]domain.OptimizationCandidateRun, len(campaign.Candidates))
+	for index, candidate := range campaign.Candidates {
+		candidate.ActualEvidenceJSON = pricewithheld.Evidence(a.managedCompute(), candidate.ActualEvidenceJSON)
+		candidates[index] = candidate
+	}
+	campaign.Candidates = candidates
+	return campaign
+}
+
+func (a API) benchmarkResponse(row domain.BenchmarkResult) map[string]any {
+	row = a.withholdInferCraneRate([]domain.BenchmarkResult{row})[0]
 	return map[string]any{"id": row.ID, "deployment": row.DeploymentName, "revision_id": row.RevisionID, "model_artifact_id": row.ModelArtifactID, "model_identity": row.ModelIdentity, "runtime": row.Runtime, "runtime_version": row.RuntimeVersion, "runtime_configuration": json.RawMessage(row.RuntimeConfigJSON), "provider": row.Provider, "region": row.Region, "gpu": row.GPU, "gpu_count": row.GPUCount, "compute_mode": row.ComputeMode, "tool": row.Tool, "tool_version": row.ToolVersion, "workload": json.RawMessage(row.WorkloadJSON), "reproduction_command": row.ReproductionCommand, "request_count": row.RequestCount, "succeeded": row.Succeeded, "failed": row.Failed, "duration_seconds": row.DurationSeconds, "request_throughput": row.RequestThroughput, "output_token_throughput": row.OutputTokenThroughput, "ttft_p50_ms": row.TTFTP50MS, "ttft_p95_ms": row.TTFTP95MS, "tpot_p50_ms": row.TPOTP50MS, "tpot_p95_ms": row.TPOTP95MS, "latency_p50_ms": row.LatencyP50MS, "latency_p95_ms": row.LatencyP95MS, "goodput": row.Goodput, "gpu_utilization": row.GPUUtilization, "cost_metadata": json.RawMessage(row.CostMetadataJSON), "created_at": row.CreatedAt}
 }
 
@@ -5359,6 +5394,9 @@ func (a API) evaluateLab(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal", "lab evidence lookup failed")
 		return
 	}
+	// A price at InferCrane's rate is not the customer's: their Lab neither
+	// states it nor ranks or limits on it.
+	evidence = a.withholdInferCraneRate(evidence)
 	value, err := lab.Evaluate(lab.Input{ModelIdentity: request.ModelIdentity, Objective: request.Objective, WorkloadProfile: request.WorkloadProfile, MaxTTFTP95MS: request.MaxTTFTP95MS, MaxTPOTP95MS: request.MaxTPOTP95MS, MaxErrorRate: request.MaxErrorRate, MinGoodput: request.MinGoodput, MinOutputTPS: request.MinOutputTPS, MaxHourlyCost: request.MaxHourlyCost, Region: request.Region, MaxGPUCount: request.MaxGPUCount, WorkloadDigest: request.WorkloadDigest}, evidence)
 	if err != nil {
 		writeError(w, 500, "internal", "lab evidence could not be canonicalized")
@@ -5399,6 +5437,15 @@ func (a API) createPassport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, 500, "internal", "passport evidence could not be assembled")
 		return
+	}
+	// The passport is signed as issued, so a price at InferCrane's rate is
+	// left out before its evidence is finalized.
+	for index := range payload.Benchmarks {
+		payload.Benchmarks[index].CostMetadata = json.RawMessage(pricewithheld.CostMetadata(a.managedCompute(), string(payload.Benchmarks[index].CostMetadata)))
+	}
+	if guard := payload.GuardEvaluation; guard != nil {
+		metrics, reasons := pricewithheld.GuardEvaluation(a.managedCompute(), string(guard.Metrics), string(guard.Reasons))
+		guard.Metrics, guard.Reasons = json.RawMessage(metrics), json.RawMessage(reasons)
 	}
 	payload.Qualification = passport.SelectQualification(a.Integrations, payload.RevisionSpec)
 	passport.FinalizeEvidence(&payload)
@@ -5603,7 +5650,9 @@ func (a API) recommendDeployment(w http.ResponseWriter, r *http.Request) {
 			Source     string     `json:"source"`
 			ObservedAt *time.Time `json:"observed_at"`
 		}
-		if json.Unmarshal([]byte(benchmark.CostMetadataJSON), &cost) == nil && cost.Available && cost.Hourly != nil && cost.Source != "" && cost.ObservedAt != nil {
+		// A price at InferCrane's rate is not the customer's, so the
+		// recommendation neither states it nor checks their cost limit with it.
+		if json.Unmarshal([]byte(pricewithheld.CostMetadata(a.managedCompute(), benchmark.CostMetadataJSON)), &cost) == nil && cost.Available && cost.Hourly != nil && cost.Source != "" && cost.ObservedAt != nil {
 			row.HourlyCost, row.CostSource, row.CostObservedAt = cost.Hourly, cost.Source, cost.ObservedAt
 		}
 		evidence = append(evidence, row)
@@ -6912,6 +6961,7 @@ func (a API) deployment(w http.ResponseWriter, r *http.Request) {
 	}
 	guardData := make([]map[string]any, 0, len(guardEvaluations))
 	for _, evaluation := range guardEvaluations {
+		evaluation.MetricsJSON, evaluation.ReasonCodesJSON = pricewithheld.GuardEvaluation(a.managedCompute(), evaluation.MetricsJSON, evaluation.ReasonCodesJSON)
 		guardData = append(guardData, releaseGuardResponse(evaluation))
 	}
 	deploymentData := deploymentResponse(resolved.Deployment)
