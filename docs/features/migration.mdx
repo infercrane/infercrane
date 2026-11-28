@@ -77,8 +77,9 @@ rate card, or after `valid_until`, the cost is **unknown**, never zero and never
 
 ## 3. Compare open models with it
 
-A migration run measures open-model setups exactly like any optimization run: every setup is
-replayed on the captured traffic, in turns with the run's control, on the same hardware. The
+A migration run measures open-model setups exactly like any optimization run: every setup runs on
+its own server of the same hardware, in the same time window as the run's control, on the captured
+traffic. The
 setups share one open base model; to compare two open models, run two migrations.
 
 Answer quality is compared with the closed API on a **graded** eval set: each prompt lists the

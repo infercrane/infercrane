@@ -72,8 +72,8 @@ and as it is in the pull request (the proposed setup), then:
 5. Posts one comment on the pull request and updates it on every later run.
 
 The two setups must serve the same model artifact on the same accelerator, GPU count, provider, and
-region, so one run measures both in turns on one kind of machine and the change is the only
-difference it measures. A pull request that changes the GPU or provider, or swaps the model, is
+region, so each runs on its own server of the same kind, in the same time window, and the change is
+the only difference the run measures. A pull request that changes the GPU or provider, or swaps the model, is
 refused with the reason. Prove a model swap with a [migration Proof](/features/migration) or your
 own [signed eval](/features/semantic-quality). A spec that is unchanged spends nothing: the check
 passes as `skipped`.
@@ -135,9 +135,10 @@ instead of a comparison. Before anything is created, the gate asks the CLI what 
 upgrades, offline, and spends nothing until the answer is an upgrade:
 
 - A pull request that keeps the engine release and the model and changes nothing else is `skipped`.
+- One that names a new `runtime.version` but would run the same image fails the check, because the
+  new release would never run, and says which image to name.
 - One that changes something else instead fails the check with what it changes. Examples: an engine
-  argument, another engine, or a new `runtime.version` on the same image. Prove it with
-  `proof: change`.
+  argument, or another engine. Prove it with `proof: change`.
 - One that changes an upgrade together with something else fails the same way.
 
 `endpoint` measures the upgrade on your own servers: the InferCrane agent that serves the endpoint

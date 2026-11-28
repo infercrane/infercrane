@@ -317,7 +317,7 @@ func applyDiagnosis(proposal Proposal) (Proposal, error) {
 		return Proposal{}, err
 	}
 	control.Reason = &CandidateReason{Role: ReasonControl, Label: "Starting setup", ExpectedBenefit: "baseline", Rules: []string{}, Evidence: []ReasonEvidence{},
-		Summary: "The setup every other setup must beat; it is measured in turns with each of them on the same traffic."}
+		Summary: "The setup every other setup must beat; each setup runs on its own server, in the same time window as it, on the same traffic."}
 	ordered := []Candidate{control}
 	for index, entry := range ranked {
 		candidate := entry.candidate

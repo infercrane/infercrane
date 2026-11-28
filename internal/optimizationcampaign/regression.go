@@ -151,8 +151,8 @@ const (
 	// successful request.
 	GuardMetricOutputTokens = "output_tokens_per_request"
 
-	// GuardBasisSameWindow compares with the control runs measured in turns
-	// with the candidate, in its own window.
+	// GuardBasisSameWindow compares with the control runs measured in the
+	// candidate's own window, each setup on its own server.
 	GuardBasisSameWindow = "same_window"
 	// GuardBasisSeparateRuns compares with the control's own measurement,
 	// taken at another time on the same workload.

@@ -210,7 +210,12 @@ async function proofGate({ input, cli, env = process.env, output, summary, warn 
         const why = String(planned.reason ?? "it changes more than the engine release or the model")
           .replace(/^not an upgrade: /, "")
           .replace(/; prove it with optimize compare$/, "");
-        const reason = `${spec} is not an upgrade this mode can prove: ${why}. Prove it with proof: change, which proves any change to the spec. Nothing was spent.`;
+        // A new release on the same image is fixed by naming the new image:
+        // proving it as a change would measure one image twice.
+        const reason =
+          planned.change === "same_image"
+            ? `${spec} would not run a new engine release: ${why}. Nothing was spent.`
+            : `${spec} is not an upgrade this mode can prove: ${why}. Prove it with proof: change, which proves any change to the spec. Nothing was spent.`;
         output("result", "fail");
         output("conclusion", "failure");
         output("verdict", "");

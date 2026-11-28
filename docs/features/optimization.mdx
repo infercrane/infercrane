@@ -749,8 +749,8 @@ your current setup with the winning setup on:
 | Answer quality | PASS, WATCH, BLOCK, or UNKNOWN, with the score change between the two setups |
 | Monthly cost at your traffic | Cost per output token times your replayed output-token volume, scaled to a 730-hour month |
 
-When the winner was measured in turns with your current setup, both values come from that same
-window, and each change is checked against that window's noise floor: the report says `better`,
+When the winner was measured in the same time window as your current setup, each on its own
+server, both values come from that window, and each change is checked against that window's noise floor: the report says `better`,
 `worse`, or `no real difference`. When it was not, the report shows each setup's own measurement and
 leaves the decision `unknown`. Cost and per-GPU throughput are rescaled by price and GPU count the same
 way the run's ranking rescales them. The answer-quality verdict comes from the Release Guard
@@ -1111,8 +1111,8 @@ your own cases, including conversations and tool calls, or attach your own evalu
 results.
 
 A **migration** run (`--migrate-from ENDPOINT/BINDING`) replaces a closed API instead of improving an
-owned setup. Its baseline is the closed API: candidates are measured in turns with the run's control
-as usual, but answer quality is graded against expected answers for both the closed API and each
+owned setup. Its baseline is the closed API: each candidate runs on its own server, in the same time
+window as the run's control, as usual, but answer quality is graded against expected answers for both the closed API and each
 candidate, and the two score lists are compared with a paired bootstrap into a signed verdict.
 `PASS` qualifies a candidate, `BLOCK` rejects it with `quality_gate_rejected`, and an undecided
 comparison ends it `inconclusive` with `quality_migration_inconclusive`. Activating the winner starts

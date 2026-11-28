@@ -366,7 +366,7 @@ func measurementLines(r Report) []string {
 		if r.Outcome.Kind != OutcomeWinnerSelected {
 			other = "the closest challenger"
 		}
-		line += fmt.Sprintf("; %d runs of your current setup and %d of %s, taken in turns in the same window.", n.ControlRuns, n.CandidateRuns, other)
+		line += fmt.Sprintf("; %d runs of your current setup and %d of %s, each on its own server in the same time window.", n.ControlRuns, n.CandidateRuns, other)
 		lines = append(lines, line)
 		if r.Outcome.Kind != OutcomeWinnerSelected && n.ObjectiveChangePercent != nil {
 			lines = append(lines, fmt.Sprintf("Closest challenger: %s %s against your current setup, %s.", metricName(n.ObjectiveMetric), signedPercent(*n.ObjectiveChangePercent), decisionWords[n.ObjectiveDecision]))

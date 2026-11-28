@@ -347,8 +347,8 @@ bounds it, and the endpoint is removed at the end.
 
 `run` replays 200 Mooncake FAST'25 rows through the gateway at their recorded arrival times
 (inputs scaled 1/2, capped at 30,000 tokens), records the traffic shape, and removes the
-baseline. The campaign then measures each candidate against the live current setup in turns,
-with AIPerf at 32 concurrent streams. It measures a gain again on fresh servers, checks answers
+baseline. The campaign then measures each candidate against the live current setup, each on its
+own server in the same time window, with AIPerf at 32 concurrent streams. It measures a gain again on fresh servers, checks answers
 with the built-in signed check, and ranks the setups. Outputs land in
 `.infercrane/poc-modal/output/`: the campaign record, a result summary (model choice, current
 setup source, the planner's diagnosis and every setup it chose or skipped, the copy's verdict),

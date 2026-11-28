@@ -31,8 +31,8 @@ type Comparison struct {
 // CompareSetups builds the proposal of a two-setup run: the current setup is
 // the run's control and the proposed setup is the one change it measures.
 // Both must serve the same model artifact on the same accelerator, count,
-// provider, and region, so the run compares them in turns on one kind of
-// machine and the change is the only difference it measures.
+// provider, and region, so each runs on its own server of the same kind, in
+// the same time window, and the change is the only difference it measures.
 func CompareSetups(comparison Comparison) (Proposal, error) {
 	current, proposed := DraftFromSpec(comparison.Current), DraftFromSpec(comparison.Proposed)
 	if err := sameMachine(current, proposed); err != nil {
@@ -64,7 +64,7 @@ type twoSetupKind struct {
 
 var comparisonKind = twoSetupKind{
 	algorithm: ComparisonAlgorithmVersion, source: "infercrane-setup-comparison", proposedProfile: "proposed-change",
-	boundary: "the current setup and one proposed change only; the run measures both in turns on one kind of machine and checks the proposed setup's answers against the current one's",
+	boundary: "the current setup and one proposed change only; each runs on its own server, in the same time window, and the proposed setup's answers are checked against the current one's",
 }
 
 // twoSetups builds the proposal of a run of exactly two setups: current, the
@@ -148,7 +148,7 @@ func sameMachine(current, proposed DeploymentDraft) error {
 		changed = append(changed, "compute connection")
 	}
 	if len(changed) > 0 {
-		return fmt.Errorf("the proposed setup changes %s: a two-setup run measures both setups on one kind of machine, so it cannot prove a hardware or provider change; measure each setup with optimize create instead", strings.Join(changed, ", "))
+		return fmt.Errorf("the proposed setup changes %s: a two-setup run measures each setup on its own server of the same kind, so it cannot prove a hardware or provider change; measure each setup with optimize create instead", strings.Join(changed, ", "))
 	}
 	return nil
 }
