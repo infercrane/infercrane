@@ -599,7 +599,9 @@ performance.
 - One agent serves one replica's worth of traffic; run more replicas of the Helm Deployment for
   more. Each replica leases quota on its own.
 - Candidate runs need Kubernetes; the single-machine `--launch` mode is designed, not implemented.
-  Their results are not yet ranked or promoted by optimization runs.
+  A candidate run on its own is stored with the run and not ranked; an optimization run on the
+  agent's endpoint ranks its setups and rolls out the winner (see
+  [optimization runs on an agent's endpoint](#optimization-runs-on-an-agent%E2%80%99s-endpoint)).
 - An agent starts plain servers only. A setup with a serving graph, such as an NVIDIA Dynamo graph,
   cannot be measured on an agent's endpoint.
 - AWS self-serve connections are the next slice of this plan: they reach private-network workers
