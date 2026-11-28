@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +152,25 @@ func TestAnEmptyPriorChangesNoPlan(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A first choice the plan does not measure cannot hold the rules' first
+// place: the prior's addition goes after the first measured choice.
+func TestASkippedFirstChoiceDoesNotHoldFirstPlace(t *testing.T) {
+	choices := []plannedChoice{
+		{technique: techniques[TechniqueFP8Weights], skip: "the GPU has no FP8"},
+		{technique: techniques[TechniqueFP8KVCache]},
+		{technique: techniques[TechniqueSpeculativeMTPOne]},
+	}
+	rules, unmeasured := measuredFirst(choices, func(choice plannedChoice) bool { return choice.skip == "" })
+	if !slices.Equal(rules, []string{TechniqueFP8KVCache, TechniqueSpeculativeMTPOne}) || !slices.Equal(unmeasured, []string{TechniqueFP8Weights}) {
+		t.Fatalf("rules %v, unmeasured %v", rules, unmeasured)
+	}
+	ranking := resultprior.Ranking{Ranked: []resultprior.Ranked{{Name: TechniqueFP8WeightsKVCache, Known: true, Estimate: 0.3, Lower: 0.2}}}
+	merged := append(resultprior.Merge(ranking, rules, []string{TechniqueFP8WeightsKVCache}), unmeasured...)
+	want := []string{TechniqueFP8KVCache, TechniqueFP8WeightsKVCache, TechniqueSpeculativeMTPOne, TechniqueFP8Weights}
+	if !slices.Equal(merged, want) {
+		t.Fatalf("order %v, want %v", merged, want)
 	}
 }

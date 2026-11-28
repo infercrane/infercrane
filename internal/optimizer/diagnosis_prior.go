@@ -77,11 +77,17 @@ func applyPrior(request Request, diagnosis Diagnosis, proposal Proposal, choices
 	if err != nil {
 		return choices
 	}
-	var rules, addedIDs []string
 	chosen := map[string]bool{}
 	for _, choice := range choices {
-		rules, chosen[choice.technique.id] = append(rules, choice.technique.id), true
+		chosen[choice.technique.id] = true
 	}
+	// Only a choice this plan will measure can hold the rules' first place: a
+	// skipped or gated first choice would put the prior's additions ahead of
+	// the rules' first measured one.
+	rules, unmeasured := measuredFirst(choices, func(choice plannedChoice) bool {
+		return choice.skip == "" && techniqueGate(choice.technique, control, request) == ""
+	})
+	var addedIDs []string
 	added := 0
 	out := slices.Clone(choices)
 	for _, ranked := range ranking.Ranked {
@@ -108,6 +114,7 @@ func applyPrior(request Request, diagnosis Diagnosis, proposal Proposal, choices
 		// Nothing measured changes the rules' plan: keep it exactly.
 		return choices
 	}
+	merged = append(merged, unmeasured...)
 	position := map[string]int{}
 	for index, id := range merged {
 		position[id] = index + 1
@@ -117,4 +124,17 @@ func applyPrior(request Request, diagnosis Diagnosis, proposal Proposal, choices
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].priorOrder < out[j].priorOrder })
 	return out
+}
+
+// measuredFirst splits the rules' choices, in their order, into those the
+// plan will measure and those it records without measuring.
+func measuredFirst(choices []plannedChoice, measured func(plannedChoice) bool) (rules, unmeasured []string) {
+	for _, choice := range choices {
+		if measured(choice) {
+			rules = append(rules, choice.technique.id)
+		} else {
+			unmeasured = append(unmeasured, choice.technique.id)
+		}
+	}
+	return rules, unmeasured
 }
