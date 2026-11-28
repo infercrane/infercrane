@@ -40,7 +40,7 @@ func (a API) resultMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if reports, ok := a.Store.(optimizationreport.Store); ok {
-		a.ResultReports.apply(r.Context(), reports, actor.TenantID, snapshot.Campaigns)
+		a.ResultReports.apply(r.Context(), reports, actor.TenantID, snapshot.Campaigns, a.reportOptions())
 	}
 	if acceptsJSON(r.Header.Get("Accept")) {
 		writeJSON(w, http.StatusOK, snapshot)
@@ -86,7 +86,7 @@ type resultReport struct {
 	baseline, chosen *float64
 }
 
-func (c *ResultReports) apply(ctx context.Context, store optimizationreport.Store, tenant string, campaigns []resultmetrics.Campaign) {
+func (c *ResultReports) apply(ctx context.Context, store optimizationreport.Store, tenant string, campaigns []resultmetrics.Campaign, options optimizationreport.Options) {
 	if c == nil {
 		return
 	}
@@ -100,7 +100,7 @@ func (c *ResultReports) apply(ctx context.Context, store optimizationreport.Stor
 				continue
 			}
 			reads++
-			report, err := optimizationreport.Load(ctx, store, tenant, campaign.ID)
+			report, err := optimizationreport.Load(ctx, store, tenant, campaign.ID, options)
 			if err != nil {
 				// Unknown stays unknown; a later scrape tries again.
 				continue

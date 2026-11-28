@@ -106,7 +106,7 @@ func (f *fakeStore) ReplayTraceByDigest(_ context.Context, tenant, digest string
 func TestLoadReadsOnlyTheTenantsReferencedEvidence(t *testing.T) {
 	expected := winnerFixture().evidence()
 	store := &fakeStore{evidence: expected, owner: "tenant-a"}
-	report, err := Load(t.Context(), store, "tenant-a", "campaign-1")
+	report, err := Load(t.Context(), store, "tenant-a", "campaign-1", Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestLoadReadsOnlyTheTenantsReferencedEvidence(t *testing.T) {
 	}
 
 	other := &fakeStore{evidence: expected, owner: "tenant-a"}
-	if _, err = Load(t.Context(), other, "tenant-b", "campaign-1"); !errors.Is(err, domain.ErrNotFound) {
+	if _, err = Load(t.Context(), other, "tenant-b", "campaign-1", Options{}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("another tenant's campaign was readable: err=%v", err)
 	}
 	if len(other.tenants) != 1 {
@@ -138,7 +138,7 @@ func TestLoadReadsEvidenceByTheRecordedIDs(t *testing.T) {
 	guarded.guard = map[string]domain.ReleaseGuardEvaluation{"guard-1": {ID: "guard-1", Decision: "ACCEPT", MetricsJSON: `{}`}}
 	expected := guarded.evidence()
 	store := &fakeStore{evidence: expected, owner: "tenant-a"}
-	report, err := Load(t.Context(), store, "tenant-a", "campaign-1")
+	report, err := Load(t.Context(), store, "tenant-a", "campaign-1", Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestLoadReadsEvidenceByTheRecordedIDs(t *testing.T) {
 
 	missing := winnerFixture().evidence()
 	delete(missing.Benchmarks, "bench-winner")
-	report, err = Load(t.Context(), &fakeStore{evidence: missing, owner: "tenant-a"}, "tenant-a", "campaign-1")
+	report, err = Load(t.Context(), &fakeStore{evidence: missing, owner: "tenant-a"}, "tenant-a", "campaign-1", Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,17 +180,17 @@ func TestLoadReadsEvidenceByTheRecordedIDs(t *testing.T) {
 
 func TestLoadFailsOnStoreErrorsButNotOnMissingEvidence(t *testing.T) {
 	broken := &fakeStore{evidence: winnerFixture().evidence(), owner: "tenant-a", err: errors.New("connection reset")}
-	if _, err := Load(t.Context(), broken, "tenant-a", "campaign-1"); err == nil || errors.Is(err, domain.ErrNotFound) {
+	if _, err := Load(t.Context(), broken, "tenant-a", "campaign-1", Options{}); err == nil || errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("a store failure was not reported: %v", err)
 	}
 	replayDown := &fakeStore{evidence: winnerFixture().evidence(), owner: "tenant-a", replayErr: errors.New("timeout")}
-	if _, err := Load(t.Context(), replayDown, "tenant-a", "campaign-1"); err == nil {
+	if _, err := Load(t.Context(), replayDown, "tenant-a", "campaign-1", Options{}); err == nil {
 		t.Fatal("a replay lookup failure was reported as missing evidence")
 	}
 
 	evidence := winnerFixture().evidence()
 	evidence.Replay = nil
-	report, err := Load(t.Context(), &fakeStore{evidence: evidence, owner: "tenant-a"}, "tenant-a", "campaign-1")
+	report, err := Load(t.Context(), &fakeStore{evidence: evidence, owner: "tenant-a"}, "tenant-a", "campaign-1", Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

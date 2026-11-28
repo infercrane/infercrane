@@ -147,6 +147,9 @@ type Metric struct {
 	Decision          string   `json:"decision"`
 	Basis             string   `json:"basis"`
 	Reason            string   `json:"reason,omitempty"`
+	// Withheld is PriceWithheldInferCraneRate when a cost value is not shown
+	// because it is at InferCrane's rate; the decision still stands.
+	Withheld string `json:"withheld,omitempty"`
 }
 
 // Quality is the answer-quality verdict of the winner against the baseline.
@@ -218,6 +221,9 @@ type Monthly struct {
 	Decision             string   `json:"decision"`
 	Assumption           string   `json:"assumption,omitempty"`
 	Reason               string   `json:"reason,omitempty"`
+	// Withheld is PriceWithheldInferCraneRate when an amount is not shown
+	// because it is at InferCrane's rate; the decision still stands.
+	Withheld string `json:"withheld,omitempty"`
 }
 
 // Workload describes the load every setup received.
@@ -234,20 +240,23 @@ type Workload struct {
 // the share of its requests that failed, and the mean output tokens of a
 // successful request by the server's count. Each is null when not recorded.
 type CandidateResult struct {
-	ID                         string      `json:"id"`
-	Label                      string      `json:"label"`
-	Role                       string      `json:"role"`
-	State                      string      `json:"state"`
-	FailureCode                string      `json:"failure_code,omitempty"`
-	OutputTokensPerSecond      *float64    `json:"output_tokens_per_second"`
-	RequestsPerSecond          *float64    `json:"requests_per_second"`
-	TTFTP95MS                  *float64    `json:"ttft_p95_ms"`
-	TPOTP95MS                  *float64    `json:"tpot_p95_ms"`
-	LatencyP95MS               *float64    `json:"latency_p95_ms"`
-	CostPerMillionOutputTokens *float64    `json:"cost_per_million_output_tokens"`
-	ErrorRatePercent           *float64    `json:"error_rate_percent"`
-	OutputTokensPerRequest     *float64    `json:"output_tokens_per_request"`
-	VersusBaseline             *Comparison `json:"versus_baseline"`
+	ID                         string   `json:"id"`
+	Label                      string   `json:"label"`
+	Role                       string   `json:"role"`
+	State                      string   `json:"state"`
+	FailureCode                string   `json:"failure_code,omitempty"`
+	OutputTokensPerSecond      *float64 `json:"output_tokens_per_second"`
+	RequestsPerSecond          *float64 `json:"requests_per_second"`
+	TTFTP95MS                  *float64 `json:"ttft_p95_ms"`
+	TPOTP95MS                  *float64 `json:"tpot_p95_ms"`
+	LatencyP95MS               *float64 `json:"latency_p95_ms"`
+	CostPerMillionOutputTokens *float64 `json:"cost_per_million_output_tokens"`
+	// CostWithheld is PriceWithheldInferCraneRate when the cost is not shown
+	// because the setup ran on InferCrane's managed compute.
+	CostWithheld           string      `json:"cost_withheld,omitempty"`
+	ErrorRatePercent       *float64    `json:"error_rate_percent"`
+	OutputTokensPerRequest *float64    `json:"output_tokens_per_request"`
+	VersusBaseline         *Comparison `json:"versus_baseline"`
 	// Confirmation is the same comparison measured again on fresh servers,
 	// which a gain in VersusBaseline needs before it counts. It is absent when
 	// no second window was measured.
@@ -364,6 +373,10 @@ type Setup struct {
 	RevisionID       string            `json:"revision_id,omitempty"`
 	HourlyUSD        *float64          `json:"hourly_usd_per_replica"`
 	PriceSource      string            `json:"price_source,omitempty"`
+	// PriceWithheld is PriceWithheldInferCraneRate when the setup ran on
+	// InferCrane's managed compute: its price is not shown, and HourlyUSD and
+	// PriceSource are empty.
+	PriceWithheld string `json:"price_withheld,omitempty"`
 }
 
 // EvidenceDigest names one persisted record the report rests on.
@@ -390,6 +403,12 @@ type Evidence struct {
 	ReplayReason string
 	// CurrentAPI is the closed API of a migration campaign; nil otherwise.
 	CurrentAPI *CurrentAPIEvidence
+	// ManagedCompute says the control plane sells managed compute (InferCrane
+	// Cloud). A setup it measured without the tenant's own compute connection
+	// ran on InferCrane's compute, priced at InferCrane's rate, which the report
+	// withholds (withholdInferCraneRate). False on a self-hosted control plane,
+	// where the operator's prices are the customer's own.
+	ManagedCompute bool
 }
 
 // arm is one candidate with its decoded evidence.
@@ -404,6 +423,9 @@ type arm struct {
 	hourly   *float64
 	source   string
 	reason   string
+	// inferCranePriced is a price at InferCrane's rate: see
+	// Evidence.ManagedCompute.
+	inferCranePriced bool
 }
 
 // Assemble builds the report from persisted evidence. It does no I/O.
@@ -486,6 +508,9 @@ func Assemble(e Evidence) Report {
 	report.Appendix = appendix(campaign, proposal, proposalOK, baseline, winner, e)
 	report.Outcome.Headline = headline(report, released(campaign, winner))
 	report.Unknown = unknownFields(report)
+	// Last before the digest: every decision above read the prices, and the
+	// signed report is the one served, without InferCrane's rate.
+	withholdInferCraneRate(&report, baseline, winner, arms)
 	report.ReportDigest = digest(report)
 	return report
 }
@@ -551,6 +576,10 @@ func newArm(run domain.OptimizationCandidateRun, e Evidence) *arm {
 		// measured one replica directly.
 		perReplica := *cost.Hourly / float64(replicas)
 		current.hourly, current.source = &perReplica, cost.Source
+		// Only the tenant's own connection proves the price is the customer's;
+		// a setup without one, or whose setup cannot be read, ran on the
+		// operator's compute.
+		current.inferCranePriced = e.ManagedCompute && !(current.draftOK && strings.TrimSpace(current.draft.ComputeConnectionID) != "")
 	}
 	return current
 }

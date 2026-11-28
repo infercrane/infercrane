@@ -11,7 +11,9 @@
 // machine measured it again, its answers held (within 1 point for a setup
 // that changes answers), and every field a reader needs to rerun it is
 // present. Nothing is estimated: a missing input stays unknown and says why.
-// The report holds no prompts, no answers, and no InferCrane price.
+// The report holds no prompts, no answers, and no InferCrane price: on a
+// control plane that sells managed compute, a setup on InferCrane's compute
+// says "priced at InferCrane's rate, not shown" (optimizationreport.Options).
 package proofreport
 
 import (
@@ -119,6 +121,10 @@ type Summary struct {
 	SavingCovers       string   `json:"saving_covers,omitempty"`
 	SavingAssumption   string   `json:"saving_assumption,omitempty"`
 	OutputPerGPUChange *float64 `json:"output_per_gpu_change_percent"`
+	// CostPerMillionChange is the smallest cost-per-token reduction across
+	// the verified workloads that state one, a percentage, so it stands where
+	// a price is withheld.
+	CostPerMillionChange *float64 `json:"cost_per_million_change_percent"`
 }
 
 // Workload is one model on one kind of traffic, measured at one or more
@@ -198,10 +204,14 @@ type Setup struct {
 	Provider         string            `json:"provider,omitempty"`
 	Region           string            `json:"region,omitempty"`
 	// HourlyUSD is the hourly price of one replica as recorded with the
-	// measurement, and PriceSource where it came from: the customer's own
-	// compute price, never an InferCrane price.
-	HourlyUSD   *float64 `json:"hourly_usd_per_replica"`
-	PriceSource string   `json:"price_source,omitempty"`
+	// measurement, and PriceSource where it came from: the price the customer
+	// supplied, a provider's list price, or the customer's own connection,
+	// never an InferCrane price. PriceWithheld is
+	// optimizationreport.PriceWithheldInferCraneRate, with both empty, when
+	// the setup ran on InferCrane's managed compute.
+	HourlyUSD     *float64 `json:"hourly_usd_per_replica"`
+	PriceSource   string   `json:"price_source,omitempty"`
+	PriceWithheld string   `json:"price_withheld,omitempty"`
 }
 
 // Traffic is the content-free traffic every setup received.
@@ -240,6 +250,9 @@ type Number struct {
 	Decision          string   `json:"decision"`
 	Basis             string   `json:"basis"`
 	Reason            string   `json:"reason,omitempty"`
+	// Withheld is optimizationreport.PriceWithheldInferCraneRate when a cost
+	// value is not shown because it is at InferCrane's rate.
+	Withheld string `json:"withheld,omitempty"`
 }
 
 // Target is one of the customer's own limits, read from the run's request,
@@ -306,6 +319,10 @@ type Saving struct {
 	AnnualSavingUSD          *float64 `json:"annual_saving_usd"`
 	Assumption               string   `json:"assumption,omitempty"`
 	MonthlyUnavailableReason string   `json:"monthly_unavailable_reason,omitempty"`
+	// Withheld is optimizationreport.PriceWithheldInferCraneRate when the
+	// dollar amounts are not shown because the run is at InferCrane's rate;
+	// the percentages and the verified state stand.
+	Withheld string `json:"withheld,omitempty"`
 }
 
 // Evidence links a run to its records: the run's own signed report, by
@@ -496,7 +513,7 @@ func setupOf(setup *optimizationreport.Setup) *Setup {
 		return nil
 	}
 	out := &Setup{Label: setup.Label, Model: setup.Model, Engine: setup.Engine, EngineVersion: setup.EngineVersion, Args: append([]string{}, setup.Args...), Accelerator: setup.Accelerator,
-		AcceleratorCount: setup.AcceleratorCount, Provider: setup.Provider, Region: setup.Region, HourlyUSD: setup.HourlyUSD, PriceSource: setup.PriceSource}
+		AcceleratorCount: setup.AcceleratorCount, Provider: setup.Provider, Region: setup.Region, HourlyUSD: setup.HourlyUSD, PriceSource: setup.PriceSource, PriceWithheld: setup.PriceWithheld}
 	if len(setup.Env) > 0 {
 		out.Env = setup.Env
 	}
@@ -535,7 +552,7 @@ func numbers(report optimizationreport.Report) []Number {
 				label = "Output per simulated accelerator"
 			}
 			out = append(out, Number{Key: metric.Key, Label: label, Unit: metric.Unit, HigherIsBetter: metric.HigherIsBetter, Before: metric.Baseline, After: metric.Winner,
-				ChangePercent: metric.ChangePercent, NoiseFloorPercent: metric.NoiseFloorPercent, Decision: metric.Decision, Basis: metric.Basis, Reason: metric.Reason})
+				ChangePercent: metric.ChangePercent, NoiseFloorPercent: metric.NoiseFloorPercent, Decision: metric.Decision, Basis: metric.Basis, Reason: metric.Reason, Withheld: metric.Withheld})
 		}
 	}
 	return out
@@ -749,7 +766,9 @@ func saving(report optimizationreport.Report, run Run) Saving {
 	perGPU := metricOf(report, optimizationreport.MetricTokensPerAccel)
 	cost := metricOf(report, optimizationreport.MetricCostPerMillion)
 	capacity := perGPU != nil && perGPU.Decision == optimizationreport.DecisionImproved && perGPU.ChangePercent != nil
-	cheaper := cost != nil && cost.Decision == optimizationreport.DecisionImproved && cost.ChangePercent != nil
+	// The decision, not the shown percentage: a percentage withheld because it
+	// would state InferCrane's rate leaves the decision as it was.
+	cheaper := cost != nil && cost.Decision == optimizationreport.DecisionImproved
 	if !capacity && !cheaper {
 		// A gain in latency alone serves the same traffic on the same GPUs.
 		out.State = SavingNone
@@ -800,6 +819,8 @@ func saving(report optimizationreport.Report, run Run) Saving {
 		out.MonthlyGPUHoursAfter = ptr(*monthly.MonthlyOutputTokens / (*perGPU.Winner * 3600))
 	}
 	switch {
+	case monthly.Withheld != "" || (cost != nil && cost.Withheld != ""):
+		out.Withheld, out.MonthlyUnavailableReason = optimizationreport.PriceWithheldInferCraneRate, optimizationreport.PriceWithheldText
 	case cheaper && monthly.BaselineUSD != nil && monthly.WinnerUSD != nil:
 		out.MonthlyCostBeforeUSD, out.MonthlyCostAfterUSD = monthly.BaselineUSD, monthly.WinnerUSD
 		out.MonthlySavingUSD = ptr(*monthly.BaselineUSD - *monthly.WinnerUSD)
@@ -946,6 +967,9 @@ func summarize(workloads []Workload) Summary {
 		if workload.OutputPerGPUChange != nil && (summary.OutputPerGPUChange == nil || *workload.OutputPerGPUChange < *summary.OutputPerGPUChange) {
 			summary.OutputPerGPUChange = ptr(*workload.OutputPerGPUChange)
 		}
+		if workload.CostPerMillionChange != nil && (summary.CostPerMillionChange == nil || *workload.CostPerMillionChange > *summary.CostPerMillionChange) {
+			summary.CostPerMillionChange = ptr(*workload.CostPerMillionChange)
+		}
 	}
 	if summary.MonthlySavingUSD != nil {
 		summary.AnnualSavingUSD = ptr(*summary.MonthlySavingUSD * MonthsPerYear)
@@ -975,6 +999,9 @@ func headline(summary Summary, workloads []Workload) string {
 	if summary.OutputPerGPUChange != nil {
 		text += fmt.Sprintf(", with at least %s output per GPU", percent(*summary.OutputPerGPUChange))
 	}
+	if summary.MonthlySavingUSD == nil && summary.CostPerMillionChange != nil && *summary.CostPerMillionChange < 0 {
+		text += fmt.Sprintf(" and cost per output token at least %.1f%% lower", -*summary.CostPerMillionChange)
+	}
 	return text + "."
 }
 
@@ -989,7 +1016,7 @@ func limits(report Report) []string {
 			out = append(out, line)
 		}
 	}
-	monthly, annual := false, false
+	monthly, annual, withheld := false, false, false
 	for _, workload := range report.Workloads {
 		var loadsMeasured []string
 		for _, run := range workload.Runs {
@@ -1002,6 +1029,9 @@ func limits(report Report) []string {
 			if run.Saving.MonthlySavingUSD != nil {
 				monthly = true
 				annual = annual || run.Saving.AnnualSavingUSD != nil
+			}
+			for _, setup := range []*Setup{run.Before, run.After} {
+				withheld = withheld || (setup != nil && setup.PriceWithheld != "")
 			}
 			if run.Quality.Eval != "" {
 				prompts := ""
@@ -1018,7 +1048,10 @@ func limits(report Report) []string {
 			add(fmt.Sprintf("%s was measured on %s.", workload.Name, workload.Traffic))
 		}
 	}
-	add("Cost uses the hourly price recorded with each measurement, which is your compute's price; where none was recorded, cost is unknown, never estimated.")
+	add("Cost uses the hourly price recorded with each measurement, as its source names it: a price you supplied, a provider's list price, or your own account's; where none was recorded, cost is unknown, never estimated.")
+	if withheld {
+		add("A setup that ran on InferCrane's managed compute is priced at InferCrane's rate, not shown: its hourly price, cost per output token and dollar amounts are withheld, and its changes are stated as percentages.")
+	}
 	if monthly {
 		add("Monthly figures are cost per output token times your captured output-token volume. They assume servers stay busy, so idle capacity is not included.")
 	}
@@ -1038,7 +1071,7 @@ func unknown(report Report) []string {
 				where += fmt.Sprintf(" at %d at once", *run.Load)
 			}
 			for _, number := range run.Numbers {
-				if number.Decision == optimizationreport.DecisionUnknown && run.Outcome == optimizationreport.OutcomeWinnerSelected {
+				if number.Decision == optimizationreport.DecisionUnknown && number.Withheld == "" && run.Outcome == optimizationreport.OutcomeWinnerSelected {
 					out = append(out, fmt.Sprintf("%s: %s: %s", where, number.Label, cmp.Or(number.Reason, "not measured side by side")))
 				}
 			}
@@ -1050,7 +1083,7 @@ func unknown(report Report) []string {
 					out = append(out, fmt.Sprintf("%s: %s against your limit: %s", where, target.Label, target.Explanation))
 				}
 			}
-			if run.Saving.State == SavingVerified && run.Saving.MonthlyUnavailableReason != "" {
+			if run.Saving.State == SavingVerified && run.Saving.MonthlyUnavailableReason != "" && run.Saving.Withheld == "" {
 				out = append(out, fmt.Sprintf("%s: monthly saving: %s", where, run.Saving.MonthlyUnavailableReason))
 			}
 		}
