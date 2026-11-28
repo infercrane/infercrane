@@ -549,6 +549,17 @@ plan as `diagnosis`, with its monitoring window, and each setup's `reason`.
   the [planning golden suite](/testing/optimizer-golden-suite#planning-tasks) keeps it that way.
 </Warning>
 
+#### Setups from measured results
+
+When the control plane holds [measured results](/features/results-store), the plan asks them about
+the cell it is planning. They can add up to two setups the rules did not choose, where similar
+measured results show a gain, and move a choice they measured losing to the end. The rules' first
+choice that will be measured keeps its place. A plan they changed says so in `diagnosis.prior`: the
+ranking's method, the sha256 of every result it read (`inputs`), how many, and the techniques it
+added. A plan without `prior` is the rules' plan. See
+[Ranking from measured results](/testing/measured-results-ranking).
+
+
 ## The simple and advanced paths
 
 The common path needs an objective, not a collection of runtime flags:

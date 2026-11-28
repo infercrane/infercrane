@@ -50,6 +50,12 @@ type fakeEngine struct {
 }
 
 func newFakeEngine(t *testing.T, name string, drafts, room int, speed func(int) float64) *fakeEngine {
+	return newFakeEngineOn(t, nil, name, drafts, room, speed)
+}
+
+// newFakeEngineOn serves the engine on network, or on a local socket when
+// network is nil.
+func newFakeEngineOn(t *testing.T, network *memNetwork, name string, drafts, room int, speed func(int) float64) *fakeEngine {
 	e := &fakeEngine{t: t, name: name, drafts: drafts, room: room, speed: speed, tokens: 32, scale: 1, release: make(chan struct{})}
 	e.slot = sync.NewCond(&e.mu)
 	mux := http.NewServeMux()
@@ -172,7 +178,11 @@ func newFakeEngine(t *testing.T, name string, drafts, room int, speed func(int) 
 	mux.HandleFunc("POST /v1/completions", serve)
 	mux.HandleFunc("POST /v1/chat/completions", serve)
 	mux.HandleFunc("POST /collective_rpc", func(http.ResponseWriter, *http.Request) { e.t.Errorf("%s: a development route was reached", e.name) })
-	e.server = httptest.NewServer(mux)
+	if network != nil {
+		e.server = network.serve(mux)
+	} else {
+		e.server = httptest.NewServer(mux)
+	}
 	t.Cleanup(e.server.Close)
 	return e
 }
