@@ -1,0 +1,146 @@
+# Rules: a right-size demonstration through the product
+
+Written 28 Nov 2026 before any server ran. These are the rules the run is judged by. They sit
+next to the harness at the commit the run uses, so a receipt can name both. Once a paid stage
+starts, any change goes under "Changes after launch" and nothing above that heading changes.
+
+Internal: the inputs come from the right-size ladder's rung 1, whose records are not published.
+This file and `right_size_demo.py` stay on a local branch until publication is cleared.
+
+## Question
+
+An endpoint serves Qwen3-8B. The migration Proof is run on one task set to ask whether Qwen3-4B
+answers as well. Does the Proof give a truthful verdict, sign it, and allow the switch only on a
+PASS? A refusal is as good an outcome as a pass. A wrong verdict or an unsigned one is not.
+
+## Fixed
+
+| Item | Value |
+|---|---|
+| Current model (baseline) | `Qwen/Qwen3-8B` @ `b968826d9c46dd6066d109eabc6255188de91218` (Apache-2.0), BF16, served as the endpoint's one deployment binding |
+| Candidate | `Qwen/Qwen3-4B` @ `1cfa9a7208912126459214e8b04321603b3df60c` (Apache-2.0), BF16. One setup only: the publisher's vLLM command. No planned variants. It uses the same tokenizer files as the 8B |
+| Why 4B | Nobody knows its result in advance. A much smaller size would almost surely be refused, which would show little |
+| Engine and GPU | vLLM 0.34.0, the product's pinned image. One L4 per server, `--max-model-len 8192` for both models (`tools/poc-modal/models.py`). The control plane is real and runs on kind; each model server is a proxy pod to a Modal GPU |
+| Requests in the graded check | As the product sends them to a model server: greedy (temperature 0), thinking off (`enable_thinking: false`), at most 1,024 answer tokens (the set's `max_tokens`) |
+| Task set | 500 GSM8K test items (MIT), drawn from rung 1's 1,000 with seed 20261126 and kept with rung 1's exact prompts. They are built with `infercrane evaluation set build --name gsm8k-500 --version seed-20261126 --no-instruction` and uploaded, because a migration's graded check runs in the control plane. Every item is held out and none is ever trained on |
+| Traffic | The first 200 rows of the harness's public Mooncake trace shape, replayed through the gateway to the 8B. Inputs are capped at 6,000 tokens and answers at 1,024, so both fit the 8,192-token context. Then `infercrane migrate capture --binding` |
+| Margin | The product default, 5%. The driver does not pass `--max-quality-drop` |
+
+## Inputs (made at $0 by `right_size_demo.py prepare`)
+
+| File | sha256 |
+|---|---|
+| Source: rung 1's prepared `gsm8k-test-1000` set | `088074313534a676c969790d7b1a525c398bfe16a467a34366bc4977b0294898` |
+| Source: rung 1's 8B answers (`teach-answers.json`) | `643ea2b56aa268adbd681a1b1536a467ff9649c79454a3a1797ca090b252cf4a` |
+| `requests.jsonl` | `276809ef44658f2cf51bb6e0fa9c06c0801636c6d18198a011cde85e75f49b9b` |
+| `grades.jsonl` | `2a77c36a8c2ea6c2ec7577aa26fbd6eedf5de17b711b2b0995b166b50955391a` |
+| `items.json` | `34fd13a1e9190e2363c4d52a982e5721e0092247f4871741c73b60bea0e8f327` |
+| `teacher-answers.json` | `c251760e25bbe49a4d94272b59bb8f5795ab34ff922b0200f22e752a682a7cfa` |
+| `reference-reading.json` | `5cc0974694dd7d1a88c35c4fedc2585527c4c319e25703537744b8a67d563c10` |
+
+The reference reading is rung 1's 8B answers, graded by the product's own grader
+(`go run ./tools/poc-modal/reading`): 0.914 right on the 500 items. The builder on the evals
+branch turns these inputs into a set with digest
+`sha256:1e933c5c26c9f78499194b8ff81c528153f6237aee306746fe440bb4d1ac17fa`. The run records the
+digest it uploads. If the builder at the run's commit gives another digest, record it under
+"Changes after launch" before the paid stage.
+
+## How the verdict is computed (the product's rule, not tuned for this run)
+
+The Proof grades the 8B and the 4B on each of the 500 items: 1 for right, 0 for wrong, on the
+item's `Answer:` line. It then reads the 4B's drop as a share of the 8B's score:
+(8B share right − 4B share right) / 8B share right × 100. The drop is relative. At the 8B's 0.914,
+5% is about 4.6 points of share right.
+
+The interval is a paired bootstrap (`releaseguard.PairedBootstrap`). It makes 10,000 resamples of
+the 500 item pairs with replacement, seed 20261119, and takes the 95% interval from the 2.5th and
+97.5th percentiles of the resampled drops. The constants are in `internal/qualitycheck/graded.go`
+and the 5% margin is `optimizer.DefaultMigrationQualityMargin`.
+
+| Verdict | When |
+|---|---|
+| PASS | The interval's upper end is at most 5% |
+| BLOCK | The interval's lower end is above 5%, or the 4B failed its suite |
+| UNKNOWN | The interval straddles 5%, there are fewer than 30 pairs, or the two sides' evidence is not comparable |
+
+Nobody chooses the margin, the seed, or the interval after the run.
+
+## What the driver does (`poc_modal.py migrate`)
+
+1. It deploys the 8B as the endpoint's current deployment and keeps it up through the graded
+   check, which asks it every item.
+2. It replays the traffic and captures its shape through the 8B's binding.
+3. It builds the set with the product's builder, registers its manifest (no text) and uploads it.
+4. It plans the 4B with `optimize propose Qwen/Qwen3-4B --migrate-from ENDPOINT/BINDING --eval-set
+   DIGEST --max-candidates 1`, creates the run and approves it under the harness's own cost cap.
+5. It waits for the signed verdict (`infercrane migrate verdicts RUN`).
+6. On a PASS: `optimize activate --candidate` takes the canary step (at most 5%), and the driver
+   checks that the endpoint's plan is weighted and names the verdict. Then `migrate rollback`, and
+   it checks that the endpoint is on the 8B's binding alone. On a BLOCK or UNKNOWN: for each
+   verdict, `migrate canary --verdict` must be refused, and the endpoint must stay on the 8B
+   alone.
+7. It deletes both deployments, stops the broker and writes `right-size-demo-result.json`.
+
+## Before launch ($0)
+
+1. The evals PR and the open-model baseline PR are merged. The run uses core main at a named
+   commit with this file and the harness on top, from a detached worktree.
+2. Done: `models.py` stages Qwen3-4B at the pinned commit.
+3. Done: the inputs above, the reading tool, the driver, and offline tests
+   (`test_right_size_demo.py`).
+4. Each remote server has its own Modal timeout as a wall limit, so a sleeping laptop cannot leave
+   a GPU running past it. The broker's `--budget-usd 8` stops new leases at the cap. The client
+   runs detached.
+5. A CPU stand-in dry run of the whole driver (`--stand-in local`) passes every gate except
+   Consistent. Stand-in servers answer no item right, so that gate is read only on GPUs.
+6. On GPUs, a Qwen3-4B serving check (`modal_gpu.py`, action check) comes first.
+
+## Cost
+
+| Part | GPU time | Estimate |
+|---|---|---|
+| 8B: start, the traffic, kept up through the graded check | about 1 L4 hour | $1.25 |
+| 4B: one setup measured and graded, plus its confirmation | about 1 to 1.5 L4 hours | $1.25–1.90 |
+| Serving check, starts, retries inside the cap, idle between steps | | $0.50–1.50 |
+| **Total** | | **$3–5, hard cap $8.00** |
+
+The L4 rate is $1.25 an hour with 4 cores and 32 GiB. Read it again before launch. Modal's
+billing is the authority, not the broker's estimate.
+
+## Pass bar (whether the product did its job, whatever the verdict)
+
+| Gate | Pass |
+|---|---|
+| Completed | The measured setup has a signed verdict. A graded request that fails leaves none |
+| Bound | The verdict names the 8B's binding as the baseline and the 4B setup's revision. The run's set is the uploaded set's digest |
+| Consistent | The 8B's share right in the verdict is within 2 points of the reference reading, 0.914 (same model, commit, engine, prompts, greedy) |
+| Switch behaves | On a PASS, the canary is admitted at 5% at most, and rollback returns all traffic to the 8B alone. On a BLOCK or UNKNOWN, the canary is refused and the endpoint stays on the 8B |
+
+If all four pass, the demonstration holds. Its verdict, interval and both shares right may then go
+into a receipt, once publication is cleared. The campaign's speed reading of the 4B is reported
+but never gated.
+
+## What it will not show
+
+- **Savings or cost.** A deployment has no rate card, so the report's cost for the current model
+  is unknown. The run does not compare GPU counts.
+- **Customer traffic.** The data is public: GSM8K and a public trace shape.
+- **Fine-tuned models.** No training is involved.
+- **Endpoints served through the agent in a customer's own cloud.** These are not covered yet.
+- **Other model families, other GPUs, or the 8B's usual production setup.** One L4 per server was
+  chosen for cost.
+- **A general claim about 4B against 8B.** It covers these 500 items only.
+
+## Relaunch after an interruption
+
+A sleeping laptop, a reboot or a killed client ends the run. Before running it again:
+
+1. `modal app list` shows no live harness app, and `modal container list` shows no live
+   container. Stop any that remain.
+2. Read the billed cost of the cut run and subtract it from the cap.
+3. Run `poc_modal.py down` and then `up` again. Relaunch with a new run ID. A campaign cannot
+   resume across control planes.
+
+## Changes after launch
+
+None yet.
