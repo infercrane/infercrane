@@ -64,13 +64,13 @@ type StudySetup struct {
 // domain.ErrNotFound means a campaign does not exist for the tenant;
 // ErrStudyMismatch that the campaigns do not share a model, a current setup,
 // an objective, and distinct loads.
-func LoadBandStudy(ctx context.Context, store Store, tenant string, campaignIDs []string) (BandStudy, error) {
+func LoadBandStudy(ctx context.Context, store Store, tenant string, campaignIDs []string, options Options) (BandStudy, error) {
 	if len(campaignIDs) < minStudyCampaigns || len(campaignIDs) > maxStudyCampaigns {
 		return BandStudy{}, fmt.Errorf("%w: a band study reads %d to %d campaigns", ErrStudyMismatch, minStudyCampaigns, maxStudyCampaigns)
 	}
 	reports, campaigns := make([]Report, 0, len(campaignIDs)), make([]domain.OptimizationCampaign, 0, len(campaignIDs))
 	for _, id := range campaignIDs {
-		report, err := Load(ctx, store, tenant, id)
+		report, err := Load(ctx, store, tenant, id, options)
 		if err != nil {
 			return BandStudy{}, err
 		}

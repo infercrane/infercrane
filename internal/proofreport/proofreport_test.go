@@ -330,7 +330,7 @@ func TestARequestIsChecked(t *testing.T) {
 // shown" and says why.
 func TestLoadReadsInsideTheTenant(t *testing.T) {
 	records := newStore("tenant-a", goodRun("run-a", 16, 0.30))
-	report, err := Load(t.Context(), records, "tenant-a", Request{CampaignIDs: []string{"run-a"}})
+	report, err := Load(t.Context(), records, "tenant-a", Request{CampaignIDs: []string{"run-a"}}, optimizationreport.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,10 +341,10 @@ func TestLoadReadsInsideTheTenant(t *testing.T) {
 	if run.Saving.MonthlyOutputTokens != nil || run.Saving.State != SavingNotShown {
 		t.Fatalf("saving = %+v", run.Saving)
 	}
-	if _, err = Load(t.Context(), records, "tenant-b", Request{CampaignIDs: []string{"run-a"}}); !errors.Is(err, domain.ErrNotFound) {
+	if _, err = Load(t.Context(), records, "tenant-b", Request{CampaignIDs: []string{"run-a"}}, optimizationreport.Options{}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("other tenant: %v", err)
 	}
-	if _, err = Load(t.Context(), records, "tenant-a", Request{}); !errors.Is(err, ErrInvalidRequest) {
+	if _, err = Load(t.Context(), records, "tenant-a", Request{}, optimizationreport.Options{}); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("empty: %v", err)
 	}
 }

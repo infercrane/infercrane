@@ -10861,7 +10861,7 @@
                         "type": "object"
                       },
                       "hourly_usd_per_replica": {
-                        "description": "Sourced hourly price divided by the quoted maximum replica count; null without a sourced price.",
+                        "description": "Sourced hourly price divided by the quoted maximum replica count; null without a sourced price, or when price_withheld is set.",
                         "type": [
                           "number",
                           "null"
@@ -10883,6 +10883,13 @@
                         "type": "string"
                       },
                       "price_source": {
+                        "type": "string"
+                      },
+                      "price_withheld": {
+                        "description": "hourly_usd_per_replica and price_source are empty. Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise.",
+                        "enum": [
+                          "infercrane_rate"
+                        ],
                         "type": "string"
                       },
                       "provider": {
@@ -10994,7 +11001,7 @@
                         "type": "object"
                       },
                       "hourly_usd_per_replica": {
-                        "description": "Sourced hourly price divided by the quoted maximum replica count; null without a sourced price.",
+                        "description": "Sourced hourly price divided by the quoted maximum replica count; null without a sourced price, or when price_withheld is set.",
                         "type": [
                           "number",
                           "null"
@@ -11016,6 +11023,13 @@
                         "type": "string"
                       },
                       "price_source": {
+                        "type": "string"
+                      },
+                      "price_withheld": {
+                        "description": "hourly_usd_per_replica and price_source are empty. Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise.",
+                        "enum": [
+                          "infercrane_rate"
+                        ],
                         "type": "string"
                       },
                       "provider": {
@@ -11261,6 +11275,13 @@
                     "number",
                     "null"
                   ]
+                },
+                "cost_withheld": {
+                  "description": "cost_per_million_output_tokens is null. Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise.",
+                  "enum": [
+                    "infercrane_rate"
+                  ],
+                  "type": "string"
                 },
                 "error_rate_percent": {
                   "description": "Share of the setup's measured requests that failed, in percent. Null when not recorded.",
@@ -11586,6 +11607,13 @@
                       "number",
                       "null"
                     ]
+                  },
+                  "withheld": {
+                    "description": "The chosen setup's monthly cost and the change against this API are null, since with this API's own cost either would state the rate. Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise.",
+                    "enum": [
+                      "infercrane_rate"
+                    ],
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -11835,6 +11863,13 @@
                     "number",
                     "null"
                   ]
+                },
+                "withheld": {
+                  "description": "A cost value is null and the decision stands. change_percent stays between two setups both at InferCrane's rate. Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise.",
+                  "enum": [
+                    "infercrane_rate"
+                  ],
+                  "type": "string"
                 }
               },
               "required": [
@@ -11950,6 +11985,13 @@
                   "number",
                   "null"
                 ]
+              },
+              "withheld": {
+                "description": "The dollar amounts are null; change_percent and the decision stand when both setups are at InferCrane's rate. Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise.",
+                "enum": [
+                  "infercrane_rate"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -14005,6 +14047,13 @@
                   "null"
                 ]
               },
+              "cost_per_million_change_percent": {
+                "description": "The smallest cost-per-output-token reduction across the verified workloads that state one, in percent; it stands where a price is withheld.",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "headline": {
                 "type": "string"
               },
@@ -14186,7 +14235,7 @@
                                 "type": "object"
                               },
                               "hourly_usd_per_replica": {
-                                "description": "The hourly price of one replica recorded with the measurement: the customer's own compute price, never an InferCrane price. Null when none was recorded.",
+                                "description": "The hourly price of one replica recorded with the measurement, as price_source names it: a price the customer supplied, a provider's list price, or the customer's own account's; never an InferCrane price. Null when none was recorded, or when price_withheld is set.",
                                 "type": [
                                   "number",
                                   "null"
@@ -14202,6 +14251,13 @@
                                 "type": "string"
                               },
                               "price_source": {
+                                "type": "string"
+                              },
+                              "price_withheld": {
+                                "description": "hourly_usd_per_replica and price_source are empty. Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise.",
+                                "enum": [
+                                  "infercrane_rate"
+                                ],
                                 "type": "string"
                               },
                               "provider": {
@@ -14299,7 +14355,7 @@
                                 "type": "object"
                               },
                               "hourly_usd_per_replica": {
-                                "description": "The hourly price of one replica recorded with the measurement: the customer's own compute price, never an InferCrane price. Null when none was recorded.",
+                                "description": "The hourly price of one replica recorded with the measurement, as price_source names it: a price the customer supplied, a provider's list price, or the customer's own account's; never an InferCrane price. Null when none was recorded, or when price_withheld is set.",
                                 "type": [
                                   "number",
                                   "null"
@@ -14315,6 +14371,13 @@
                                 "type": "string"
                               },
                               "price_source": {
+                                "type": "string"
+                              },
+                              "price_withheld": {
+                                "description": "hourly_usd_per_replica and price_source are empty. Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise.",
+                                "enum": [
+                                  "infercrane_rate"
+                                ],
                                 "type": "string"
                               },
                               "provider": {
@@ -14508,6 +14571,13 @@
                               "type": "string"
                             },
                             "unit": {
+                              "type": "string"
+                            },
+                            "withheld": {
+                              "description": "A cost value is null and the decision stands. Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise.",
+                              "enum": [
+                                "infercrane_rate"
+                              ],
                               "type": "string"
                             }
                           },
@@ -14706,6 +14776,13 @@
                               "not_shown",
                               "none",
                               "in_progress"
+                            ],
+                            "type": "string"
+                          },
+                          "withheld": {
+                            "description": "The dollar amounts are null; the percentages and the state stand. Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise.",
+                            "enum": [
+                              "infercrane_rate"
                             ],
                             "type": "string"
                           }
