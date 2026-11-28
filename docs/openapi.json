@@ -3550,7 +3550,7 @@
             "type": "array"
           },
           "expires_at": {
-            "description": "Required for your own content: at most 30 days for a capture, 365 for any other set.",
+            "description": "Required for your own content: at most 30 days for a capture, 365 for any other set, from its creation and from its registration.",
             "format": "date-time",
             "type": "string"
           },
@@ -20857,7 +20857,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Register an evaluation or training set by its manifest: names, counts, digests, licence, and dates, never text; the set stays where you keep it",
+        "summary": "Register an evaluation or training set by its manifest: names, counts, digests, licence, and dates, never text; the set stays where you keep it. The same set rebuilt with new dates returns its first registration",
         "tags": [
           "Data"
         ]

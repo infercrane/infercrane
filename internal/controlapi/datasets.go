@@ -51,17 +51,23 @@ func (a API) registerDataset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	manifest, err := dataset.DecodeManifest(raw, licensereview.Default())
+	if err == nil {
+		// Retention counts from the control plane's clock, not from the
+		// creation time the manifest states.
+		err = manifest.CheckRegistration(a.now())
+	}
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_dataset_manifest", err.Error())
 		return
 	}
 	canonical, err := json.Marshal(manifest)
-	if err != nil {
+	identity, identityErr := manifest.Identity()
+	if err != nil || identityErr != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "the dataset manifest could not be stored")
 		return
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	item := domain.Dataset{TenantID: actor.TenantID, ContentDigest: manifest.ContentDigest, Name: manifest.Name, Kind: string(manifest.Kind), Records: manifest.Records, Manifest: canonical, CreatedBy: actor.Name}
+	item := domain.Dataset{TenantID: actor.TenantID, ContentDigest: manifest.ContentDigest, Name: manifest.Name, Kind: string(manifest.Kind), Records: manifest.Records, Manifest: canonical, ManifestDigest: identity, CreatedBy: actor.Name}
 	if !manifest.ExpiresAt.IsZero() {
 		expires := manifest.ExpiresAt.UTC()
 		item.ExpiresAt = &expires

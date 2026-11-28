@@ -13,9 +13,11 @@ import (
 const datasetColumns = `d.id,d.tenant_id,d.content_digest,d.name,d.kind,d.records,d.manifest_json,d.manifest_digest,d.expires_at,d.created_by,d.created_at,
 	EXISTS(SELECT 1 FROM quality_eval_sets q WHERE q.tenant_id=d.tenant_id AND q.digest=d.content_digest)`
 
-// RecordDataset registers a set by its validated manifest. Registering the
-// same manifest again returns the existing record; a different manifest for
-// the same content is a conflict.
+// RecordDataset registers a set by its validated manifest. ManifestDigest,
+// when the caller sets it, is the manifest's identity without its dates
+// (dataset.Manifest.Identity); otherwise it is the manifest's sha256.
+// Registering the same manifest again returns the existing record; a
+// different manifest for the same content is a conflict.
 func (s *Store) RecordDataset(ctx context.Context, item domain.Dataset) (domain.Dataset, bool, error) {
 	if item.TenantID == "" {
 		item.TenantID = "global"
@@ -23,8 +25,10 @@ func (s *Store) RecordDataset(ctx context.Context, item domain.Dataset) (domain.
 	if item.ContentDigest == "" || item.Name == "" || item.Kind == "" || item.Records < 1 || len(item.Manifest) == 0 {
 		return domain.Dataset{}, false, errors.New("a dataset needs its content digest, name, kind, records, and manifest")
 	}
-	sum := sha256.Sum256(item.Manifest)
-	item.ManifestDigest = "sha256:" + hex.EncodeToString(sum[:])
+	if item.ManifestDigest == "" {
+		sum := sha256.Sum256(item.Manifest)
+		item.ManifestDigest = "sha256:" + hex.EncodeToString(sum[:])
+	}
 	id, err := newID()
 	if err != nil {
 		return domain.Dataset{}, false, err

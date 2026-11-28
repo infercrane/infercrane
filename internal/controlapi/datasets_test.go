@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/infercrane/infercrane/internal/authz"
 	"github.com/infercrane/infercrane/internal/domain"
 )
 
@@ -24,8 +25,10 @@ type datasetFakeStore struct {
 func (s *datasetFakeStore) RecordDataset(_ context.Context, item domain.Dataset) (domain.Dataset, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sum := sha256.Sum256(item.Manifest)
-	item.ManifestDigest = "sha256:" + hex.EncodeToString(sum[:])
+	if item.ManifestDigest == "" {
+		sum := sha256.Sum256(item.Manifest)
+		item.ManifestDigest = "sha256:" + hex.EncodeToString(sum[:])
+	}
 	key := item.TenantID + "|" + item.ContentDigest
 	if stored, ok := s.items[key]; ok {
 		if stored.ManifestDigest != item.ManifestDigest {
@@ -82,9 +85,13 @@ func datasetCall(t *testing.T, api API, method, path, body string) *httptest.Res
 const taskDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
 func taskSetManifest(expires string) string {
+	return datedTaskSetManifest("2026-11-28T09:00:00Z", expires)
+}
+
+func datedTaskSetManifest(created, expires string) string {
 	return `{"schema":"infercrane.dev/dataset/v1","name":"support-tasks","version":"2026-11-28","kind":"task_set","source":"customer_file","uses":["evaluation"],
 		"location":{"kind":"agent-local","uri":"local:support-tasks"},"content_digest":"` + taskDigest + `","records":120,"bytes":40960,
-		"license":{"spdx":"LicenseRef-Customer-Owned"},"authorship":{"written_by":"people"},"created_at":"2026-11-28T09:00:00Z","expires_at":"` + expires + `"}`
+		"license":{"spdx":"LicenseRef-Customer-Owned"},"authorship":{"written_by":"people"},"created_at":"` + created + `","expires_at":"` + expires + `"}`
 }
 
 func TestDatasetsAreRegisteredByManifestOnly(t *testing.T) {
@@ -120,7 +127,15 @@ func TestDatasetsAreRegisteredByManifestOnly(t *testing.T) {
 	if again.Code != http.StatusOK || !strings.Contains(again.Body.String(), `"created":false`) {
 		t.Fatalf("register again: %d %s", again.Code, again.Body.String())
 	}
-	if conflict := datasetCall(t, api, http.MethodPost, "/api/v1/datasets", taskSetManifest("2027-01-26T09:00:00Z")); conflict.Code != http.StatusConflict {
+	// The same set rebuilt an hour later has new dates: it is the first
+	// registration, which keeps its expiry.
+	rebuilt := datasetCall(t, api, http.MethodPost, "/api/v1/datasets", datedTaskSetManifest("2026-11-28T10:00:00Z", "2027-01-26T10:00:00Z"))
+	if rebuilt.Code != http.StatusOK || !strings.Contains(rebuilt.Body.String(), `"created":false`) || !strings.Contains(rebuilt.Body.String(), `"expires_at":"2027-02-26T09:00:00Z"`) {
+		t.Fatalf("register a rebuilt set: %d %s", rebuilt.Code, rebuilt.Body.String())
+	}
+	moved := strings.Replace(taskSetManifest("2027-02-26T09:00:00Z"), "local:support-tasks", "s3://acme-ml/support-tasks", 1)
+	moved = strings.Replace(moved, `"kind":"agent-local"`, `"kind":"customer-bucket"`, 1)
+	if conflict := datasetCall(t, api, http.MethodPost, "/api/v1/datasets", moved); conflict.Code != http.StatusConflict {
 		t.Fatalf("another manifest for the same content: %d %s", conflict.Code, conflict.Body.String())
 	}
 
@@ -130,6 +145,12 @@ func TestDatasetsAreRegisteredByManifestOnly(t *testing.T) {
 		"kept longer than year": taskSetManifest("2028-02-26T09:00:00Z"),
 		"evaluation set trains": strings.Replace(taskSetManifest("2027-02-26T09:00:00Z"), `"uses":["evaluation"]`, `"uses":["training"]`, 1),
 		"not json":              "prompts",
+		// Retention counts from the control plane's clock (12:00 on 28 Nov).
+		"made in the future":        datedTaskSetManifest("2099-01-01T00:00:00Z", "2099-03-01T00:00:00Z"),
+		"already expired":           datedTaskSetManifest("2001-01-01T00:00:00Z", "2001-12-01T00:00:00Z"),
+		"a year from a clock ahead": datedTaskSetManifest("2026-11-28T12:04:00Z", "2027-11-28T12:04:00Z"),
+		"text in a bucket path": strings.Replace(strings.Replace(taskSetManifest("2027-02-26T09:00:00Z"), `"kind":"agent-local"`, `"kind":"customer-bucket"`, 1),
+			"local:support-tasks", "s3://acme-ml/"+strings.Repeat("TXkgaW52b2ljZSBzaG93cyB0d28gY2hhcmdlcy4", 14)+"/set.json", 1),
 	} {
 		if response := datasetCall(t, api, http.MethodPost, "/api/v1/datasets", body); response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), "invalid_dataset_manifest") {
 			t.Errorf("%s: %d %s", name, response.Code, response.Body.String())
@@ -168,5 +189,37 @@ func TestDatasetsAreRegisteredByManifestOnly(t *testing.T) {
 	}
 	if response := datasetCall(t, unconfigured, http.MethodGet, "/api/v1/datasets", ""); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"data":[]`) {
 		t.Fatalf("no dataset store lists nothing: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestAViewerReadsOnlyItsTenantsDatasetsAndChangesNone(t *testing.T) {
+	viewer := domain.Principal{ID: "viewer-b", TenantID: "tenant-b", Name: "viewer", Role: string(authz.Viewer), Kind: "api_key", Scopes: authz.DefaultScopeNames(authz.Viewer)}
+	store := &datasetFakeStore{fakeStore: &fakeStore{principal: viewer}, items: map[string]domain.Dataset{}}
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	api := API{Store: store, Authenticator: store.fakeStore, APIKey: "secret", Now: func() time.Time { return now }}
+	if created := datasetCall(t, api, http.MethodPost, "/api/v1/datasets", taskSetManifest("2027-02-26T09:00:00Z")); created.Code != http.StatusCreated {
+		t.Fatalf("the admin registers a set in its tenant: %d %s", created.Code, created.Body.String())
+	}
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer viewer-token")
+		response := httptest.NewRecorder()
+		api.Handler().ServeHTTP(response, request)
+		return response
+	}
+	if response := call(http.MethodPost, "/api/v1/datasets", taskSetManifest("2027-02-26T09:00:00Z")); response.Code != http.StatusForbidden {
+		t.Fatalf("a viewer registered a set: %d %s", response.Code, response.Body.String())
+	}
+	if response := call(http.MethodDelete, "/api/v1/datasets/"+taskDigest, ""); response.Code != http.StatusForbidden {
+		t.Fatalf("a viewer deleted a set: %d %s", response.Code, response.Body.String())
+	}
+	if response := call(http.MethodGet, "/api/v1/datasets", ""); response.Code != http.StatusOK || strings.Contains(response.Body.String(), taskDigest) {
+		t.Fatalf("a viewer in another tenant listed it: %d %s", response.Code, response.Body.String())
+	}
+	if response := call(http.MethodGet, "/api/v1/datasets/"+taskDigest, ""); response.Code != http.StatusNotFound {
+		t.Fatalf("a viewer in another tenant read it: %d %s", response.Code, response.Body.String())
+	}
+	if len(store.items) != 1 {
+		t.Fatalf("items = %d", len(store.items))
 	}
 }

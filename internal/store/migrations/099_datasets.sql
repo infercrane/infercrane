@@ -2,9 +2,11 @@
 -- (internal/dataset). A manifest holds names, counts, digests, a licence,
 -- and dates, never text: the sets themselves stay in the customer's
 -- environment, beside their agent, on their volume, or in their bucket.
--- manifest_digest is the sha256 of the stored manifest, so registering a
--- different manifest for the same content is refused instead of replacing
--- the first.
+-- manifest_digest is the sha256 of the manifest without its creation and
+-- expiry times: the same set rebuilt registers as its first registration,
+-- and a different manifest for the same content is refused instead of
+-- replacing the first. Retention counts from created_at, the control
+-- plane's time at registration.
 CREATE TABLE datasets (
     id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

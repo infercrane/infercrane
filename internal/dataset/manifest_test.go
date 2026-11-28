@@ -241,3 +241,85 @@ func TestDecodeManifestHoldsNoText(t *testing.T) {
 		t.Fatalf("an open dataset without expiry must not write a zero expiry: %s", open)
 	}
 }
+
+func TestLocationsAndLicenceURLsCannotCarryText(t *testing.T) {
+	reviewed := licensereview.Default()
+	atLimit := capturedPrompts()
+	atLimit.Location.URI = "s3://acme-ml/" + strings.Repeat("a", MaxLocationBytes-len("s3://acme-ml/"))
+	if err := atLimit.Validate(reviewed); err != nil {
+		t.Fatalf("a bucket path of %d characters: %v", MaxLocationBytes, err)
+	}
+	over := capturedPrompts()
+	over.Location.URI = atLimit.Location.URI + "b"
+	if err := over.Validate(reviewed); err == nil || !strings.Contains(err.Error(), "at most 512 characters") {
+		t.Fatalf("a bucket path over the limit: %v", err)
+	}
+	for name, source := range map[string]string{
+		"user":        "https://reader:secret@huggingface.co/datasets/openai/gsm8k",
+		"query":       "https://huggingface.co/datasets/openai/gsm8k?note=My+invoice+shows+two+charges",
+		"empty query": "https://huggingface.co/datasets/openai/gsm8k?",
+		"too long":    "https://huggingface.co/" + strings.Repeat("x", MaxLocationBytes),
+	} {
+		manifest := openGSM8K()
+		manifest.License.Source = source
+		if err := manifest.Validate(reviewed); err == nil || !strings.Contains(err.Error(), "without a user or a query") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestRegistrationCountsRetentionFromTheControlPlanesClock(t *testing.T) {
+	now := created.Add(2 * time.Hour)
+	kept := capturedPrompts()
+	capture := capturedPrompts()
+	capture.Kind, capture.ExpiresAt, capture.DerivedFrom = KindCapture, created.Add(30*24*time.Hour), nil
+	if err := kept.CheckRegistration(now); err != nil {
+		t.Fatal(err)
+	}
+	if err := capture.CheckRegistration(now); err != nil {
+		t.Fatal(err)
+	}
+	future := capturedPrompts()
+	future.CreatedAt, future.ExpiresAt = now.Add(10*time.Minute), now.Add(20*24*time.Hour)
+	expired := capturedPrompts()
+	expired.CreatedAt, expired.ExpiresAt = now.Add(-400*24*time.Hour), now.Add(-40*24*time.Hour)
+	ahead := capture
+	ahead.CreatedAt, ahead.ExpiresAt = now.Add(4*time.Minute), now.Add(4*time.Minute+30*24*time.Hour)
+	for name, test := range map[string]struct {
+		manifest Manifest
+		want     string
+	}{
+		"made after now":                       {future, "made after the control plane's time"},
+		"already expired":                      {expired, "already expired"},
+		"a capture 30 days from a clock ahead": {ahead, "at most 30 days from its registration"},
+	} {
+		if err := test.manifest.CheckRegistration(now); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	open := openGSM8K()
+	if err := open.CheckRegistration(now); err != nil {
+		t.Fatalf("an open dataset has no customer retention: %v", err)
+	}
+}
+
+func TestARebuiltManifestHasTheSameIdentity(t *testing.T) {
+	first := capturedPrompts()
+	rebuilt := capturedPrompts()
+	rebuilt.CreatedAt, rebuilt.ExpiresAt = created.Add(time.Hour), created.Add(60*24*time.Hour)
+	moved := capturedPrompts()
+	moved.Location.URI += "-v2"
+	identity := func(m Manifest) string {
+		value, err := m.Identity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	if identity(first) != identity(rebuilt) || identity(first) == identity(moved) || !strings.HasPrefix(identity(first), "sha256:") {
+		t.Fatalf("identities: %s %s %s", identity(first), identity(rebuilt), identity(moved))
+	}
+	if first.CreatedAt.IsZero() {
+		t.Fatal("Identity must not change the manifest it reads")
+	}
+}

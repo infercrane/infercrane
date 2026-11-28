@@ -40,6 +40,24 @@ func TestDatasetsAreRegisteredByManifestPerTenant(t *testing.T) {
 	if _, _, err = s.RecordDataset(ctx, changed); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("another manifest for the same content: %v", err)
 	}
+	// The caller's identity digest (the manifest without its dates) decides
+	// whether a rebuilt set is the same registration; the first one stays.
+	identity := "sha256:" + strings.Repeat("c", 64)
+	otherDigest := qualitycheck.Digest([]byte(string(body) + " "))
+	first := domain.Dataset{TenantID: "global", ContentDigest: otherDigest, Name: "own-tasks", Kind: "task_set", Records: 2, Manifest: manifest, ManifestDigest: identity, CreatedBy: "operator", ExpiresAt: &expires}
+	if registered, created, err := s.RecordDataset(ctx, first); err != nil || !created || registered.ManifestDigest != identity {
+		t.Fatalf("with an identity: %+v created=%t err=%v", registered, created, err)
+	}
+	rebuilt := first
+	rebuilt.Manifest = json.RawMessage(`{"schema":"infercrane.dev/dataset/v1","name":"own-tasks","created_at":"2026-11-28T10:00:00Z"}`)
+	later := expires.Add(24 * time.Hour)
+	rebuilt.ExpiresAt = &later
+	if registered, created, err := s.RecordDataset(ctx, rebuilt); err != nil || created || !registered.ExpiresAt.Equal(expires) {
+		t.Fatalf("a rebuilt set: %+v created=%t err=%v", registered, created, err)
+	}
+	if err = s.DeleteDataset(ctx, "global", otherDigest); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err = s.RecordQualityEvalSet(ctx, "global", "operator", body); err != nil {
 		t.Fatal(err)
 	}

@@ -151,7 +151,7 @@ var Routes = []Route{
 	{"POST", "/deployments/{name}/quality-evidence", "attachQualityEvidence", "Release evidence", "Attach signed aggregate semantic quality evidence to an immutable revision", "SignedEvidenceEnvelope", "Object", 201, true},
 	{"POST", "/quality/eval-sets", "uploadQualityEvalSet", "Release evidence", "Upload a customer eval set for the built-in answer check; it is addressed by the SHA-256 digest of the exact bytes", "QualityEvalSetUpload", "QualityEvalSetEnvelope", 201, false},
 	{"GET", "/quality/eval-sets/{digest}", "getQualityEvalSet", "Release evidence", "Inspect an uploaded eval set without its prompts", "", "QualityEvalSetEnvelope", 200, false},
-	{"POST", "/datasets", "registerDataset", "Data", "Register an evaluation or training set by its manifest: names, counts, digests, licence, and dates, never text; the set stays where you keep it", "DatasetManifest", "DatasetEnvelope", 201, false},
+	{"POST", "/datasets", "registerDataset", "Data", "Register an evaluation or training set by its manifest: names, counts, digests, licence, and dates, never text; the set stays where you keep it. The same set rebuilt with new dates returns its first registration", "DatasetManifest", "DatasetEnvelope", 201, false},
 	{"GET", "/datasets", "listDatasets", "Data", "List registered evaluation and training sets, newest first", "", "DatasetList", 200, false},
 	{"GET", "/datasets/{digest}", "getDataset", "Data", "Inspect a registered set's manifest", "", "DatasetEnvelope", 200, false},
 	{"DELETE", "/datasets/{digest}", "deleteDataset", "Data", "Delete a set's registration; its files are deleted where they live", "", "Empty", 204, false},
@@ -1411,7 +1411,7 @@ func datasetManifestSchema() map[string]any {
 				"endpoint": map[string]any{"type": "string"}, "capture_id": map[string]any{"type": "string"}, "turned_on_at": map[string]any{"type": "string", "format": "date-time"}, "sample_rate": map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 1},
 			}},
 			"created_at":   map[string]any{"type": "string", "format": "date-time"},
-			"expires_at":   map[string]any{"type": "string", "format": "date-time", "description": "Required for your own content: at most 30 days for a capture, 365 for any other set."},
+			"expires_at":   map[string]any{"type": "string", "format": "date-time", "description": "Required for your own content: at most 30 days for a capture, 365 for any other set, from its creation and from its registration."},
 			"derived_from": map[string]any{"type": "array", "maxItems": 16, "items": digest},
 		}}
 }

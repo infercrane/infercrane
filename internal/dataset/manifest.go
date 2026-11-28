@@ -11,6 +11,8 @@ package dataset
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,7 +99,8 @@ const (
 // usually restrict training another model on it.
 const TermsClosedAPI = "closed-api"
 
-// Retention limits from creation.
+// Retention limits: from the creation time a manifest states, and from its
+// registration with the control plane (CheckRegistration).
 const (
 	MaxCaptureRetention = 30 * 24 * time.Hour
 	MaxKeptRetention    = 365 * 24 * time.Hour
@@ -105,6 +108,14 @@ const (
 
 // MaxRecords bounds a set's record count.
 const MaxRecords = 10_000_000
+
+// MaxLocationBytes bounds a location or a licence URL, so that neither can
+// carry a set's text.
+const MaxLocationBytes = 512
+
+// MaxClockSkew is how far a manifest's creation time may run ahead of the
+// control plane's clock.
+const MaxClockSkew = 5 * time.Minute
 
 var (
 	namePattern     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$`)
@@ -238,6 +249,46 @@ func (m Manifest) Validate(reviewed licensereview.Registry) error {
 	}
 }
 
+// Identity is the sha256 of the manifest without its creation and expiry
+// times. A set rebuilt from the same files has the same identity, so the
+// control plane returns its first registration instead of refusing it.
+func (m Manifest) Identity() (string, error) {
+	m.CreatedAt, m.ExpiresAt = time.Time{}, time.Time{}
+	body, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(body)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// CheckRegistration checks a manifest's dates against the control plane's
+// clock when it is registered: retention counts from now, never from the
+// creation time the manifest states. It was made no later than now, it has
+// not expired, and the customer's content expires within its limit from now.
+func (m Manifest) CheckRegistration(now time.Time) error {
+	if m.CreatedAt.After(now.Add(MaxClockSkew)) {
+		return fmt.Errorf("dataset %s was made after the control plane's time; check the clock where it was built", m.Name)
+	}
+	if !m.ExpiresAt.IsZero() && !m.ExpiresAt.After(now) {
+		return fmt.Errorf("dataset %s has already expired", m.Name)
+	}
+	if m.Source == SourceOpen {
+		return nil
+	}
+	if limit := m.retentionLimit(); m.ExpiresAt.Sub(now) > limit {
+		return fmt.Errorf("dataset %s: a %s may be kept at most %d days from its registration", m.Name, m.Kind, int(limit.Hours()/24))
+	}
+	return nil
+}
+
+func (m Manifest) retentionLimit() time.Duration {
+	if m.Kind == KindCapture {
+		return MaxCaptureRetention
+	}
+	return MaxKeptRetention
+}
+
 func (m Manifest) validateUses() error {
 	if !slices.Contains([]Kind{KindCapture, KindPrompts, KindPairs, KindGraded, KindTask}, m.Kind) {
 		return fmt.Errorf("dataset %s has an unknown kind %q", m.Name, m.Kind)
@@ -270,11 +321,7 @@ func (m Manifest) validateCustomerContent() error {
 	if m.ExpiresAt.IsZero() {
 		return fmt.Errorf("dataset %s: the customer's content needs an expiry", m.Name)
 	}
-	limit := MaxKeptRetention
-	if m.Kind == KindCapture {
-		limit = MaxCaptureRetention
-	}
-	if m.ExpiresAt.Sub(m.CreatedAt) > limit {
+	if limit := m.retentionLimit(); m.ExpiresAt.Sub(m.CreatedAt) > limit {
 		return fmt.Errorf("dataset %s: a %s may be kept at most %d days", m.Name, m.Kind, int(limit.Hours()/24))
 	}
 	if m.trains() {
@@ -321,8 +368,8 @@ func (m Manifest) validateOpenDataset(reviewed licensereview.Registry) error {
 		return fmt.Errorf("dataset %s: an open dataset names its Hugging Face origin pinned to a 40-character commit", m.Name)
 	}
 	source, err := url.Parse(m.License.Source)
-	if err != nil || source.Scheme != "https" || source.Host == "" || len(m.License.Source) > 512 {
-		return fmt.Errorf("dataset %s: an open dataset's licence names the https URL it was read from", m.Name)
+	if err != nil || source.Scheme != "https" || source.Host == "" || source.User != nil || source.RawQuery != "" || source.ForceQuery || len(m.License.Source) > MaxLocationBytes {
+		return fmt.Errorf("dataset %s: an open dataset's licence names the https URL it was read from, without a user or a query, in at most %d characters", m.Name, MaxLocationBytes)
 	}
 	if _, err := time.Parse(time.DateOnly, m.License.ReadOn); err != nil {
 		return fmt.Errorf("dataset %s: an open dataset's licence names the date it was read (YYYY-MM-DD)", m.Name)
@@ -353,15 +400,15 @@ func (l Location) validate() error {
 	}
 	switch l.Kind {
 	case LocationVolume:
-		if len(l.URI) <= 512 && volumePattern.MatchString(l.URI) && !slices.ContainsFunc(strings.Split(l.URI, "/"), func(part string) bool { return part == "." || part == ".." }) {
+		if len(l.URI) <= MaxLocationBytes && volumePattern.MatchString(l.URI) && !slices.ContainsFunc(strings.Split(l.URI, "/"), func(part string) bool { return part == "." || part == ".." }) {
 			return nil
 		}
 		return errors.New("a volume location is pvc://NAMESPACE/CLAIM/PATH")
 	case LocationBucket:
-		if _, ok := modelimport.Source(l.URI); ok {
+		if _, ok := modelimport.Source(l.URI); ok && len(l.URI) <= MaxLocationBytes {
 			return nil
 		}
-		return errors.New("a bucket location is an s3:// or gs:// path")
+		return fmt.Errorf("a bucket location is an s3:// or gs:// path of at most %d characters", MaxLocationBytes)
 	case LocationAgentLocal:
 		if localPattern.MatchString(l.URI) {
 			return nil
