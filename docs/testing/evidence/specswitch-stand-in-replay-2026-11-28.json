@@ -5,14 +5,14 @@
       "policy": "throughput",
       "awake": "drafts-3",
       "want": "drafts-3",
-      "adaptive_output_tokens_per_second": 2784.0320986566953,
+      "adaptive_output_tokens_per_second": 2770.2555426750496,
       "fixed_output_tokens_per_second": {
-        "drafts-0": 1738.2271052661818,
-        "drafts-1": 2491.4585999022297,
-        "drafts-3": 2789.3612117691837
+        "drafts-0": 1722.3673383095954,
+        "drafts-1": 2562.155533338674,
+        "drafts-3": 2770.237311604948
       },
       "best_fixed": "drafts-3",
-      "share_of_best": 0.9980894861913175,
+      "share_of_best": 1.000006581049943,
       "failed": 0,
       "swaps_in_window": 0,
       "swaps_in_warm_up": 0,
@@ -25,14 +25,14 @@
       "policy": "throughput",
       "awake": "drafts-1",
       "want": "drafts-1",
-      "adaptive_output_tokens_per_second": 3571.796978546105,
+      "adaptive_output_tokens_per_second": 3616.6873816334455,
       "fixed_output_tokens_per_second": {
-        "drafts-0": 2697.9939937271242,
-        "drafts-1": 3545.604243400916,
-        "drafts-3": 3436.9422318745737
+        "drafts-0": 2757.7432212876993,
+        "drafts-1": 3600.053438405437,
+        "drafts-3": 3463.6437490133885
       },
       "best_fixed": "drafts-1",
-      "share_of_best": 1.0073873826143849,
+      "share_of_best": 1.0046204711992763,
       "failed": 0,
       "swaps_in_window": 0,
       "swaps_in_warm_up": 1,
@@ -45,14 +45,14 @@
       "policy": "throughput",
       "awake": "drafts-1",
       "want": "drafts-1",
-      "adaptive_output_tokens_per_second": 4040.5075985350168,
+      "adaptive_output_tokens_per_second": 4131.387436170895,
       "fixed_output_tokens_per_second": {
-        "drafts-0": 3382.894204780386,
-        "drafts-1": 4033.3705922721947,
-        "drafts-3": 3344.3886213152027
+        "drafts-0": 3374.5068909075953,
+        "drafts-1": 4026.522092239803,
+        "drafts-3": 3369.5351876724667
       },
       "best_fixed": "drafts-1",
-      "share_of_best": 1.001769489338891,
+      "share_of_best": 1.02604365294138,
       "failed": 0,
       "swaps_in_window": 0,
       "swaps_in_warm_up": 0,
@@ -65,14 +65,14 @@
       "policy": "throughput",
       "awake": "drafts-1",
       "want": "drafts-1",
-      "adaptive_output_tokens_per_second": 4195.051000236522,
+      "adaptive_output_tokens_per_second": 4264.017680949372,
       "fixed_output_tokens_per_second": {
-        "drafts-0": 3619.788743971969,
-        "drafts-1": 4194.262943136433,
-        "drafts-3": 3244.393435063323
+        "drafts-0": 3632.5411269438337,
+        "drafts-1": 4180.263189617458,
+        "drafts-3": 3274.551367957787
       },
       "best_fixed": "drafts-1",
-      "share_of_best": 1.0001878892932496,
+      "share_of_best": 1.0200356981206198,
       "failed": 0,
       "swaps_in_window": 0,
       "swaps_in_warm_up": 0,
@@ -85,14 +85,14 @@
       "policy": "useful-output",
       "awake": "drafts-0",
       "want": "drafts-0",
-      "adaptive_output_tokens_per_second": 3730.045548655942,
+      "adaptive_output_tokens_per_second": 3837.956782319119,
       "fixed_output_tokens_per_second": {
-        "drafts-0": 3619.788743971969,
-        "drafts-1": 4194.262943136433,
-        "drafts-3": 3244.393435063323
+        "drafts-0": 3632.5411269438337,
+        "drafts-1": 4180.263189617458,
+        "drafts-3": 3274.551367957787
       },
       "best_fixed": "drafts-1",
-      "share_of_best": 0.8893208650067721,
+      "share_of_best": 0.9181136708931324,
       "failed": 0,
       "swaps_in_window": 0,
       "swaps_in_warm_up": 1,
@@ -105,18 +105,18 @@
       "policy": "useful-output",
       "awake": "drafts-3",
       "want": "drafts-3",
-      "adaptive_output_tokens_per_second": 2776.8526598814183,
+      "adaptive_output_tokens_per_second": 2779.304055290684,
       "fixed_output_tokens_per_second": {
-        "drafts-0": 1738.2271052661818,
-        "drafts-1": 2491.4585999022297,
-        "drafts-3": 2789.3612117691837
+        "drafts-0": 1722.3673383095954,
+        "drafts-1": 2562.155533338674,
+        "drafts-3": 2770.237311604948
       },
       "best_fixed": "drafts-3",
-      "share_of_best": 0.9955156213419087,
+      "share_of_best": 1.003272912269196,
       "failed": 0,
       "swaps_in_window": 0,
       "swaps_in_warm_up": 1,
-      "warm_up_seconds_real": 45,
+      "warm_up_seconds_real": 150,
       "window_seconds_real": 50,
       "requests_to_sleeping_engines": 0
     }
@@ -157,9 +157,14 @@
       "load": 64,
       "policy": "throughput",
       "result": "swapped",
-      "start": "2026-11-26T04:38:21.15594+01:00",
-      "drain_seconds": 0.093781458,
-      "swap_seconds": 0.219004583
+      "start": "2000-01-01T01:00:20.865+01:00",
+      "drain_seconds": 0.094735736,
+      "swap_seconds": 0.21489967,
+      "sleep_seconds": 0.06,
+      "wake_seconds": 0.06,
+      "wake_weights_seconds": 0.03,
+      "wake_cache_seconds": 0.03,
+      "first_token_seconds": 0.000163934
     },
     {
       "from": "drafts-1",
@@ -167,9 +172,14 @@
       "load": 128,
       "policy": "useful-output",
       "result": "swapped",
-      "start": "2026-11-26T04:38:25.94644+01:00",
-      "drain_seconds": 0.140047,
-      "swap_seconds": 0.267903583
+      "start": "2000-01-01T01:00:25.66+01:00",
+      "drain_seconds": 0.11585616,
+      "swap_seconds": 0.236107732,
+      "sleep_seconds": 0.06,
+      "wake_seconds": 0.06,
+      "wake_weights_seconds": 0.03,
+      "wake_cache_seconds": 0.03,
+      "first_token_seconds": 0.000251572
     },
     {
       "from": "drafts-0",
@@ -177,19 +187,24 @@
       "load": 32,
       "policy": "useful-output",
       "result": "swapped",
-      "start": "2026-11-26T04:38:27.931931+01:00",
-      "drain_seconds": 0.052711542,
-      "swap_seconds": 0.179463042
+      "start": "2000-01-01T01:00:29.645+01:00",
+      "drain_seconds": 0.100666009,
+      "swap_seconds": 0.220797587,
+      "sleep_seconds": 0.06,
+      "wake_seconds": 0.06,
+      "wake_weights_seconds": 0.03,
+      "wake_cache_seconds": 0.03,
+      "first_token_seconds": 0.000131578
     }
   ],
   "timing_real": {
     "sample": "250ms",
     "smooth": "2s",
     "raise_after": "3s",
-    "lower_after": "20s",
-    "min_dwell": "10s",
+    "lower_after": "2m0s",
+    "min_dwell": "1m0s",
     "drain_timeout": "1m0s",
     "wake_timeout": "2m0s"
   },
-  "what": "Stand-in engines with the H100 map's short-chat speeds and cache rooms (Qwen3.8-27B-FP8, vLLM 0.34.0 medians), time-compressed 50x; the switch against each engine alone. Not a measurement of any GPU."
+  "what": "Stand-in engines with the H100 map's short-chat speeds and cache rooms (Qwen3.8-27B-FP8, vLLM 0.34.0 medians), time-compressed 50x, on a fake clock (testing/synctest) and an in-memory network; the switch against each engine alone. Not a measurement of any GPU."
 }

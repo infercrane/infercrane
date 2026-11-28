@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -20,6 +21,13 @@ import (
 // map's by construction; it shows that the switch reaches the band winner's
 // output in every band, swaps inside the warm-up, drops no request and never
 // sends one to a sleeping engine.
+//
+// Both stand-in tests run in a synctest bubble on an in-memory network
+// (memNetwork): every wait, the engines' service times, the switch's sampling
+// and the windows' clocks are on the bubble's fake clock, which moves only
+// when every goroutine waits on it. On real sockets and the real clock, the
+// load of a parallel test run changed what the replay measured, and it failed
+// its 90% bar with no change in the switch's behaviour.
 
 const (
 	replayScale     = 50.0 // stand-in seconds run 50 times faster than real ones
@@ -27,10 +35,6 @@ const (
 	replayRoomThree = 58   // requests the map's 3-draft server ran at once
 	replayRoomOne   = 111  // and the 1-draft server
 )
-
-// replayClient keeps a connection per worker, so a run of tens of thousands
-// of requests does not exhaust the host's ports.
-var replayClient = &http.Client{Transport: &http.Transport{MaxIdleConns: 1024, MaxIdleConnsPerHost: 1024}}
 
 type replayRequest struct {
 	start, end time.Time
@@ -44,7 +48,8 @@ type replayRequest struct {
 // replayDriver holds a closed loop: each worker sends its next request when
 // its last answer ends.
 type replayDriver struct {
-	url string
+	url    string
+	client *http.Client
 
 	mu       sync.Mutex
 	requests []replayRequest
@@ -73,7 +78,7 @@ func (d *replayDriver) loop(ctx context.Context) {
 		start := time.Now()
 		request, _ := http.NewRequestWithContext(ctx, http.MethodPost, d.url+"/v1/chat/completions", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
-		response, err := replayClient.Do(request)
+		response, err := d.client.Do(request)
 		row := replayRequest{start: start, tokens: replayTokens}
 		if err == nil {
 			var answer struct {
@@ -141,11 +146,11 @@ func (d *replayDriver) windowWithin(from, to time.Time, limit time.Duration) (fl
 
 type replayEngines struct{ three, one, none *fakeEngine }
 
-func newReplayEngines(t *testing.T) replayEngines {
+func newReplayEngines(t *testing.T, network *memNetwork) replayEngines {
 	engines := replayEngines{
-		three: newFakeEngine(t, "drafts-3", 3, replayRoomThree, mapSpeed(3)),
-		one:   newFakeEngine(t, "drafts-1", 1, replayRoomOne, mapSpeed(1)),
-		none:  newFakeEngine(t, "drafts-0", 0, 0, mapSpeed(0)),
+		three: newFakeEngineOn(t, network, "drafts-3", 3, replayRoomThree, mapSpeed(3)),
+		one:   newFakeEngineOn(t, network, "drafts-1", 1, replayRoomOne, mapSpeed(1)),
+		none:  newFakeEngineOn(t, network, "drafts-0", 0, 0, mapSpeed(0)),
 	}
 	for _, engine := range []*fakeEngine{engines.three, engines.one, engines.none} {
 		engine.tokens, engine.scale = replayTokens, replayScale
@@ -192,8 +197,13 @@ type replayCell struct {
 
 func TestStandInReplayReachesTheBandWinnerInEveryBand(t *testing.T) {
 	if testing.Short() {
-		t.Skip("the stand-in replay runs about half a minute")
+		t.Skip("the stand-in replay sends tens of thousands of requests")
 	}
+	synctest.Test(t, standInReplay)
+}
+
+func standInReplay(t *testing.T) {
+	network := newMemNetwork()
 	// Real-time terms: the map's 30 s of warm-up, then a 50 s window per cell.
 	real := func(seconds float64) time.Duration {
 		return time.Duration(seconds * float64(time.Second) / replayScale)
@@ -212,9 +222,9 @@ func TestStandInReplayReachesTheBandWinnerInEveryBand(t *testing.T) {
 	fixed := map[int]map[string]float64{}
 	for _, load := range []int{32, 64, 96, 128} {
 		fixed[load] = map[string]float64{}
-		engines := newReplayEngines(t)
+		engines := newReplayEngines(t, network)
 		for _, engine := range []*fakeEngine{engines.three, engines.one, engines.none} {
-			driver := &replayDriver{url: engine.server.URL}
+			driver := &replayDriver{url: engine.server.URL, client: network.client(0)}
 			driver.setLoad(load)
 			time.Sleep(warmUp)
 			from := time.Now()
@@ -228,13 +238,13 @@ func TestStandInReplayReachesTheBandWinnerInEveryBand(t *testing.T) {
 		}
 	}
 
-	engines := newReplayEngines(t)
+	engines := newReplayEngines(t, network)
 	policies := map[string][]Band{
 		"throughput":    {{UpTo: replayRoomThree, Engine: "drafts-3"}, {Engine: "drafts-1"}},
 		"useful-output": {{UpTo: replayRoomThree, Engine: "drafts-3"}, {UpTo: replayRoomOne, Engine: "drafts-1"}, {Engine: "drafts-0"}},
 	}
-	r := newRig(t, []*fakeEngine{engines.three, engines.one, engines.none}, policies, "throughput", replayTiming(), 1024)
-	driver := &replayDriver{url: r.server.URL}
+	r := newRigOn(t, network, []*fakeEngine{engines.three, engines.one, engines.none}, policies, "throughput", replayTiming(), 1024)
+	driver := &replayDriver{url: r.server.URL, client: network.client(0)}
 	defer driver.stop()
 	var cells []replayCell
 	for _, phase := range phases {
@@ -300,7 +310,7 @@ func TestStandInReplayReachesTheBandWinnerInEveryBand(t *testing.T) {
 	if path := os.Getenv("INFERCRANE_SPECSWITCH_REPLAY_RECORD"); path != "" {
 		record := map[string]any{
 			"schema":      "infercrane.specswitch-stand-in-replay/v1",
-			"what":        "Stand-in engines with the H100 map's short-chat speeds and cache rooms (Qwen3.8-27B-FP8, vLLM 0.34.0 medians), time-compressed 50x; the switch against each engine alone. Not a measurement of any GPU.",
+			"what":        "Stand-in engines with the H100 map's short-chat speeds and cache rooms (Qwen3.8-27B-FP8, vLLM 0.34.0 medians), time-compressed 50x, on a fake clock (testing/synctest) and an in-memory network; the switch against each engine alone. Not a measurement of any GPU.",
 			"rooms":       map[string]int{"drafts-3": replayRoomThree, "drafts-1": replayRoomOne},
 			"policies":    policies,
 			"timing_real": DefaultTiming(),
@@ -341,9 +351,9 @@ type tracePhase struct {
 }
 
 // runTrace holds each phase's load in turn at url and scores the whole trace.
-func runTrace(t *testing.T, url string, phases []replayPhase, phaseLength time.Duration) traceCell {
+func runTrace(t *testing.T, client *http.Client, url string, phases []replayPhase, phaseLength time.Duration) traceCell {
 	t.Helper()
-	driver := &replayDriver{url: url}
+	driver := &replayDriver{url: url, client: client}
 	defer driver.stop()
 	limit := time.Duration(float64(time.Second) / replayScale)
 	var cell traceCell
@@ -403,8 +413,9 @@ func traceStudy(t *testing.T, phaseLength, swapDelay time.Duration) map[string]a
 	t.Helper()
 	phases := []replayPhase{{Load: 32}, {Load: 128}, {Load: 32}}
 	compressed := time.Duration(float64(phaseLength) / replayScale)
+	network := newMemNetwork()
 	engines := func() replayEngines {
-		set := newReplayEngines(t)
+		set := newReplayEngines(t, network)
 		for _, engine := range []*fakeEngine{set.three, set.one, set.none} {
 			engine.swapDelay = time.Duration(float64(swapDelay) / replayScale)
 		}
@@ -414,7 +425,7 @@ func traceStudy(t *testing.T, phaseLength, swapDelay time.Duration) map[string]a
 	for _, name := range []string{"drafts-3", "drafts-1", "drafts-0", "drafts-1/copy"} {
 		set := engines()
 		engine := map[string]*fakeEngine{"drafts-3": set.three, "drafts-1": set.one, "drafts-0": set.none, "drafts-1/copy": set.one}[name]
-		cell := runTrace(t, engine.server.URL, phases, compressed)
+		cell := runTrace(t, network.client(0), engine.server.URL, phases, compressed)
 		cell.Setup = name
 		results[name] = cell
 	}
@@ -426,8 +437,8 @@ func traceStudy(t *testing.T, phaseLength, swapDelay time.Duration) map[string]a
 			list = append(list, set.none)
 			policies = map[string][]Band{"useful-output": {{UpTo: replayRoomThree, Engine: "drafts-3"}, {UpTo: replayRoomOne, Engine: "drafts-1"}, {Engine: "drafts-0"}}}
 		}
-		r := newRig(t, list, policies, policy, replayTiming(), 1024)
-		cell := runTrace(t, r.server.URL, phases, compressed)
+		r := newRigOn(t, network, list, policies, policy, replayTiming(), 1024)
+		cell := runTrace(t, network.client(0), r.server.URL, phases, compressed)
 		cell.Setup = "switch/" + policy
 		cell.Swaps = r.sw.State().Swaps
 		results[cell.Setup] = cell
@@ -481,8 +492,12 @@ func traceStudy(t *testing.T, phaseLength, swapDelay time.Duration) map[string]a
 // grid of phase lengths and swap times and writes it to that path.
 func TestStandInTraceAcrossBands(t *testing.T) {
 	if testing.Short() {
-		t.Skip("the stand-in trace runs about two minutes")
+		t.Skip("the stand-in trace sends tens of thousands of requests")
 	}
+	synctest.Test(t, standInTrace)
+}
+
+func standInTrace(t *testing.T) {
 	path := os.Getenv("INFERCRANE_SPECSWITCH_TRACE_GRID")
 	if path == "" {
 		traceStudy(t, 5*time.Minute, 8*time.Second)
@@ -496,7 +511,7 @@ func TestStandInTraceAcrossBands(t *testing.T) {
 	}
 	record := map[string]any{
 		"schema": "infercrane.specswitch-stand-in-trace/v1",
-		"what": "Stand-in engines with the H100 map's short-chat speeds and cache rooms, 50x time; a trace of 32, 128, 32 requests at once; the switch's default timing " +
+		"what": "Stand-in engines with the H100 map's short-chat speeds and cache rooms, 50x time, on a fake clock (testing/synctest) and an in-memory network; a trace of 32, 128, 32 requests at once; the switch's default timing " +
 			"(raise after 3 s, lower after 2 min, a minute's dwell); each point a phase length and a time for each sleep and each wake. Not a measurement of any GPU.",
 		"grid": grid,
 	}
