@@ -4,12 +4,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/infercrane/infercrane/internal/integration"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/runtimecontract"
+	"github.com/infercrane/infercrane/internal/spec"
 	"github.com/infercrane/infercrane/internal/support"
 )
 
@@ -81,5 +85,47 @@ func TestAgentCampaignProposalIsValid(t *testing.T) {
 		if _, setupErr := optimizationcampaign.AgentSetup(candidate.Deployment, registry.Snapshot().Providers); setupErr != nil {
 			t.Fatalf("%s: %v", candidate.ID, setupErr)
 		}
+	}
+}
+
+// The upgrade Proof the docs walk through, vLLM 0.22.1 to 0.34.0 on an
+// agent's endpoint, passes the control plane's own validation, declares the
+// endpoint's live setup, and its upgraded setup is one an agent can start:
+// the pinned 0.34.0 image with the same flags.
+func TestAgentUpgradeProofProposalIsValid(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "support-bot.yaml")
+	body := "apiVersion: infercrane.dev/v1\nkind: Deployment\nname: support-bot\nmodel:\n  id: Qwen/Qwen3-8B\n  revision: b968826d9c46dd6066d109eabc6255188de91218\nruntime:\n  engine: vllm\n  version: 0.22.1\n  args: [--enable-prefix-caching]\nresources:\n  gpu: NVIDIA-L4\nprovider:\n  cloud: kubernetes\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	current, err := spec.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := optimizer.Upgraded(current, support.DefaultRuntimeVersion, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := optimizer.UpgradeSetups(optimizer.UpgradeComparison{Current: current, Proposed: upgraded, Endpoint: "support-bot", Objective: "throughput"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = optimizer.ValidateProposal(proposal); err != nil {
+		t.Fatal(err)
+	}
+	if setup := proposal.Input.StartingSetup; setup == nil || setup.Endpoint != "support-bot" || setup.Version != support.LegacyVLLMRuntimeVersion {
+		t.Fatalf("declared setup %+v", setup)
+	}
+	registry, err := integration.V1Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup, err := optimizationcampaign.AgentSetup(proposal.Candidates[1].Deployment, registry.Snapshot().Providers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := support.ServedWorkloadFor("vllm", support.DefaultRuntimeVersion, "NVIDIA-L4", runtimecontract.Workload{})
+	if setup.Workload.Image == "" || setup.Workload.Image != pinned.Image || strings.Join(setup.RuntimeArgs, " ") != "--enable-prefix-caching" {
+		t.Fatalf("the agent would start %+v, want the pinned %s image %s", setup, support.DefaultRuntimeVersion, pinned.Image)
 	}
 }

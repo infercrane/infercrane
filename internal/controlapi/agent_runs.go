@@ -79,25 +79,48 @@ func (a API) declaredAgentSetup(ctx context.Context, tenant, endpoint string, de
 	if err != nil {
 		return optimizer.StartingSetup{}, err.Error()
 	}
-	// A declaration is checked where it enters, as a deployment's setup is:
-	// its engine arguments against the reviewed set, its environment against
-	// the reviewed names. A secret never belongs in it: the declaration is
-	// stored in the proposal and its digest.
-	if err = optimizationcapability.ValidateEngineArgs(setup.Engine, setup.Args); err != nil {
-		return optimizer.StartingSetup{}, err.Error()
+	if refused := checkDeclaredSetup(setup); refused != "" {
+		return optimizer.StartingSetup{}, refused
+	}
+	return setup, ""
+}
+
+// checkDeclaredSetup checks a declaration where it enters, as a deployment's
+// setup is: its engine arguments against the reviewed set, its environment
+// against the reviewed names. A secret never belongs in it: the declaration
+// is stored in the proposal and its digest.
+func checkDeclaredSetup(setup optimizer.StartingSetup) string {
+	if err := optimizationcapability.ValidateEngineArgs(setup.Engine, setup.Args); err != nil {
+		return err.Error()
 	}
 	for name := range setup.Env {
 		upper := strings.ToUpper(name)
 		for _, secret := range []string{"TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL"} {
 			if strings.Contains(upper, secret) {
-				return optimizer.StartingSetup{}, "declared_setup.env must not carry a secret (" + name + "); a private model's token goes in model_secret_reference_id"
+				return "declared_setup.env must not carry a secret (" + name + "); a private model's token goes in model_secret_reference_id"
 			}
 		}
 	}
-	if err = support.ValidateRuntimeEnv(setup.Engine, setup.Version, setup.GPU, runtimecontract.Workload{}, setup.Env); err != nil {
-		return optimizer.StartingSetup{}, err.Error()
+	if err := support.ValidateRuntimeEnv(setup.Engine, setup.Version, setup.GPU, runtimecontract.Workload{}, setup.Env); err != nil {
+		return err.Error()
 	}
-	return setup, ""
+	return ""
+}
+
+// proposalDeclaredSetup checks the declared live setup a proposal carries
+// when its run is created: an upgrade Proof on an agent's endpoint declares
+// it itself, without a planned diagnosis. It must be for the run's own
+// endpoint and pass the same checks as a declaration the proposal API
+// records.
+func proposalDeclaredSetup(proposal optimizer.Proposal, targetEndpoint string) string {
+	setup := proposal.Input.StartingSetup
+	if setup == nil || setup.Endpoint == "" {
+		return ""
+	}
+	if setup.Endpoint != targetEndpoint {
+		return "the proposal declares the setup of endpoint " + setup.Endpoint + "'s own server; a run that compares setups with it names that endpoint in target_endpoint"
+	}
+	return checkDeclaredSetup(*setup)
 }
 
 func boolCount(value bool) int {

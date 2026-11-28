@@ -109,10 +109,10 @@ type Input struct {
 	MaxGPUCount     *int     `json:"max_gpu_count,omitempty"`
 	WorkloadDigest  string   `json:"workload_digest,omitempty"`
 	// DerivedModelIdentities are artifacts, such as quantized checkpoints, that
-	// the caller proved were built from ModelIdentity. Their rows compete with
-	// the base model's on the same workload. Lineage is not quality evidence:
-	// the caller must admit only rows whose answers already passed a check
-	// against the base model.
+	// the caller proved were built from ModelIdentity, or the model an upgrade
+	// Proof replaces it with. Their rows compete with the base model's on the
+	// same workload. Lineage is not quality evidence: the caller must admit
+	// only rows whose answers already passed a check against the base model.
 	DerivedModelIdentities []string `json:"derived_model_identities,omitempty"`
 }
 

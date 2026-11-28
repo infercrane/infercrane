@@ -1265,6 +1265,10 @@ func optimizationDiagnosisPlanSchema() map[string]any {
 		"primary_bottleneck": text,
 		"summary":            text,
 		"needed_evidence":    map[string]any{"type": "array", "items": text, "description": "What to collect before a diagnosis can choose a change, such as serving-engine metrics. Set when the campaign measures only the starting setup."},
+		"prior": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"algorithm", "inputs", "records", "added"},
+			"description": "The measured results that changed the order of the rules' choices: the ranking's algorithm, the sha256 of every result it read, how many, and the techniques it added. Absent when measured results changed nothing, so the plan follows from its input alone.",
+			"properties": map[string]any{"algorithm": text, "inputs": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}, "records": map[string]any{"type": "integer", "minimum": 0},
+				"added": map[string]any{"type": "array", "items": text}}},
 		"cache_room": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"load", "running", "cache_use_percent", "current_drafts", "draft_lengths"}, "description": "How many requests fit at once per server with each draft length of the model's own prediction head, beside the load the server is asked to hold, from the engine's cache readings. A prediction, not a measured result. Absent when the engine did not report cache use and running requests.", "properties": map[string]any{
 			"load": map[string]any{"type": "number", "description": "Requests running plus waiting per server."}, "running": map[string]any{"type": "number"}, "cache_use_percent": map[string]any{"type": "number"},
 			"blocks": map[string]any{"type": "number", "description": "Cache blocks per server the engine reported."}, "current_drafts": map[string]any{"type": "integer", "minimum": 0},

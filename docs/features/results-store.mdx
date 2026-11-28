@@ -154,7 +154,10 @@ The query names what to rank for and the setups to rank (`resultprior.Query`):
 ```
 
 The method is `nearest-cells-lower-bound-v1`; a change to any weight or setting is a new version. It
-is deterministic and uses no language model.
+is deterministic and uses no language model. Every ranking carries `inputs`, the sha256 of the
+method, its settings and each result it read, so the same results give the same ranking and a
+different set gives a different digest. A plan whose order measured results changed records that
+digest in `diagnosis.prior`.
 
 What a ranking cannot do: it does not know whether a setup can start (InferCrane's own checks and the
 engine's limits decide that), it cannot rank a setup nothing has measured above one that was, and it

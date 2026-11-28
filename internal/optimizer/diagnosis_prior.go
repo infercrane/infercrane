@@ -30,9 +30,9 @@ const maxPriorAdded = 2
 // measured last. Priorities and reasons the rules gave are kept; only the
 // order changes, through priorOrder. Without a prior, a starting setup, or a reading of the load,
 // the choices are returned as they are.
-func applyPrior(request Request, diagnosis Diagnosis, proposal Proposal, choices []plannedChoice) []plannedChoice {
+func applyPrior(request Request, diagnosis Diagnosis, proposal Proposal, choices []plannedChoice) ([]plannedChoice, *PlanPrior) {
 	if request.Prior == nil || len(proposal.Candidates) == 0 {
-		return choices
+		return choices, nil
 	}
 	control := proposal.Candidates[0]
 	runtime := control.Deployment.Runtime
@@ -40,7 +40,7 @@ func applyPrior(request Request, diagnosis Diagnosis, proposal Proposal, choices
 	waiting, _ := diagnosis.signal("runtime_requests_waiting_per_replica")
 	load := int(math.Round(running + waiting))
 	if load < 1 {
-		return choices
+		return choices, nil
 	}
 	input, _ := diagnosis.signal("mean_input_tokens")
 	output, _ := diagnosis.signal("mean_output_tokens")
@@ -71,17 +71,23 @@ func applyPrior(request Request, diagnosis Diagnosis, proposal Proposal, choices
 		query.Candidates = append(query.Candidates, resultprior.Candidate{Name: id, Knobs: resultprior.KnobsOfChange(runtime.Engine, runtime.Args, args)})
 	}
 	if len(query.Candidates) == 0 {
-		return choices
+		return choices, nil
 	}
 	ranking, err := request.Prior(query)
 	if err != nil {
-		return choices
+		return choices, nil
 	}
-	var rules, addedIDs []string
 	chosen := map[string]bool{}
 	for _, choice := range choices {
-		rules, chosen[choice.technique.id] = append(rules, choice.technique.id), true
+		chosen[choice.technique.id] = true
 	}
+	// Only a choice this plan will measure can hold the rules' first place: a
+	// skipped or gated first choice would put the prior's additions ahead of
+	// the rules' first measured one.
+	rules, unmeasured := measuredFirst(choices, func(choice plannedChoice) bool {
+		return choice.skip == "" && techniqueGate(choice.technique, control, request) == ""
+	})
+	var addedIDs []string
 	added := 0
 	out := slices.Clone(choices)
 	for _, ranked := range ranking.Ranked {
@@ -106,8 +112,9 @@ func applyPrior(request Request, diagnosis Diagnosis, proposal Proposal, choices
 	merged := resultprior.Merge(ranking, rules, addedIDs)
 	if added == 0 && slices.Equal(merged, rules) {
 		// Nothing measured changes the rules' plan: keep it exactly.
-		return choices
+		return choices, nil
 	}
+	merged = append(merged, unmeasured...)
 	position := map[string]int{}
 	for index, id := range merged {
 		position[id] = index + 1
@@ -116,5 +123,31 @@ func applyPrior(request Request, diagnosis Diagnosis, proposal Proposal, choices
 		out[index].priorOrder = position[out[index].technique.id]
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].priorOrder < out[j].priorOrder })
-	return out
+	return out, &PlanPrior{Algorithm: ranking.Algorithm, Inputs: ranking.Inputs, Records: ranking.Records, Added: append([]string{}, addedIDs...)}
+}
+
+// PlanPrior names the measured results that changed a plan's order: the
+// ranking's algorithm, the digest of every record it read
+// (resultprior.InputsDigest), how many it read, and the techniques it added.
+// A plan carries it only when measured results changed the rules' plan, so
+// every plan can be replayed: one without it from its input alone, one with
+// it from its input and the records that digest names.
+type PlanPrior struct {
+	Algorithm string   `json:"algorithm"`
+	Inputs    string   `json:"inputs"`
+	Records   int      `json:"records"`
+	Added     []string `json:"added"`
+}
+
+// measuredFirst splits the rules' choices, in their order, into those the
+// plan will measure and those it records without measuring.
+func measuredFirst(choices []plannedChoice, measured func(plannedChoice) bool) (rules, unmeasured []string) {
+	for _, choice := range choices {
+		if measured(choice) {
+			rules = append(rules, choice.technique.id)
+		} else {
+			unmeasured = append(unmeasured, choice.technique.id)
+		}
+	}
+	return rules, unmeasured
 }

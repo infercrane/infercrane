@@ -34,6 +34,32 @@ steps:
       INFERCRANE_API_KEY: ${{ secrets.INFERCRANE_API_KEY }}
 ```
 
+### Prove an engine upgrade or a model change
+
+`proof: upgrade` gates a pull request that moves the spec to a new engine release or to another
+model. A new engine release means a new image runs: a new `runtime.version`, or a new
+`runtime.workload.image` for a setup that pins its own image. It runs `infercrane optimize upgrade`
+and spends nothing until the CLI's offline plan says the pull request is an upgrade:
+
+- A pull request that changes nothing it would measure is skipped.
+- One that changes anything else, alone or with the upgrade, fails the check and says what it
+  changes. Prove such a change with `proof: change`.
+
+A model change needs a task set of at least 100 items in `eval-set`, as a digest or the path of
+the set's file. With `endpoint`, the
+InferCrane agent that serves that endpoint measures the upgrade against the endpoint's own server, in
+your own cluster. See `examples/proof-gate/upgrade-workflow.yml`.
+
+```yaml
+      - uses: infercrane/infercrane/actions/infercrane@COMMIT_SHA
+        with:
+          mode: proof-gate
+          proof: upgrade
+          spec: deploy/support-bot.yaml
+          endpoint: support-bot
+          max-cost-usd: "5"
+```
+
 Set `campaign: RUN_ID` instead of `spec` to gate on a run that already exists. The verdict is
 decided from the run's signed report, saved at `report-path`, so anyone can recompute it with
 `infercrane optimize gate --file REPORT`. Try every verdict without a GPU:
