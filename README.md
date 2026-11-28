@@ -40,10 +40,10 @@ Every inference vendor says it's fast. InferCrane shows it on your traffic. It r
 or SGLang servers you already have, on a laptop, a Kubernetes cluster or a cloud account, and every
 change goes through the same four steps:
 
-1. **Measured against your current setup.** Setups take turns under the same traffic, and a copy of
-   your current setup is measured the same way, so the run knows its own noise instead of assuming
-   it. When setups run on separate servers, every comparison also carries an allowance for the
-   difference between machines.
+1. **Measured against your current setup.** Each setup runs on its own server under the same
+   traffic, in the same time window, and a copy of your current setup is measured the same way, so
+   the run knows its own noise instead of assuming it. Every comparison also carries an allowance for
+   the difference between machines.
 2. **Again on fresh servers.** A gain counts only when it holds on machines that didn't produce it.
 3. **Answers checked.** The candidate answers a graded task set. A setup that changes answers must
    hold within 1 point, or it is refused, however fast it is.
