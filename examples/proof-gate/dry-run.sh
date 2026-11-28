@@ -111,6 +111,19 @@ grep -q 'changes runtime.args, not the engine release or the model' "$work/not-u
 grep -q 'Prove it with proof: change' "$work/not-upgrade.log"
 
 echo
+echo "== The upgrade gate fails a new version label on the same image and says to name a new release"
+sed 's/version: 0.22.1/version: v0.22.1/' "$here/current.yaml" >"$repo/deploy/qwen.yaml"
+(cd "$repo" && run_action same-image INPUT_PROOF=upgrade INPUT_SPEC=deploy/qwen.yaml INPUT_BASE_REF="$base" INPUT_MAX_COST_USD=20 INPUT_OBJECTIVE=latency)
+expect same-image 1
+grep -q '^failure$' "$work/same-image.out"
+grep -q 'would not run a new engine release' "$work/same-image.log"
+grep -q 'name another release' "$work/same-image.log"
+if grep -q 'proof: change' "$work/same-image.log"; then
+  echo "the same-image failure points to proof: change" >&2
+  exit 1
+fi
+
+echo
 echo "== Check the saved report offline, without the control plane"
 "$work/infercrane" optimize report verify "$work/pull-request.report.json" --public-key "$public_key"
 "$work/infercrane" optimize gate --file "$work/pull-request.report.json" --public-key "$public_key" | head -n 2

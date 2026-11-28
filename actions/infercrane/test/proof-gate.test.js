@@ -344,7 +344,7 @@ test("proof: upgrade plans a model change on its task set", async () => {
   assert.equal(create[create.indexOf("--eval-set") + 1], "evals/support-tasks.json");
 });
 
-test("proof: upgrade skips a pull request that changes nothing, fails one that is no upgrade, and endpoint needs it", async () => {
+test("proof: upgrade skips a pull request that changes nothing, fails one that is no upgrade or runs the same image, and endpoint needs it", async () => {
   const none = workspace("infercrane-gate-upgrade-none-");
   let base = gitRepository(none, "name: qwen\n", "name: qwen\n# reviewed\n");
   let result = await runAction(runMode(none, fakeCLI(none.directory, { ...upgradeScenario, "upgrade:plan": { stdout: { change: "none", reason: "nothing to upgrade" } } }), base, { INPUT_PROOF: "upgrade" }), none.directory);
@@ -369,6 +369,19 @@ test("proof: upgrade skips a pull request that changes nothing, fails one that i
     assert.match(fs.readFileSync(other.output, "utf8"), /conclusion<<[^\n]+\nfailure\n/);
     assert.match(fs.readFileSync(other.summary, "utf8"), /is not an upgrade this mode can prove/);
   }
+
+  // A new release on the same image fails too, but the fix is to name the
+  // new image, not to prove it as a change.
+  const same = workspace("infercrane-gate-upgrade-same-image-");
+  base = gitRepository(same, "name: qwen\nversion: 0.22.1\n", "name: qwen\nversion: 0.34.0\n");
+  const sameReason = "not an upgrade: both setups run the same image (registry.example.com/vllm:v0.22.1@sha256:1111), so the new release would never run: a pinned image runs the release it was built from, whatever runtime.version says; name the new release's image in runtime.workload.image";
+  result = await runAction(runMode(same, fakeCLI(same.directory, { ...upgradeScenario, "upgrade:plan": { stdout: { change: "same_image", reason: sameReason } } }), base, { INPUT_PROOF: "upgrade" }), same.directory);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /would not run a new engine release: both setups run the same image/);
+  assert.match(result.stderr, /name the new release's image in runtime\.workload\.image\. Nothing was spent\./);
+  assert.doesNotMatch(result.stderr, /proof: change/);
+  assert.deepEqual(calls(same.directory).map((args) => args.includes("--plan")), [true]);
+  assert.match(fs.readFileSync(same.output, "utf8"), /conclusion<<[^\n]+\nfailure\n/);
   const ws = workspace("infercrane-gate-endpoint-");
   base = gitRepository(ws, "name: qwen\n", "name: qwen\nargs: [--enforce-eager]\n");
   result = await runAction(runMode(ws, fakeCLI(ws.directory, runScenario), base, { INPUT_ENDPOINT: "support-bot" }), ws.directory);

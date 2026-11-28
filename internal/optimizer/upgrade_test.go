@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/infercrane/infercrane/internal/runtimecontract"
 	"github.com/infercrane/infercrane/internal/support"
 )
 
@@ -156,7 +157,7 @@ func TestUpgradeSetupsRefusesAnythingButOneUpgrade(t *testing.T) {
 		{"image without a pinned one", func() error {
 			_, e := Upgraded(current, "", "registry.example.com/vllm:v0.34.0", "")
 			return e
-		}, "upgrade it with --engine-version instead"},
+		}, "upgrade it with --engine-version alone"},
 		{"model without a commit", func() error {
 			_, e := Upgraded(current, "", "", "Qwen/Qwen3.5-9B")
 			return e
@@ -252,6 +253,8 @@ func TestUpgradeOfNeedsTheNewReleasesImage(t *testing.T) {
 	} {
 		if _, err := UpgradeOf(test.current, test.proposed); !errors.Is(err, ErrNotAnUpgrade) || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: %v, want %q", name, err, test.want)
+		} else if sameImage := errors.Is(err, ErrSameImage); sameImage != (name != "a serverless worker") {
+			t.Errorf("%s: same image %t: %v", name, sameImage, err)
 		}
 	}
 	if _, err := UpgradeOf(labelled(builtIn, ""), builtIn); err == nil || !strings.Contains(err.Error(), "the current setup names no runtime.version: add the vllm release its server runs today") ||
@@ -311,6 +314,58 @@ func TestUpgradedChecksTheUpgradeAsASpecFile(t *testing.T) {
 	}
 	if _, err = Upgraded(sglang, "", own.Runtime.Workload.Image, ""); err == nil || !strings.Contains(err.Error(), "runs InferCrane's pinned sglang image for its release") {
 		t.Fatalf("SGLang by image: %v", err)
+	}
+}
+
+// A vLLM spec may spell out InferCrane's pinned image and contract for its
+// release. It is still a built-in setup: --engine-version upgrades it to the
+// new release's pinned image and contract, and --image may only repeat that
+// image.
+func TestUpgradedUpgradesASpelledOutPinnedSetup(t *testing.T) {
+	t.Parallel()
+	current := specWithArgs(t, "--enable-prefix-caching")
+	gpu := DraftFromSpec(current).Resources.GPU
+	spelled := current
+	spelled.Runtime.Workload = support.ServedWorkloadFor("vllm", current.Runtime.Version, gpu, runtimecontract.Workload{})
+	next := support.ServedWorkloadFor("vllm", "0.34.0", gpu, runtimecontract.Workload{})
+	if spelled.Runtime.Workload.Image == "" || next.Image == "" || next.Image == spelled.Runtime.Workload.Image {
+		t.Fatalf("pinned images %q and %q", spelled.Runtime.Workload.Image, next.Image)
+	}
+	for name, image := range map[string]string{"by version": "", "by version and its own image": next.Image} {
+		upgraded, err := Upgraded(spelled, "0.34.0", image, "")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if upgraded.Runtime.Workload.Image != next.Image {
+			t.Errorf("%s runs %q", name, upgraded.Runtime.Workload.Image)
+		}
+		if upgrade, err := UpgradeOf(DraftFromSpec(spelled), DraftFromSpec(upgraded)); err != nil || upgrade.Kind != UpgradeEngine {
+			t.Errorf("%s: %+v %v", name, upgrade, err)
+		}
+	}
+	for name, test := range map[string]struct{ version, image string }{
+		"an image alone":      {"", next.Image},
+		"another image":       {"0.34.0", "registry.example.com/vllm:v0.34.0@sha256:" + strings.Repeat("2", 64)},
+		"the current release": {"0.34.0", spelled.Runtime.Workload.Image},
+	} {
+		if _, err := Upgraded(spelled, test.version, test.image, ""); err == nil || !strings.Contains(err.Error(), "upgrade it with --engine-version alone") || !strings.Contains(err.Error(), "as a second file") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// As two files, a spelled-out contract and an empty one are the same
+	// built-in setup, each on its own release.
+	plain, err := Upgraded(current, "0.34.0", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upgrade, err := UpgradeOf(DraftFromSpec(spelled), DraftFromSpec(plain)); err != nil || upgrade.Kind != UpgradeEngine {
+		t.Errorf("spelled out, then empty: %+v %v", upgrade, err)
+	}
+	// A contract that differs from the release's own is still a change.
+	edited := spelled
+	edited.Runtime.Workload.Port++
+	if _, err := UpgradeOf(DraftFromSpec(edited), DraftFromSpec(plain)); err == nil {
+		t.Error("an edited contract passed as built-in")
 	}
 }
 
