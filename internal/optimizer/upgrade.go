@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/infercrane/infercrane/internal/runtimecontract"
 	"github.com/infercrane/infercrane/internal/spec"
+	"github.com/infercrane/infercrane/internal/support"
 )
 
 // An upgrade Proof measures the setup that serves today against the same
@@ -108,47 +110,149 @@ func UpgradeSetups(comparison UpgradeComparison) (Proposal, error) {
 // answers are judged on.
 var ErrModelChangeNeedsTaskSet = errors.New("a model change is proved on its answers, so it needs a task set: an eval set with grading answer_line and an expected answer for every item (see infercrane evaluation set). Name it with --eval-set")
 
+// ModelChangeMinItems is the fewest graded items a model change's task set
+// may have. The new model must hold within 1 point of the current one's
+// answers; with fewer than 100 items one item moves the score by more than a
+// point, so the rule cannot be resolved, and two models scoring alike on a
+// handful of items would pass it.
+const ModelChangeMinItems = 100
+
+// ModelChangeTaskSetSize refuses a model change's task set with fewer than
+// ModelChangeMinItems graded items. Other runs keep their own rule.
+func ModelChangeTaskSetSize(items int) error {
+	if items >= ModelChangeMinItems {
+		return nil
+	}
+	return fmt.Errorf("a model change must hold within 1 point of the current model's answers, which takes a task set of at least %d graded items to resolve; this one has %d", ModelChangeMinItems, items)
+}
+
 // UpgradeOf says what proposed upgrades from current: the engine release or
 // the model. It returns ErrNothingToUpgrade when neither changed and nothing
-// else did either, and an error naming the other parts when they changed too.
+// else did either, ErrNotAnUpgrade when something else changed instead, and
+// an error naming the other parts when they changed too. An engine upgrade is
+// a change of the image the setup runs: a new runtime.version on the same
+// image is refused, so a verdict is never credited to a release that did not
+// run.
 func UpgradeOf(current, proposed DeploymentDraft) (Upgrade, error) {
-	engine := current.Runtime.Version != proposed.Runtime.Version || current.Runtime.Workload.Image != proposed.Runtime.Workload.Image
+	if current.Runtime.Engine != proposed.Runtime.Engine {
+		return Upgrade{}, fmt.Errorf("%w: the proposed setup runs %s and the current one %s, and another engine changes every default; prove it with optimize compare", ErrNotAnUpgrade, proposed.Runtime.Engine, current.Runtime.Engine)
+	}
+	if err := releaseNamed("current", "its server runs today, so the Proof knows what it upgrades from", current); err != nil {
+		return Upgrade{}, err
+	}
+	if err := releaseNamed("upgraded", "to prove", proposed); err != nil {
+		return Upgrade{}, err
+	}
+	release := current.Runtime.Version != proposed.Runtime.Version || current.Runtime.Workload.Image != proposed.Runtime.Workload.Image
 	model := current.Model.ID != proposed.Model.ID || current.Model.Revision != proposed.Model.Revision
 	others := changedParts(current, proposed)
 	switch {
-	case current.Runtime.Engine != proposed.Runtime.Engine:
-		return Upgrade{}, fmt.Errorf("%w: the proposed setup runs %s and the current one %s, and another engine changes every default; prove it with optimize compare", ErrNotAnUpgrade, proposed.Runtime.Engine, current.Runtime.Engine)
-	case engine && model:
+	case release && model:
 		return Upgrade{}, errors.New("the proposed setup changes the engine release and the model: prove one upgrade at a time, so the run can tell which one made the difference")
-	case len(others) > 0 && (engine || model):
+	case len(others) > 0 && (release || model):
 		return Upgrade{}, fmt.Errorf("the proposed setup also changes %s: an upgrade Proof measures the upgrade alone; prove the other change with optimize compare", strings.Join(others, ", "))
 	case len(others) > 0:
 		return Upgrade{}, fmt.Errorf("%w: the proposed setup changes %s, not the engine release or the model; prove it with optimize compare", ErrNotAnUpgrade, strings.Join(others, ", "))
-	case engine:
-		return Upgrade{Kind: UpgradeEngine, From: engineRelease(current), To: engineRelease(proposed)}, nil
 	case model:
 		return Upgrade{Kind: UpgradeModel, From: current.Model.ID + "@" + current.Model.Revision, To: proposed.Model.ID + "@" + proposed.Model.Revision}, nil
+	case !release:
+		return Upgrade{}, fmt.Errorf("%w: both setups run %s with %s@%s", ErrNothingToUpgrade, engineRelease(current), current.Model.ID, current.Model.Revision)
 	}
-	return Upgrade{}, fmt.Errorf("%w: both setups run %s with %s@%s", ErrNothingToUpgrade, engineRelease(current), current.Model.ID, current.Model.Revision)
+	from, err := servedImage(current)
+	if err != nil {
+		return Upgrade{}, fmt.Errorf("%w: %v", ErrNotAnUpgrade, err)
+	}
+	to, err := servedImage(proposed)
+	if err != nil {
+		return Upgrade{}, fmt.Errorf("%w: %v", ErrNotAnUpgrade, err)
+	}
+	if imageDigest(from) == imageDigest(to) {
+		hint := "runtime.version " + current.Runtime.Version + " and " + proposed.Runtime.Version + " name the same pinned release"
+		if !builtInWorkload(current) {
+			hint = "a pinned image runs the release it was built from, whatever runtime.version says; name the new release's image in runtime.workload.image"
+		}
+		return Upgrade{}, fmt.Errorf("%w: both setups run the same image (%s), so the new release would never run: %s", ErrNotAnUpgrade, from, hint)
+	}
+	return Upgrade{Kind: UpgradeEngine, From: engineRelease(current), To: engineRelease(proposed)}, nil
+}
+
+// releaseNamed refuses a setup of a built-in engine that names no release:
+// the Proof would not know which release it measures.
+func releaseNamed(side, purpose string, draft DeploymentDraft) error {
+	versions := support.RuntimeVersions(draft.Runtime.Engine)
+	if strings.TrimSpace(draft.Runtime.Version) != "" || len(versions) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the %s setup names no runtime.version: add the %s release %s (pinned releases: %s)", side, draft.Runtime.Engine, purpose, strings.Join(versions, ", "))
+}
+
+// builtInWorkload reports a setup that runs InferCrane's pinned image for its
+// release: its workload is empty, or is that release's own contract, as a
+// DeploymentSpec file fills it in for SGLang.
+func builtInWorkload(draft DeploymentDraft) bool {
+	runtime := draft.Runtime
+	if runtime.Workload.Empty() {
+		return true
+	}
+	pinned := support.ServedWorkloadFor(runtime.Engine, runtime.Version, draft.Resources.GPU, runtimecontract.Workload{})
+	return !pinned.Empty() && sameJSON(pinned, runtime.Workload)
+}
+
+// servedImage is the image a setup's server runs: the one it pins, or
+// InferCrane's pinned image for its release. A serverless worker or a Dynamo
+// serving graph runs the operator's own image, so its release is unknown.
+func servedImage(draft DeploymentDraft) (string, error) {
+	if !builtInWorkload(draft) {
+		return draft.Runtime.Workload.Image, nil
+	}
+	switch {
+	case draft.Compute.Mode == support.ServerlessMode:
+		return "", errors.New("a serverless worker runs your template's image whatever runtime.version says, so an upgrade Proof cannot tell which release it runs")
+	case !draft.Serving.Normalize().Empty():
+		return "", errors.New("a Dynamo serving graph runs your Dynamo image whatever runtime.version says, so an upgrade Proof cannot tell which release it runs")
+	}
+	if image := support.ServedWorkloadFor(draft.Runtime.Engine, draft.Runtime.Version, draft.Resources.GPU, runtimecontract.Workload{}).Image; image != "" {
+		return image, nil
+	}
+	if err := support.ValidateRuntimeVersion(draft.Runtime.Engine, draft.Runtime.Version, draft.Resources.GPU); err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("%s %s has no pinned image for %s", draft.Runtime.Engine, draft.Runtime.Version, draft.Resources.GPU)
+}
+
+// imageDigest names an image by its content: two references with one digest
+// run the same image.
+func imageDigest(image string) string {
+	if _, digest, found := strings.Cut(image, "@"); found {
+		return digest
+	}
+	return image
 }
 
 // Upgraded is current with one upgrade applied: an engine version, an image,
-// or a model as MODEL@COMMIT. Empty values leave that part as it is.
+// or a model as MODEL@COMMIT. Empty values leave that part as it is. The
+// result is checked as a DeploymentSpec file would be, so an unpinned release
+// or image is refused before anything is planned.
 func Upgraded(current spec.Deployment, engineVersion, image, model string) (spec.Deployment, error) {
 	proposed := current
 	proposed.Runtime.Args = slices.Clone(current.Runtime.Args)
 	proposed.Runtime.Env = maps.Clone(current.Runtime.Env)
+	builtIn := builtInWorkload(DraftFromSpec(current))
+	if builtIn {
+		// Normalize fills a built-in runtime's image in for the new release.
+		proposed.Runtime.Workload = runtimecontract.Workload{}
+	}
 	if version := strings.TrimSpace(engineVersion); version != "" {
 		proposed.Runtime.Version = version
-		// A pinned image belongs to the release it pins: the new release
-		// needs its own image, named with it.
-		if !current.Runtime.Workload.Empty() && strings.TrimSpace(image) == "" {
-			return spec.Deployment{}, fmt.Errorf("the current setup pins its own image (%s); name %s %s's image too", current.Runtime.Workload.Image, current.Runtime.Engine, version)
+		// A pinned image belongs to the release it was built from: the new
+		// release needs its own image, named with it.
+		if !builtIn && strings.TrimSpace(image) == "" {
+			return spec.Deployment{}, fmt.Errorf("the current setup pins its own image (%s); name %s %s's image too, with --image", current.Runtime.Workload.Image, current.Runtime.Engine, version)
 		}
 	}
 	if image = strings.TrimSpace(image); image != "" {
-		if current.Runtime.Workload.Empty() {
-			return spec.Deployment{}, fmt.Errorf("the current setup runs InferCrane's pinned %s image for its version; upgrade it by version instead", current.Runtime.Engine)
+		if builtIn {
+			return spec.Deployment{}, fmt.Errorf("the current setup runs InferCrane's pinned %s image for its release; upgrade it with --engine-version instead", current.Runtime.Engine)
 		}
 		proposed.Runtime.Workload.Image = image
 	}
@@ -159,7 +263,11 @@ func Upgraded(current spec.Deployment, engineVersion, image, model string) (spec
 		}
 		proposed.Model.ID, proposed.Model.Revision = strings.TrimSpace(id), strings.ToLower(strings.TrimSpace(revision))
 	}
-	return proposed, nil
+	normalized, err := spec.Normalize(proposed)
+	if err != nil {
+		return spec.Deployment{}, fmt.Errorf("upgraded setup: %w", err)
+	}
+	return normalized, nil
 }
 
 // validateUpgrade checks an upgrade Proof's proposal: exactly the current

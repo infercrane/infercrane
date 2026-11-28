@@ -12,6 +12,7 @@ import (
 
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
+	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 	"github.com/infercrane/infercrane/internal/qualityevidence"
 	"github.com/infercrane/infercrane/internal/releaseguard"
@@ -381,8 +382,8 @@ func (a API) deleteQualityEvalSet(w http.ResponseWriter, r *http.Request) {
 }
 
 // validModelChangeTaskSet checks that a model-change upgrade Proof names an
-// uploaded task set: the replacement model's answers are judged on it, by the
-// rule for a setup that changes answers.
+// uploaded task set large enough to resolve its rule: the replacement model's
+// answers are judged on it, by the rule for a setup that changes answers.
 func (a API) validModelChangeTaskSet(w http.ResponseWriter, r *http.Request, tenant, digest string) bool {
 	store, ok := a.Store.(qualityEvalSetStore)
 	if !ok {
@@ -398,8 +399,13 @@ func (a API) validModelChangeTaskSet(w http.ResponseWriter, r *http.Request, ten
 		writeError(w, http.StatusInternalServerError, "internal", "quality eval set could not be read")
 		return false
 	}
-	if set, decodeErr := qualitycheck.DecodeEvalSet([]byte(stored.Body)); decodeErr != nil || !set.Task() {
+	set, decodeErr := qualitycheck.DecodeEvalSet([]byte(stored.Body))
+	if decodeErr != nil || !set.Task() {
 		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_not_task_set", "a model change is proved on a task set: an eval set with grading answer_line and one expected answer per item")
+		return false
+	}
+	if sizeErr := optimizer.ModelChangeTaskSetSize(len(set.Prompts)); sizeErr != nil {
+		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_too_small", sizeErr.Error())
 		return false
 	}
 	return true

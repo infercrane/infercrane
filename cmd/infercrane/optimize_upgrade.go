@@ -167,8 +167,8 @@ func optimizeUpgradeCommand(ctx context.Context, args []string) error {
 }
 
 // upgradeEvalSet resolves --eval-set to a digest. A file is read here, so a
-// model change is refused at once when its set is not a task set; the file
-// is not uploaded. A digest is checked by the control plane, or by the
+// model change is refused at once when its set is not a task set or has too
+// few items to resolve its rule; the file is not uploaded. A digest is checked by the control plane, or by the
 // agent that keeps the set.
 func upgradeEvalSet(value string, upgrade optimizer.Upgrade) (string, error) {
 	value = strings.TrimSpace(value)
@@ -189,8 +189,13 @@ func upgradeEvalSet(value string, upgrade optimizer.Upgrade) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("eval set %s: %w", value, err)
 	}
-	if upgrade.Kind == optimizer.UpgradeModel && !set.Task() {
-		return "", fmt.Errorf("eval set %s is not a task set (grading %q): %w", value, set.Grading, optimizer.ErrModelChangeNeedsTaskSet)
+	if upgrade.Kind == optimizer.UpgradeModel {
+		if !set.Task() {
+			return "", fmt.Errorf("eval set %s is not a task set (grading %q): %w", value, set.Grading, optimizer.ErrModelChangeNeedsTaskSet)
+		}
+		if err = optimizer.ModelChangeTaskSetSize(len(set.Prompts)); err != nil {
+			return "", fmt.Errorf("task set %s: %w", value, err)
+		}
 	}
 	return set.Digest, nil
 }

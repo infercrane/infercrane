@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -118,10 +119,23 @@ func TestOptimizeUpgradePlansFromTwoSpecsOffline(t *testing.T) {
 	if _, stderr, err = runCLI(t, "optimize", "upgrade", current, scaled); err == nil || !strings.Contains(stderr, "changes scaling, not the engine release or the model") {
 		t.Fatalf("not an upgrade: %v\n%s", err, stderr)
 	}
+	// A new version label on the same image is no upgrade: the gate fails it
+	// instead of crediting a release that never ran.
+	relabelled := filepath.Join(directory, "relabelled.yaml")
+	_ = os.WriteFile(relabelled, []byte(strings.Replace(upgradeSpec, "version: 0.22.1", "version: v0.22.1", 1)), 0o600)
+	stdout, _, err = runCLI(t, "optimize", "upgrade", current, relabelled, "--plan", "--output", "json")
+	if err != nil || !strings.Contains(stdout, `"change": "other"`) || !strings.Contains(stdout, "name the same pinned release") {
+		t.Fatalf("relabelled release: %v\n%s", err, stdout)
+	}
+	// The flag path is checked as a spec file is, before anything is planned.
+	if _, stderr, err = runCLI(t, "optimize", "upgrade", current, "--engine-version", "9.9.9", "--plan"); err == nil || !strings.Contains(stderr, "runtime vllm 9.9.9 is not pinned") {
+		t.Fatalf("unlisted release: %v\n%s", err, stderr)
+	}
 }
 
-// A model change needs a task set, and the command says so before it
-// contacts anything; a set given as a file is checked here.
+// A model change needs a task set large enough to resolve its 1-point rule,
+// and the command says so before it contacts anything; a set given as a file
+// is checked here.
 func TestOptimizeUpgradeRefusesAModelChangeWithoutATaskSet(t *testing.T) {
 	fake := upgradeControlPlane(t, proofgatefixture.Pass)
 	directory := t.TempDir()
@@ -129,16 +143,28 @@ func TestOptimizeUpgradeRefusesAModelChangeWithoutATaskSet(t *testing.T) {
 	_ = os.WriteFile(current, []byte(upgradeSpec), 0o600)
 	agreement := filepath.Join(directory, "agreement.json")
 	_ = os.WriteFile(agreement, qualitycheck.DefaultSuiteBytes(), 0o600)
-	tasks := filepath.Join(directory, "tasks.json")
-	taskBody := `{"schema":"infercrane.dev/quality-eval-set/v1","name":"support-tasks","version":"1","grading":"answer_line","prompts":[{"id":"a","prompt":"What is 2+2? End with Answer: N","expected":["4"]}]}`
+	taskSet := func(n int) string {
+		items := make([]string, n)
+		for index := range items {
+			items[index] = fmt.Sprintf(`{"id":"q%d","prompt":"What is %d+2? End with Answer: N","expected":["%d"]}`, index, index, index+2)
+		}
+		return `{"schema":"infercrane.dev/quality-eval-set/v1","name":"support-tasks","version":"1","grading":"answer_line","prompts":[` + strings.Join(items, ",") + `]}`
+	}
+	tasks, few := filepath.Join(directory, "tasks.json"), filepath.Join(directory, "few-tasks.json")
+	taskBody := taskSet(optimizer.ModelChangeMinItems)
 	_ = os.WriteFile(tasks, []byte(taskBody), 0o600)
+	_ = os.WriteFile(few, []byte(taskSet(2)), 0o600)
 	next := "--model=Qwen/Qwen3.5-9B@0123456789abcdef0123456789abcdef01234567"
 
-	for name, args := range map[string][]string{
-		"no eval set":   {"optimize", "upgrade", current, next},
-		"agreement set": {"optimize", "upgrade", current, next, "--eval-set", agreement},
+	for name, test := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no eval set":   {[]string{"optimize", "upgrade", current, next}, "needs a task set"},
+		"agreement set": {[]string{"optimize", "upgrade", current, next, "--eval-set", agreement}, "needs a task set"},
+		"two items":     {[]string{"optimize", "upgrade", current, next, "--eval-set", few, "--plan"}, "at least 100 graded items to resolve; this one has 2"},
 	} {
-		if _, stderr, err := runCLI(t, args...); err == nil || !strings.Contains(stderr, "needs a task set") {
+		if _, stderr, err := runCLI(t, test.args...); err == nil || !strings.Contains(stderr, test.want) {
 			t.Errorf("%s: %v\n%s", name, err, stderr)
 		}
 	}

@@ -83,6 +83,9 @@ func twoSetups(current, proposed DeploymentDraft, comparison Comparison, kind tw
 	if err := validateRequest(request); err != nil {
 		return Proposal{}, err
 	}
+	if err := startingSetupSource(request, kind.upgrade != nil); err != nil {
+		return Proposal{}, err
+	}
 	if err := ValidateMeasurable(request); err != nil {
 		return Proposal{}, err
 	}
@@ -165,7 +168,7 @@ func comparisonCandidate(draft DeploymentDraft, profile string, rank int, reques
 		Role       string          `json:"role"`
 	}{source, draft, request.WorkloadProfile, profile})
 	sum := sha256.Sum256(identity)
-	required := []string{"runtime readiness and exact served-model identity", "AIPerf " + request.WorkloadProfile + " workload measured in turns with the other setup", "semantic quality evidence"}
+	required := []string{"runtime readiness and exact served-model identity", "AIPerf " + request.WorkloadProfile + " workload measured on its own server, in the same time window as the other setup", "semantic quality evidence"}
 	limitations := []string{"Both setups come from the caller's DeploymentSpecs; InferCrane has not inferred GPU memory fit, license, or runtime compatibility."}
 	required, limitations = append(required, kind.required...), append(limitations, kind.limitations...)
 	required, limitations = requireCustomerReplay(request, required, limitations)

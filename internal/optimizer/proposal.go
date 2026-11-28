@@ -391,6 +391,9 @@ func ValidateProposal(proposal Proposal) error {
 	if err := validateRequest(request); err != nil {
 		return err
 	}
+	if err := startingSetupSource(request, proposal.AlgorithmVersion == UpgradeAlgorithmVersion); err != nil {
+		return err
+	}
 	encoded, err := json.Marshal(request)
 	if err != nil {
 		return err
@@ -487,6 +490,9 @@ func NewCatalogSource(recipes []curatedrecipe.Entry, integrations integration.Sn
 func (s CatalogSource) Propose(_ context.Context, request Request) (Proposal, error) {
 	request = normalizeRequest(request)
 	if err := validateRequest(request); err != nil {
+		return Proposal{}, err
+	}
+	if err := startingSetupSource(request, false); err != nil {
 		return Proposal{}, err
 	}
 	if err := ValidateMeasurable(request); err != nil {
@@ -822,12 +828,7 @@ func validateRequest(request Request) error {
 		}
 	}
 	if request.StartingSetup != nil {
-		// A setup read from a revision comes with the endpoint's diagnosis.
-		// One declared for an agent's endpoint may come alone: an upgrade
-		// Proof on that endpoint declares what its own server runs.
-		if request.Diagnosis == nil && request.StartingSetup.Endpoint == "" {
-			return errors.New("a starting setup comes with the endpoint's diagnosis")
-		}
+		// Where it may come from depends on the proposal (startingSetupSource).
 		if err := validateStartingSetup(*request.StartingSetup); err != nil {
 			return err
 		}

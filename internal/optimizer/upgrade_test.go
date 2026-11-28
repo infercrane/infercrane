@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/infercrane/infercrane/internal/support"
 )
 
 const (
@@ -154,7 +156,7 @@ func TestUpgradeSetupsRefusesAnythingButOneUpgrade(t *testing.T) {
 		{"image without a pinned one", func() error {
 			_, e := Upgraded(current, "", "registry.example.com/vllm:v0.34.0", "")
 			return e
-		}, "upgrade it by version instead"},
+		}, "upgrade it with --engine-version instead"},
 		{"model without a commit", func() error {
 			_, e := Upgraded(current, "", "", "Qwen/Qwen3.5-9B")
 			return e
@@ -201,12 +203,114 @@ func TestUpgradeSetupsOnAnAgentEndpointDeclaresTheLiveSetup(t *testing.T) {
 	if err = validateUpgrade(tampered); err == nil || !strings.Contains(err.Error(), "declared setup is its current setup") {
 		t.Fatalf("tampered declaration: %v", err)
 	}
-	// A starting setup read from a revision still needs its diagnosis.
+	// A starting setup read from a revision still needs its diagnosis, and
+	// only an upgrade Proof declares one alone.
 	revisioned := StartingSetup{Deployment: "qwen", Revision: 3, Engine: "vllm", Version: "0.22.1"}
 	request := proposal.Input
 	request.StartingSetup = &revisioned
-	if err = validateRequest(normalizeRequest(request)); err == nil || !strings.Contains(err.Error(), "comes with the endpoint's diagnosis") {
+	if err = startingSetupSource(normalizeRequest(request), true); err == nil || !strings.Contains(err.Error(), "comes with the endpoint's diagnosis") {
 		t.Fatalf("revisioned setup without a diagnosis: %v", err)
+	}
+	if err = startingSetupSource(proposal.Input, false); err == nil || !strings.Contains(err.Error(), "only an upgrade Proof declares one alone") {
+		t.Fatalf("a declared setup on another kind of proposal: %v", err)
+	}
+	compared := proposal
+	compared.AlgorithmVersion, compared.Upgrade = ComparisonAlgorithmVersion, nil
+	if err = ValidateProposal(compared); err == nil || !strings.Contains(err.Error(), "only an upgrade Proof declares one alone") {
+		t.Fatalf("a comparison carrying a declared setup: %v", err)
+	}
+}
+
+// An engine upgrade is the image the upgraded setup runs. A new
+// runtime.version on the same image, or a version that names the same pinned
+// release, would credit a verdict to a release that never ran.
+func TestUpgradeOfNeedsTheNewReleasesImage(t *testing.T) {
+	t.Parallel()
+	current := specWithArgs(t, "--enable-prefix-caching")
+	digest := func(c string) string { return "@sha256:" + strings.Repeat(c, 64) }
+	pinned := func(version, image string) DeploymentDraft {
+		draft := DraftFromSpec(current)
+		draft.Runtime.Version, draft.Runtime.Workload = version, support.VLLMWorkload()
+		draft.Runtime.Workload.Image = image
+		return draft
+	}
+	labelled := func(draft DeploymentDraft, version string) DeploymentDraft {
+		draft.Runtime.Version = version
+		return draft
+	}
+	builtIn, old := DraftFromSpec(current), pinned("0.22.1", "registry.example.com/vllm:v0.22.1"+digest("1"))
+	serverless := builtIn
+	serverless.Compute.Mode = support.ServerlessMode
+	for name, test := range map[string]struct {
+		current, proposed DeploymentDraft
+		want              string
+	}{
+		"a new version on the same image": {old, pinned("0.34.0", old.Runtime.Workload.Image), "name the new release's image in runtime.workload.image"},
+		"another tag of the same image":   {old, pinned("0.34.0", "registry.example.com/vllm:v0.34.0"+digest("1")), "both setups run the same image"},
+		"the same pinned release":         {builtIn, labelled(builtIn, "v0.22.1"), "runtime.version 0.22.1 and v0.22.1 name the same pinned release"},
+		"a serverless worker":             {serverless, labelled(serverless, "0.34.0"), "a serverless worker runs your template's image"},
+	} {
+		if _, err := UpgradeOf(test.current, test.proposed); !errors.Is(err, ErrNotAnUpgrade) || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: %v, want %q", name, err, test.want)
+		}
+	}
+	if _, err := UpgradeOf(labelled(builtIn, ""), builtIn); err == nil || !strings.Contains(err.Error(), "the current setup names no runtime.version: add the vllm release its server runs today") ||
+		!strings.Contains(err.Error(), support.DefaultRuntimeVersion+", "+support.LegacyVLLMRuntimeVersion) {
+		t.Errorf("no version: %v", err)
+	}
+	for name, proposed := range map[string]DeploymentDraft{
+		"a new build of the same release": pinned("0.22.1", "registry.example.com/vllm:v0.22.1"+digest("2")),
+		"a new release's image":           pinned("0.34.0", "registry.example.com/vllm:v0.34.0"+digest("2")),
+	} {
+		if upgrade, err := UpgradeOf(old, proposed); err != nil || upgrade.Kind != UpgradeEngine || !strings.Contains(upgrade.To, digest("2")) {
+			t.Errorf("%s: %+v %v", name, upgrade, err)
+		}
+	}
+	// The control plane applies the same rule to a proposal it is sent.
+	upgraded, err := Upgraded(current, "0.34.0", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := UpgradeSetups(UpgradeComparison{Current: current, Proposed: upgraded, Objective: "latency"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal.Candidates[1].Deployment.Runtime.Version = "v0.22.1"
+	proposal.Upgrade = &Upgrade{Kind: UpgradeEngine, From: "vllm 0.22.1", To: "vllm v0.22.1"}
+	if err = validateUpgrade(proposal); !errors.Is(err, ErrNotAnUpgrade) {
+		t.Fatalf("a relabelled release: %v", err)
+	}
+}
+
+// The flag path is checked as a DeploymentSpec file is, so an unpinned
+// release or image is refused before anything is planned, and SGLang's
+// built-in image is InferCrane's, not one the operator pinned.
+func TestUpgradedChecksTheUpgradeAsASpecFile(t *testing.T) {
+	t.Parallel()
+	current := specWithArgs(t, "--enable-prefix-caching")
+	if _, err := Upgraded(current, "9.9.9", "", ""); err == nil || !strings.Contains(err.Error(), "runtime vllm 9.9.9 is not pinned") {
+		t.Fatalf("unlisted release: %v", err)
+	}
+	own := current
+	own.Runtime.Workload = support.VLLMWorkload()
+	own.Runtime.Workload.Image = "registry.example.com/vllm:v0.22.1@sha256:" + strings.Repeat("1", 64)
+	if _, err := Upgraded(own, "0.34.0", "vllm/vllm-openai:latest", ""); err == nil || !strings.Contains(err.Error(), "pinned by @sha256") {
+		t.Fatalf("unpinned image: %v", err)
+	}
+	sglang := loadSpec(t, "name: qwen\nmodel: {id: Qwen/Qwen3-8B, revision: b968826d9c46dd6066d109eabc6255188de91218}\nruntime: {engine: sglang, version: "+support.LegacySGLangRuntimeVersion+"}\nresources: {gpu: H100}\nprovider: {cloud: kubernetes}\n")
+	upgraded, err := Upgraded(sglang, support.SGLangRuntimeVersion, "", "")
+	if err != nil {
+		t.Fatalf("SGLang by version: %v", err)
+	}
+	want, _ := support.PinnedImage("sglang", support.SGLangRuntimeVersion, "cuda")
+	if upgraded.Runtime.Workload.Image != want.Image {
+		t.Fatalf("SGLang %s runs %q", support.SGLangRuntimeVersion, upgraded.Runtime.Workload.Image)
+	}
+	if upgrade, err := UpgradeOf(DraftFromSpec(sglang), DraftFromSpec(upgraded)); err != nil || upgrade.Kind != UpgradeEngine {
+		t.Fatalf("SGLang upgrade: %+v %v", upgrade, err)
+	}
+	if _, err = Upgraded(sglang, "", own.Runtime.Workload.Image, ""); err == nil || !strings.Contains(err.Error(), "runs InferCrane's pinned sglang image for its release") {
+		t.Fatalf("SGLang by image: %v", err)
 	}
 }
 

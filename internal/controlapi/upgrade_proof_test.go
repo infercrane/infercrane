@@ -3,6 +3,7 @@ package controlapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -129,10 +130,20 @@ func TestEngineUpgradeOnAnAgentEndpointIsCreatedWithItsDeclaredSetup(t *testing.
 	}
 }
 
-// A model change run by the control plane needs an uploaded task set; one an
-// agent measures is judged on the kind of set its answers name.
+// taskSet is a task set of n items.
+func taskSet(n int) string {
+	items := make([]string, n)
+	for index := range items {
+		items[index] = fmt.Sprintf(`{"id":"q%d","prompt":"What is %d+2? End with Answer: N","expected":["%d"]}`, index, index, index+2)
+	}
+	return `{"schema":"infercrane.dev/quality-eval-set/v1","name":"support-tasks","version":"1","grading":"answer_line","prompts":[` + strings.Join(items, ",") + `]}`
+}
+
+// A model change run by the control plane needs an uploaded task set large
+// enough to resolve its 1-point rule; one an agent measures is judged on the
+// kind of set its answers name.
 func TestModelChangeNeedsAnUploadedTaskSet(t *testing.T) {
-	task := `{"schema":"infercrane.dev/quality-eval-set/v1","name":"support-tasks","version":"1","grading":"answer_line","prompts":[{"id":"a","prompt":"What is 2+2? End with Answer: N","expected":["4"]}]}`
+	task := taskSet(optimizer.ModelChangeMinItems)
 	agreement := string(qualitycheck.DefaultSuiteBytes())
 	current := upgradeSpec(t, "aws", "L40S")
 	proposed, err := optimizer.Upgraded(current, "", "", "Qwen/Qwen3.5-9B@0123456789abcdef0123456789abcdef01234567")
@@ -148,6 +159,7 @@ func TestModelChangeNeedsAnUploadedTaskSet(t *testing.T) {
 	}{
 		{"not uploaded", task, false, http.StatusUnprocessableEntity, "quality_eval_set_not_found"},
 		{"agreement prompts", agreement, true, http.StatusUnprocessableEntity, "quality_eval_set_not_task_set"},
+		{"too few items", taskSet(1), true, http.StatusUnprocessableEntity, "quality_eval_set_too_small"},
 		{"task set", task, true, http.StatusCreated, ""},
 	} {
 		digest := qualitycheck.Digest([]byte(test.set))

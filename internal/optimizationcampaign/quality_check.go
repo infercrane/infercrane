@@ -29,10 +29,13 @@ const (
 	// were not checked on a task set: agreement with another model's answers
 	// cannot show its answers held, so it is unknown, never qualified.
 	FailureQualityModelChangeNeedsTaskSet = "quality_model_change_needs_task_set"
-	retryQualityEvidencePending           = "optimization_quality_evidence_pending"
-	retryQualityEvalSetPending            = "optimization_quality_eval_set_pending"
-	retryQualityCheckFailed               = "optimization_quality_check_failed"
-	maxQualityCheckDuration               = 30 * time.Minute
+	// FailureQualityModelChangeTaskSetTooSmall ends a model change judged on
+	// fewer task items than its 1-point rule needs (optimizer.ModelChangeMinItems).
+	FailureQualityModelChangeTaskSetTooSmall = "quality_model_change_task_set_too_small"
+	retryQualityEvidencePending              = "optimization_quality_evidence_pending"
+	retryQualityEvalSetPending               = "optimization_quality_eval_set_pending"
+	retryQualityCheckFailed                  = "optimization_quality_check_failed"
+	maxQualityCheckDuration                  = 30 * time.Minute
 	// maxTaskQualityCheckDuration bounds a check on a task set: up to 1,000 items with worked
 	// answers on both servers, 32 at a time (qualitycheck), about 25 minutes on an L4.
 	maxTaskQualityCheckDuration = 45 * time.Minute

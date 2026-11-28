@@ -983,6 +983,19 @@ func TestAgentRunJudgesAModelChangeOnATaskSet(t *testing.T) {
 	if err != nil || !validated.Inconclusive || validated.FailureCode != FailureQualityModelChangeNeedsTaskSet || validated.QualityEvidenceID != "" {
 		t.Fatalf("agreement only: %+v %v", validated, err)
 	}
+	// Two items both models get wrong would read as "held": a task set too
+	// small to resolve one point leaves the change unknown.
+	small := modelChangeRun(t)
+	small.agent.answers = &agentprotocol.WindowAnswers{EvalSet: "sha256:" + strings.Repeat("a", 64), EvalSetName: "support", EvalSetVersion: "3", EvalSetDigest: "sha256:" + strings.Repeat("a", 64),
+		PairingDigest: "sha256:" + strings.Repeat("b", 64), Grading: qualitycheck.GradingAnswerLine, Items: 2, ItemsAtOnce: 2, ReferenceScores: []float64{0, 0}, CandidateScores: []float64{0, 0},
+		ResultDigest: "sha256:" + strings.Repeat("c", 64), EvaluatedAt: time.Now().UTC().Add(-time.Minute)}
+	if _, err = small.measure(t, small.setup.ID); err != nil {
+		t.Fatal(err)
+	}
+	validated, err = small.driver.Validate(t.Context(), small.setup.ID, small.store.candidate(small.setup.ID))
+	if err != nil || !validated.Inconclusive || validated.FailureCode != FailureQualityModelChangeTaskSetTooSmall || validated.QualityEvidenceID != "" {
+		t.Fatalf("two items: %+v %v", validated, err)
+	}
 
 	for _, test := range []struct {
 		name         string
