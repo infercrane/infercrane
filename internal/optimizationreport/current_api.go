@@ -65,6 +65,10 @@ type CurrentAPICost struct {
 	MonthlyChangeUSD           *float64   `json:"monthly_change_usd"`
 	MonthlyChangePercent       *float64   `json:"monthly_change_percent"`
 	Reason                     string     `json:"reason,omitempty"`
+	// Withheld is PriceWithheldInferCraneRate when the chosen setup's side is
+	// not shown because it is at InferCrane's rate: its monthly cost, and the
+	// change, which with the closed API's own cost would state it.
+	Withheld string `json:"withheld,omitempty"`
 }
 
 // CurrentAPILatency is what the closed API's live requests observed.
@@ -248,7 +252,9 @@ func currentAPIFields(current CurrentAPI) []ViewField {
 	} else {
 		fields = append(fields, ViewField{"Cost", "unknown: " + emptyAs(cost.Reason, "missing input")})
 	}
-	if cost.WinnerMonthlyUSD != nil {
+	if cost.Withheld != "" {
+		fields = append(fields, ViewField{"After switching", "the chosen setup is " + PriceWithheldText})
+	} else if cost.WinnerMonthlyUSD != nil {
 		line := usd(*cost.WinnerMonthlyUSD) + " a month for the chosen setup at the same traffic"
 		if cost.MonthlyChangeUSD != nil && cost.MonthlyChangePercent != nil {
 			line += " · " + signedUSD(*cost.MonthlyChangeUSD) + " (" + signedPercent(*cost.MonthlyChangePercent) + ")"

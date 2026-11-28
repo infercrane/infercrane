@@ -16,7 +16,7 @@ infercrane report proof verify proof.json
 The dashboard shows the same report on **Savings review**: open a finished run, then **More actions →
 Savings review**, and pick the other runs of the engagement. It downloads the report as Markdown or
 print-ready HTML (print the HTML to PDF). The page shows costs per token and the saving, never an
-hourly rate.
+hourly rate, and no InferCrane price at all (see below).
 
 ## What it states
 
@@ -64,8 +64,14 @@ price, a run without your captured traffic, or a measurement that was not side b
 
 The monthly figure is cost per output token times your captured output-token volume. It assumes
 servers stay busy, so idle capacity is not included. The year is twelve such months, a projection.
-Prices are your own compute's hourly price as recorded with each measurement; the report holds no
-InferCrane price.
+Prices are the hourly price recorded with each measurement, as its source names it: a price you
+supplied, a provider's list price, or your own account's. The report holds no InferCrane price. A run
+on InferCrane's managed compute (InferCrane Cloud, without your own compute connection) is priced at
+InferCrane's rate, which the report does not show: its hourly price, cost per output token and dollar
+amounts read "priced at InferCrane's rate, not shown" (`price_withheld`, `withheld` on the cost number
+and on the saving), and its saving is stated as percentages, with GPU hours. Whether it is verified does
+not change, and the summary gives the smallest verified cost-per-token reduction
+(`cost_per_million_change_percent`).
 
 ## Signed by content digest
 

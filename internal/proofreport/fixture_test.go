@@ -39,6 +39,7 @@ type runFixture struct {
 	replay    bool
 	passed    bool
 	unstamped bool // a binary without a build commit, as `go test` builds
+	managed   bool // measured on InferCrane's managed compute, read by a control plane that sells it
 }
 
 func goodRun(id string, load int, gain float64) runFixture {
@@ -157,6 +158,7 @@ func trace() *domain.ReplayTrace {
 func (f runFixture) evidence(t *testing.T) RunEvidence {
 	t.Helper()
 	campaign, records := f.records()
+	records.ManagedCompute = f.managed
 	report := optimizationreport.Assemble(records)
 	out := RunEvidence{Campaign: campaign, Report: report, Claim: "not shown"}
 	if report.Outcome.Kind != optimizationreport.OutcomeWinnerSelected {

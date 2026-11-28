@@ -209,7 +209,7 @@ func TestCleanedCampaignReportKeepsMeasuredEvidence(t *testing.T) {
 		}
 	}
 
-	report, err := optimizationreport.Load(ctx, s, "global", campaign.ID)
+	report, err := optimizationreport.Load(ctx, s, "global", campaign.ID, optimizationreport.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestCleanedCampaignReportKeepsMeasuredEvidence(t *testing.T) {
 	if cited["baseline_benchmark"] != measured[control.ID].benchmark.ID || cited["baseline_quality"] != measured[control.ID].quality.ID {
 		t.Fatalf("report evidence after cleanup=%+v", report.Appendix.Evidence)
 	}
-	if other, otherErr := optimizationreport.Load(ctx, s, "other-tenant", campaign.ID); !errors.Is(otherErr, domain.ErrNotFound) {
+	if other, otherErr := optimizationreport.Load(ctx, s, "other-tenant", campaign.ID, optimizationreport.Options{}); !errors.Is(otherErr, domain.ErrNotFound) {
 		t.Fatalf("another tenant loaded the report: outcome=%+v err=%v", other.Outcome, otherErr)
 	}
 }

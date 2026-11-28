@@ -41,7 +41,7 @@ One setup wins at every load measured.
 | Engine | vllm 0.34.0 | vllm 0.34.0 |
 | Image | sha256:1111111111111111111111111111111111111111111111111111111111111111 | sha256:1111111111111111111111111111111111111111111111111111111111111111 |
 | Flags | engine defaults | \--max-num-seqs 256 |
-| Your hourly price | $0.80 per replica, from your-aws-price-list/2026-11-01 | $0.80 per replica, from your-aws-price-list/2026-11-01 |
+| Hourly price | $0.80 per replica, from your-aws-price-list/2026-11-01 | $0.80 per replica, from your-aws-price-list/2026-11-01 |
 
 - **Workload:** your traffic, replayed, profile chat, 480 requests per run, method campaign-interleaved-control-v3
 - **Traffic shape:** sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -94,7 +94,7 @@ infercrane optimize report NEW_RUN --output json > new-run.json
 | Engine | vllm 0.34.0 | vllm 0.34.0 |
 | Image | sha256:1111111111111111111111111111111111111111111111111111111111111111 | sha256:1111111111111111111111111111111111111111111111111111111111111111 |
 | Flags | engine defaults | \--max-num-seqs 256 |
-| Your hourly price | $0.80 per replica, from your-aws-price-list/2026-11-01 | $0.80 per replica, from your-aws-price-list/2026-11-01 |
+| Hourly price | $0.80 per replica, from your-aws-price-list/2026-11-01 | $0.80 per replica, from your-aws-price-list/2026-11-01 |
 
 - **Workload:** your traffic, replayed, profile chat, 480 requests per run, method campaign-interleaved-control-v3
 - **Traffic shape:** sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -151,7 +151,7 @@ infercrane optimize report NEW_RUN --output json > new-run.json
 | Engine | vllm 0.34.0 | vllm 0.34.0 |
 | Image | sha256:1111111111111111111111111111111111111111111111111111111111111111 | sha256:1111111111111111111111111111111111111111111111111111111111111111 |
 | Flags | engine defaults | \--max-num-seqs 256 |
-| Your hourly price | $0.80 per replica, from your-aws-price-list/2026-11-01 | $0.80 per replica, from your-aws-price-list/2026-11-01 |
+| Hourly price | $0.80 per replica, from your-aws-price-list/2026-11-01 | $0.80 per replica, from your-aws-price-list/2026-11-01 |
 
 - **Workload:** your traffic, replayed, profile chat, 480 requests per run, method campaign-interleaved-control-v3
 - **Traffic shape:** sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -214,7 +214,7 @@ Traffic: your captured traffic, replayed by shape (lengths and order, no text): 
 | Engine | vllm 0.34.0 | vllm 0.34.0 |
 | Image | sha256:1111111111111111111111111111111111111111111111111111111111111111 | sha256:1111111111111111111111111111111111111111111111111111111111111111 |
 | Flags | engine defaults | \--max-num-seqs 256 |
-| Your hourly price | unknown: none recorded | unknown: none recorded |
+| Hourly price | unknown: none recorded | unknown: none recorded |
 
 - **Workload:** your traffic, replayed, profile chat, 480 requests per run, method campaign-interleaved-control-v3
 - **Traffic shape:** sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -263,7 +263,7 @@ infercrane optimize report NEW_RUN --output json > new-run.json
 - Qwen/Qwen3-8B · chat was measured at 16, 64, 128 requests at once; other loads are not covered.
 - zai-org/GLM-5 · chat: answer quality was checked on support-tasks@3 (1,000 prompts) only; other tasks are not measured.
 - zai-org/GLM-5 · chat was measured at 16 requests at once; other loads are not covered.
-- Cost uses the hourly price recorded with each measurement, which is your compute's price; where none was recorded, cost is unknown, never estimated.
+- Cost uses the hourly price recorded with each measurement, as its source names it: a price you supplied, a provider's list price, or your own account's; where none was recorded, cost is unknown, never estimated.
 - Monthly figures are cost per output token times your captured output-token volume. They assume servers stay busy, so idle capacity is not included.
 - A year is twelve months at the captured rate; growth and seasonality are not included.
 
@@ -274,6 +274,6 @@ infercrane optimize report NEW_RUN --output json > new-run.json
 
 ---
 
-Report digest `sha256:2b937bae90250eb70a9afe1689b3457d4b4488a1c820f6cf7a434534f6362598`. Every number comes from the runs' persisted measurements.
+Report digest `sha256:1acc1c5d09c2cd58b24968ade3c2660a5a2cd6e39811aad365b19a8db6502d34`. Every number comes from the runs' persisted measurements.
 
 Signed by key sha256:3ab86a91c1e46782. Verify with infercrane report proof verify FILE, where FILE is this report saved with --output json.

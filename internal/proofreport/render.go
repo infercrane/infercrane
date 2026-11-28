@@ -118,13 +118,19 @@ func NewView(d Document) View {
 	v.Subtitle = strings.Join(parts, " · ")
 	s := r.Summary
 	v.Facts = append(v.Facts, Pair{"Workloads", strconv.Itoa(s.Workloads)}, Pair{"Saving verified", fmt.Sprintf("%d of %d workloads", s.VerifiedWorkloads, s.Workloads)})
-	if s.MonthlySavingUSD != nil {
+	switch {
+	case s.MonthlySavingUSD != nil:
 		v.Facts = append(v.Facts, Pair{"Verified saving a month", money(*s.MonthlySavingUSD) + " (" + s.SavingCovers + ")"})
-	} else {
+	case withheld(r):
+		v.Facts = append(v.Facts, Pair{"Verified saving a month", optimizationreport.PriceWithheldText})
+	default:
 		v.Facts = append(v.Facts, Pair{"Verified saving a month", "unknown: no workload has a verified saving with a recorded price and your traffic volume"})
 	}
 	if s.AnnualSavingUSD != nil {
 		v.Facts = append(v.Facts, Pair{"A year at that rate (projection)", money(*s.AnnualSavingUSD)})
+	}
+	if s.CostPerMillionChange != nil && s.MonthlySavingUSD == nil {
+		v.Facts = append(v.Facts, Pair{"Cost per output token, verified workloads", "at least " + fewer(*s.CostPerMillionChange, "lower")})
 	}
 	if s.OutputPerGPUChange != nil {
 		v.Facts = append(v.Facts, Pair{"Output per GPU, verified workloads", "at least " + percent(*s.OutputPerGPUChange)})
@@ -264,8 +270,11 @@ func setupRows(before, after *Setup) []SetupRow {
 			}
 			return strings.Join(s.Args, " ")
 		}},
-		{"Your hourly price", func(s *Setup) string {
-			if s.HourlyUSD == nil {
+		{"Hourly price", func(s *Setup) string {
+			switch {
+			case s.PriceWithheld != "":
+				return optimizationreport.PriceWithheldText
+			case s.HourlyUSD == nil:
 				return "unknown: none recorded"
 			}
 			return fmt.Sprintf("$%.2f per replica, from %s", *s.HourlyUSD, orUnknown(s.PriceSource))
@@ -302,6 +311,20 @@ func baselineWords(b Baseline) string {
 
 func numberRow(n Number) NumberRow {
 	row := NumberRow{Label: n.Label, Before: amount(n.Before, n.Unit), After: amount(n.After, n.Unit), Change: "—", Noise: "—", Decision: strings.ReplaceAll(n.Decision, "_", " "), Tone: "unknown", Reason: n.Reason}
+	if n.Withheld != "" {
+		for _, value := range []struct {
+			number *float64
+			cell   *string
+		}{{n.Before, &row.Before}, {n.After, &row.After}} {
+			if value.number == nil {
+				*value.cell = "not shown"
+			}
+		}
+		row.Reason = upperFirst(optimizationreport.PriceWithheldText)
+		if n.Reason != "" {
+			row.Reason += "; " + n.Reason
+		}
+	}
 	if n.ChangePercent != nil {
 		row.Change = percent(*n.ChangePercent)
 	}
@@ -423,7 +446,10 @@ func savingWords(s Saving) (string, string) {
 		parts = append(parts, fmt.Sprintf("%s → %s GPU hours a month", grouped(*s.MonthlyGPUHoursBefore), grouped(*s.MonthlyGPUHoursAfter)))
 	}
 	text := "Saving verified: " + strings.Join(parts, "; ") + "."
-	if s.MonthlyUnavailableReason != "" {
+	switch {
+	case s.Withheld != "":
+		text += " Dollar amounts: " + optimizationreport.PriceWithheldText + "."
+	case s.MonthlyUnavailableReason != "":
 		text += " Monthly amount unknown: " + s.MonthlyUnavailableReason + "."
 	}
 	if s.Assumption != "" {
@@ -539,4 +565,18 @@ func shownTone(claim string) string {
 		return "good"
 	}
 	return "watch"
+}
+
+// withheld says whether any setup in the report is at InferCrane's rate.
+func withheld(r Report) bool {
+	for _, workload := range r.Workloads {
+		for _, run := range workload.Runs {
+			for _, setup := range []*Setup{run.Before, run.After} {
+				if setup != nil && setup.PriceWithheld != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

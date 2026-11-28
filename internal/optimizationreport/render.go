@@ -213,12 +213,18 @@ func subtitle(r Report) string {
 
 func metricRow(metric Metric) ViewRow {
 	format := formatterFor(metric.Key)
-	row := ViewRow{Label: metric.Label, Baseline: orUnknown(metric.Baseline, format), Winner: orUnknown(metric.Winner, format), Decision: decisionWords[metric.Decision], Reason: metric.Reason}
-	if metric.ChangePercent != nil {
+	row := ViewRow{Label: metric.Label, Baseline: orWithheld(metric.Baseline, format, metric.Withheld), Winner: orWithheld(metric.Winner, format, metric.Withheld), Decision: decisionWords[metric.Decision], Reason: metric.Reason}
+	if metric.Withheld != "" {
+		row.Reason = joinReasons(PriceWithheldText, metric.Reason)
+	}
+	switch {
+	case metric.ChangePercent != nil:
 		row.Change = signedPercent(*metric.ChangePercent)
-	} else if metric.Decision == DecisionUnchanged {
+	case metric.Decision == DecisionUnchanged:
 		row.Change = "no change"
-	} else {
+	case metric.Withheld != "":
+		row.Change = "not shown"
+	default:
 		row.Change = "unknown"
 	}
 	if metric.NoiseFloorPercent != nil {
@@ -274,15 +280,22 @@ func qualityLabel(quality Quality) string {
 }
 
 func monthlyRow(monthly Monthly) ViewRow {
-	row := ViewRow{Label: "Monthly cost at your traffic", Baseline: orUnknown(monthly.BaselineUSD, usd), Winner: orUnknown(monthly.WinnerUSD, usd), Reason: monthly.Reason, Tone: tone(monthly.Decision)}
+	row := ViewRow{Label: "Monthly cost at your traffic", Baseline: orWithheld(monthly.BaselineUSD, usd, monthly.Withheld), Winner: orWithheld(monthly.WinnerUSD, usd, monthly.Withheld), Reason: monthly.Reason, Tone: tone(monthly.Decision)}
+	if monthly.Withheld != "" {
+		row.Reason = joinReasons(PriceWithheldText, monthly.Reason)
+	}
 	if monthly.Decision != DecisionUnknown {
 		row.Decision = decisionWords[monthly.Decision]
 	}
 	switch {
 	case monthly.ChangeUSD != nil && monthly.ChangePercent != nil:
 		row.Change = signedUSD(*monthly.ChangeUSD) + " (" + signedPercent(*monthly.ChangePercent) + ")"
+	case monthly.ChangePercent != nil:
+		row.Change = signedPercent(*monthly.ChangePercent)
 	case monthly.Decision == DecisionUnchanged:
 		row.Change = "no change"
+	case monthly.Withheld != "":
+		row.Change = "not shown"
 	default:
 		row.Change = "unknown"
 	}
@@ -364,6 +377,9 @@ func candidateView(candidate CandidateResult) ViewCandidate {
 	result.TokensPerSecond = orUnknown(candidate.OutputTokensPerSecond, tokens)
 	result.TTFTP95 = orUnknown(candidate.TTFTP95MS, ms)
 	result.CostPerMillion = orUnknown(candidate.CostPerMillionOutputTokens, usd)
+	if candidate.CostWithheld != "" {
+		result.CostPerMillion = PriceWithheldText
+	}
 	result.ErrorRate = orUnknown(candidate.ErrorRatePercent, percent)
 	result.OutputTokensPerRequest = orUnknown(candidate.OutputTokensPerRequest, tokens)
 	switch candidate.Role {
@@ -458,7 +474,10 @@ func setupFields(setup Setup) []ViewField {
 		fields = append(fields, ViewField{"Model", setup.Model})
 	}
 	price := "unknown (no sourced price)"
-	if setup.HourlyUSD != nil {
+	switch {
+	case setup.PriceWithheld != "":
+		price = PriceWithheldText
+	case setup.HourlyUSD != nil:
 		price = usd(*setup.HourlyUSD) + " per hour per replica · " + setup.PriceSource
 	}
 	fields = append(fields, ViewField{"Price", price})
@@ -597,6 +616,23 @@ func orUnknown(value *float64, format func(float64) string) string {
 		return "unknown"
 	}
 	return format(*value)
+}
+
+// orWithheld is orUnknown for an amount the report may withhold: "not shown"
+// when it is withheld, which is not unknown.
+func orWithheld(value *float64, format func(float64) string, withheld string) string {
+	if value == nil && withheld != "" {
+		return "not shown"
+	}
+	return orUnknown(value, format)
+}
+
+// joinReasons puts the withheld price first, then the row's own reason.
+func joinReasons(first, rest string) string {
+	if rest == "" {
+		return first
+	}
+	return first + "; " + rest
 }
 
 func usd(value float64) string {
