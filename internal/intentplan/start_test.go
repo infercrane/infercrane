@@ -450,73 +450,74 @@ func TestStartSendsAClosedModelToTheMigrationProof(t *testing.T) {
 	}
 }
 
-// A model with no starting setup keeps its reviewed plan when that
-// configuration serves the workload, and the answer says so.
-func TestStartKeepsTheReviewedPlanForOtherModels(t *testing.T) {
-	plan, err := startPlanner(t).Plan(Request{Model: "mistral-7b-instruct", Provider: "runpod", Workload: chat(4, 500, 200)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plan.Start == nil || plan.Start.Suggested != nil || !strings.HasPrefix(plan.Start.Reason, "Mistral 7B Instruct has no starting setup, so the plan uses its reviewed configuration. By InferCrane's estimate") || plan.Model == nil || plan.Model.Name != "mistral-7b-instruct" || plan.Configuration == nil || plan.Status != "ready" || plan.DeploymentDraft == nil {
-		t.Fatalf("plan %+v start %+v", plan.Model, plan.Start)
-	}
-	// A peak one copy cannot hold gets the replicas that hold it, in the
-	// configuration and the draft.
-	plan, err = startPlanner(t).Plan(Request{Model: "mistral-7b-instruct", Provider: "runpod", Workload: chat(512, 8000, 1000)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plan.Status != "ready" || plan.Configuration == nil || plan.Configuration.MinReplicas < 2 || plan.DeploymentDraft.MinReplicas != plan.Configuration.MinReplicas || plan.Configuration.MaxReplicas < plan.Configuration.MinReplicas || !strings.Contains(plan.Start.Reason, "copies hold your peak of 512") {
-		t.Fatalf("replicas: %s %+v %s", plan.Status, plan.Configuration, plan.Start.Reason)
-	}
-	// An ordinary plan for the same model is not sized by any workload.
-	ordinary, err := startPlanner(t).Plan(Request{Model: "mistral-7b-instruct", Provider: "runpod"})
-	if err != nil || ordinary.Start != nil || ordinary.Configuration.MinReplicas != 1 {
-		t.Fatalf("ordinary plan %+v err=%v", ordinary.Configuration, err)
-	}
-}
-
-// A model with no starting setup gets the same checks as a starting setup
-// against its reviewed configuration. When that configuration cannot serve
-// the workload, the plan is not ready, has no draft, and says why.
-func TestStartHoldsTheReviewedFallbackToTheWorkload(t *testing.T) {
+// A workload is sized only against starting setups. A named model without
+// one, reviewed or not, gets the empty state: not ready, no configuration, no
+// draft, no replicas or cost, and a reason that names the two ways forward.
+// The same model planned without a workload keeps its reviewed plan.
+func TestStartGivesTheEmptyStateForAModelWithoutAStartingSetup(t *testing.T) {
+	const others = "Or start from a model that has a starting setup: Qwen3.8 27B FP8, Qwen3 8B, Qwen3.5 9B, GLM-4.7 Flash, or DeepSeek R1 0528 Qwen3 8B."
 	for _, test := range []struct {
 		name    string
 		request Request
 		reason  string
 	}{
-		{"context", Request{Model: "mistral-7b-instruct", Provider: "runpod", Workload: chat(1, 60000, 1000)},
-			"Mistral 7B Instruct has no starting setup, and its reviewed configuration can't serve this workload. Mistral 7B Instruct handles at most 32,768 tokens per request (its own context length), and your requests need about 61,000."},
-		{"agent", Request{Model: "granite-3.3-8b-instruct", Provider: "runpod", Workload: &Workload{Kind: WorkloadAgent, PeakConcurrentRequests: 4, InputTokens: 2000, OutputTokens: 400}},
-			"Granite 3.3 8B Instruct has no starting setup, and its reviewed configuration can't serve this workload: it doesn't turn on tool calling (--enable-auto-tool-choice with a --tool-call-parser), which agent traffic needs. Models with a starting setup that does: "},
-		{"peak and context", Request{Model: "qwen2.5-coder-7b-instruct", Provider: "runpod", Workload: chat(1024, 100000, 1000)},
-			"Qwen2.5 Coder 7B Instruct has no starting setup, and its reviewed configuration can't serve this workload. Qwen2.5 Coder 7B Instruct handles at most 32,768 tokens per request (its own context length), and your requests need about 101,000."},
+		{"fits", Request{Model: "mistral-7b-instruct", Provider: "runpod", Workload: chat(4, 500, 200)},
+			"Mistral 7B Instruct has no starting setup yet, so InferCrane can't size it for your workload. To use its reviewed configuration, plan it without a workload, budget, or closed model. " + others},
+		{"beyond its context", Request{Model: "mistral-7b-instruct", Provider: "runpod", Workload: chat(1, 60000, 1000)}, "Mistral 7B Instruct has no starting setup yet"},
+		{"agent", Request{Model: "granite-3.3-8b-instruct", Provider: "runpod", Workload: &Workload{Kind: WorkloadAgent, PeakConcurrentRequests: 4, InputTokens: 2000, OutputTokens: 400}}, "Granite 3.3 8B Instruct has no starting setup yet"},
+		{"peak and context", Request{Model: "qwen2.5-coder-7b-instruct", Provider: "runpod", Workload: chat(1024, 100000, 1000)}, "Qwen2.5 Coder 7B Instruct has no starting setup yet"},
+		{"budget", Request{Model: "mistral-7b-instruct", Provider: "runpod", Workload: chat(512, 8000, 1000), MonthlyBudgetUSD: budget(500)}, "Mistral 7B Instruct has no starting setup yet"},
+		{"no recorded size", Request{Model: "llama-3.1-8b-instruct", Provider: "runpod", Workload: chat(1024, 1000000, 1000)}, "Llama 3.1 8B Instruct has no starting setup yet"},
+		{"by repository", Request{Model: "mistralai/Mistral-7B-Instruct-v0.3", Provider: "runpod", MonthlyBudgetUSD: budget(500)}, "Mistral 7B Instruct has no starting setup yet"},
+		{"outside the catalog", Request{Model: "microsoft/phi-4", Provider: "runpod", Workload: chat(1, 60000, 1000)},
+			"microsoft/phi-4 has no starting setup yet, so InferCrane can't size it for your workload. To check it automatically and use that configuration, plan it without a workload, budget, or closed model. " + others},
 	} {
 		plan, err := startPlanner(t).Plan(test.request)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if plan.Status != "needs_input" || plan.Configuration != nil || plan.DeploymentDraft != nil || plan.Start == nil || plan.Start.Suggested != nil || !strings.HasPrefix(plan.Start.Reason, test.reason) {
-			t.Fatalf("%s: status %s configuration %+v draft %+v start %+v", test.name, plan.Status, plan.Configuration, plan.DeploymentDraft, plan.Start)
+		start := plan.Start
+		if plan.Status != "needs_input" || plan.Configuration != nil || plan.DeploymentDraft != nil || plan.Model != nil || start == nil || start.Suggested != nil || len(start.Alternatives) != 0 || len(start.NotSuggested) != 0 || !strings.HasPrefix(start.Reason, test.reason) || !strings.HasSuffix(start.Reason, others) {
+			t.Fatalf("%s: status %s configuration %+v draft %+v model %+v start %+v", test.name, plan.Status, plan.Configuration, plan.DeploymentDraft, plan.Model, start)
 		}
-		if len(plan.Missing) != 1 || plan.Missing[0].Field != "model" || plan.Missing[0].Reason != plan.Start.Reason || plan.Model == nil {
-			t.Fatalf("%s: missing %+v model %+v", test.name, plan.Missing, plan.Model)
+		if len(plan.Missing) != 1 || plan.Missing[0].Field != "model" || plan.Missing[0].Reason != start.Reason || len(plan.Missing[0].Options) != 5 {
+			t.Fatalf("%s: missing %+v", test.name, plan.Missing)
 		}
 		// Both are absent from the envelope, not null.
 		encoded, _ := json.Marshal(NewEnvelope(plan))
-		var envelope struct {
+		var envelope map[string]json.RawMessage
+		var inner struct {
 			Plan map[string]json.RawMessage `json:"plan"`
-			Rest map[string]json.RawMessage
 		}
-		if err := json.Unmarshal(encoded, &envelope); err != nil {
-			t.Fatal(err)
+		if json.Unmarshal(encoded, &envelope) != nil || json.Unmarshal(encoded, &inner) != nil {
+			t.Fatalf("%s: %s", test.name, encoded)
 		}
-		_ = json.Unmarshal(encoded, &envelope.Rest)
-		if _, found := envelope.Plan["configuration"]; found {
+		if _, found := envelope["deployment_draft"]; found {
+			t.Fatalf("%s: deployment_draft in the envelope: %s", test.name, encoded)
+		}
+		if _, found := inner.Plan["configuration"]; found {
 			t.Fatalf("%s: configuration in the plan: %s", test.name, encoded)
 		}
-		if _, found := envelope.Rest["deployment_draft"]; found {
-			t.Fatalf("%s: deployment_draft in the envelope: %s", test.name, encoded)
+	}
+	// Without a workload, budget, or closed model, the reviewed plan is as it
+	// was.
+	plan, err := startPlanner(t).Plan(Request{Model: "mistral-7b-instruct", Provider: "runpod"})
+	if err != nil || plan.Start != nil || plan.Status != "ready" || plan.Configuration == nil || plan.Configuration.MinReplicas != 1 || plan.DeploymentDraft == nil {
+		t.Fatalf("ordinary plan %s %+v err=%v", plan.Status, plan.Configuration, err)
+	}
+}
+
+// context_tokens and concurrency size a plan without a workload; beside any
+// Start field they are refused, not silently ignored.
+func TestStartRefusesContextTokensBesideAWorkload(t *testing.T) {
+	for _, request := range []Request{
+		{Model: "qwen3-8b", ContextTokens: 256, Workload: chat(1, 16000, 1000)},
+		{Model: "microsoft/phi-4", Concurrency: 4, Workload: chat(1, 1000, 1000)},
+		{ContextTokens: 4096, MonthlyBudgetUSD: budget(500)},
+		{Concurrency: 2, CurrentClosedModel: "gpt-4o-mini"},
+	} {
+		if _, err := startPlanner(t).Plan(request); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "send one or the other") {
+			t.Fatalf("%+v: err %v", request, err)
 		}
 	}
 }

@@ -149,19 +149,16 @@ func TestIntentPlanningChecksUnreviewedModels(t *testing.T) {
 	if err := envelope.DeploymentDraft.Validate(); err != nil {
 		t.Fatalf("draft does not validate: %v", err)
 	}
-	// A Start workload sizes the check at its lengths and peak, and the
-	// runtime's defaults never serve agent traffic.
-	start := call(handler, http.MethodPost, "/api/v1/planning/intents", `{"model":"microsoft/phi-4","provider":"runpod","workload":{"peak_concurrent_requests":3,"input_tokens":1500,"output_tokens":300}}`)
-	envelope = intentplan.Envelope{}
-	if err := json.Unmarshal(start.Body.Bytes(), &envelope); err != nil || start.Code != http.StatusOK {
-		t.Fatalf("start: status=%d body=%s err=%v", start.Code, start.Body.String(), err)
+	// A Start request never sizes a model outside the catalog: it reads
+	// nothing from Hugging Face and gives the empty state.
+	resolver, hubCalls := recordedHub(t)
+	before := hubCalls.Load()
+	start := call(modelCheckAPI(t, resolver), http.MethodPost, "/api/v1/planning/intents", `{"model":"microsoft/phi-4","provider":"runpod","workload":{"peak_concurrent_requests":1,"input_tokens":60000,"output_tokens":1000}}`)
+	if body := start.Body.String(); start.Code != http.StatusOK || hubCalls.Load() != before || !strings.Contains(body, `"status":"needs_input"`) || strings.Contains(body, `"deployment_draft"`) || strings.Contains(body, `"model_check"`) || !strings.Contains(body, "microsoft/phi-4 has no starting setup yet, so InferCrane can't size it for your workload.") {
+		t.Fatalf("start: status=%d hub calls %d body=%s", start.Code, hubCalls.Load()-before, body)
 	}
-	if check := envelope.Plan.ModelCheck; check == nil || check.Memory.ContextTokens != 1800 || check.Memory.Concurrency != 3 || envelope.Plan.Start == nil || !strings.Contains(envelope.Plan.Start.Reason, "microsoft/phi-4 has no starting setup, so the plan uses InferCrane's automatic check of it") {
-		t.Fatalf("start sizing: %s", start.Body.String())
-	}
-	agent := call(handler, http.MethodPost, "/api/v1/planning/intents", `{"model":"microsoft/phi-4","provider":"runpod","workload":{"kind":"agent","peak_concurrent_requests":3,"input_tokens":1500,"output_tokens":300}}`)
-	if body := agent.Body.String(); agent.Code != http.StatusOK || !strings.Contains(body, `"status":"needs_input"`) || strings.Contains(body, `"deployment_draft"`) || !strings.Contains(body, "the runtime's defaults don't turn on tool calling") {
-		t.Fatalf("agent: status=%d body=%s", agent.Code, body)
+	if conflict := call(handler, http.MethodPost, "/api/v1/planning/intents", `{"model":"microsoft/phi-4","context_tokens":256,"workload":{"peak_concurrent_requests":1,"input_tokens":16000,"output_tokens":1000}}`); conflict.Code != http.StatusUnprocessableEntity || !strings.Contains(conflict.Body.String(), "send one or the other") {
+		t.Fatalf("context_tokens beside a workload: status=%d body=%s", conflict.Code, conflict.Body.String())
 	}
 
 	unsupported := call(handler, http.MethodPost, "/api/v1/planning/intents", `{"intent":"chat","model":"RWKV/rwkv-4-169m-pile"}`)

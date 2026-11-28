@@ -226,6 +226,51 @@ func NormalizeLoad(contextTokens, concurrency, declared int) (int, int) {
 	return contextTokens, min(concurrency, MaxConcurrency)
 }
 
+// LoadError says the check cannot run at the load that was asked for:
+// Evaluate would quietly size a different one (NormalizeLoad).
+type LoadError struct {
+	// Field is "context_tokens" or "concurrency".
+	Field     string
+	Requested int
+	// Limit is the bound the request is outside of. Declared means it is the
+	// model's own context length.
+	Limit    int
+	Declared bool
+}
+
+func (e *LoadError) Error() string {
+	if e.Declared {
+		return fmt.Sprintf("%s %d is above the model's own context length of %d", e.Field, e.Requested, e.Limit)
+	}
+	return fmt.Sprintf("%s %d is outside the check's bound of %d", e.Field, e.Requested, e.Limit)
+}
+
+// EvaluateExact is Evaluate at exactly the load in options, or a LoadError
+// when Evaluate would size a different load: a context above the model's own
+// context length or outside the check's bounds, or a concurrency outside its
+// bounds. Callers that state the load they sized for use it, so a quietly
+// smaller number never reads as the one asked for.
+func EvaluateExact(model Model, options EvaluateOptions) (Report, error) {
+	declared := 0
+	if model.Config != nil {
+		declared = model.Config.ContextLength
+	}
+	contextTokens, concurrency := NormalizeLoad(options.ContextTokens, options.Concurrency, declared)
+	switch {
+	case contextTokens != options.ContextTokens && declared > 0 && options.ContextTokens > declared:
+		return Report{}, &LoadError{Field: "context_tokens", Requested: options.ContextTokens, Limit: declared, Declared: true}
+	case contextTokens != options.ContextTokens && options.ContextTokens < MinContextTokens:
+		return Report{}, &LoadError{Field: "context_tokens", Requested: options.ContextTokens, Limit: MinContextTokens}
+	case contextTokens != options.ContextTokens:
+		return Report{}, &LoadError{Field: "context_tokens", Requested: options.ContextTokens, Limit: MaxContextTokens}
+	case concurrency != options.Concurrency && options.Concurrency < 1:
+		return Report{}, &LoadError{Field: "concurrency", Requested: options.Concurrency, Limit: 1}
+	case concurrency != options.Concurrency:
+		return Report{}, &LoadError{Field: "concurrency", Requested: options.Concurrency, Limit: MaxConcurrency}
+	}
+	return Evaluate(model, options), nil
+}
+
 // Evaluate turns what Hugging Face reported into the automatic check.
 func Evaluate(model Model, options EvaluateOptions) Report {
 	report := Report{

@@ -317,17 +317,11 @@ func (p Planner) Plan(request Request) (Plan, error) {
 			Price:         unavailablePrice("no exact current catalog observation selected"),
 		},
 	}
-	if startRequested(request) {
-		started, err := p.planStart(result, request)
-		if err != nil || request.Model == "" || hasStartingSetup(request.Model) {
-			return started, err
-		}
-		// A model with no starting setup falls back to its reviewed or
-		// checked plan, held to the same workload (planModel sees
-		// plan.start). A model with starting setups never falls back: when
-		// none holds the workload, the plan is not ready.
-		result.Start = started.Start
-		return p.planModel(result, request)
+	// A workload is sized only against starting setups. A Start request that
+	// names a model without one gets the empty state, never another path that
+	// sizes a model the feature has no evidence for.
+	if StartRequested(request) {
+		return p.planStart(result, request)
 	}
 	return p.planModel(result, request)
 }
@@ -342,11 +336,7 @@ func (p Planner) planModel(result Plan, request Request) (Plan, error) {
 	sort.Slice(recipes, func(i, j int) bool { return recipes[i].Name < recipes[j].Name })
 	entry, matched, suggestions := resolveModel(recipes, request.Model, request.Intent)
 	if !matched && p.Unreviewed != nil && request.Model != "" && strings.EqualFold(p.Unreviewed.Repository, UnreviewedRepository(request)) {
-		plan, err := p.planUnreviewed(result, request, recipes)
-		if err != nil || plan.Start == nil {
-			return plan, err
-		}
-		return holdCheckedToWorkload(plan, result), nil
+		return p.planUnreviewed(result, request, recipes)
 	}
 	if !matched {
 		result.Missing = append(result.Missing, MissingChoice{
@@ -375,12 +365,6 @@ func (p Planner) planModel(result Plan, request Request) (Plan, error) {
 	}
 	if entry.Gated {
 		result.Warnings = append(result.Warnings, "Model access is gated; verify license acceptance and provider-side artifact credentials before deployment.")
-	}
-	if result.Start != nil {
-		served, err := holdReviewedToWorkload(&result, entry, &profile, gpu)
-		if err != nil || !served {
-			return result, err
-		}
 	}
 	return p.complete(result, request, planTarget{entry: entry, profile: profile, gpu: gpu, gpuCount: max(1, profile.GPUCount), review: ReviewReviewed, modelOption: Option{Value: entry.Name, Label: entry.DisplayName, State: "reviewed"}, gpuOptions: gpuOptions(profile), evidence: "reviewed model recipe"})
 }
@@ -528,7 +512,7 @@ func normalizeRequest(request Request) Request {
 }
 
 func validateRequest(request Request) error {
-	if request.Intent == "" && request.Model == "" && !startRequested(request) {
+	if request.Intent == "" && request.Model == "" && !StartRequested(request) {
 		return errors.Join(ErrInvalidRequest, errors.New("intent, model, or workload is required"))
 	}
 	if err := validateStart(request); err != nil {

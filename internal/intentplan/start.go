@@ -250,12 +250,19 @@ type ClosedModel struct {
 	DocsPath       string `json:"docs_path"`
 }
 
-// startRequested reports a request that asks for a starting setup.
-func startRequested(request Request) bool {
+// StartRequested reports a request that asks for a starting setup: one with
+// a workload, a monthly budget, or a closed model.
+func StartRequested(request Request) bool {
 	return request.Workload != nil || request.CurrentClosedModel != "" || request.MonthlyBudgetUSD != nil
 }
 
 func validateStart(request Request) error {
+	// context_tokens and concurrency size a plan without a workload; a Start
+	// request is sized from its workload. Both at once would leave one
+	// silently unused.
+	if StartRequested(request) && (request.ContextTokens != 0 || request.Concurrency != 0) {
+		return errors.Join(ErrInvalidRequest, errors.New("context_tokens and concurrency size a plan without a workload, and a Start request (workload, monthly_budget_usd, or current_closed_model) is sized from its workload: send one or the other"))
+	}
 	if request.MonthlyBudgetUSD != nil {
 		budget := *request.MonthlyBudgetUSD
 		if math.IsNaN(budget) || math.IsInf(budget, 0) || budget <= 0 || budget > 10_000_000 {
@@ -383,12 +390,13 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 	if len(chosen) == 0 {
 		answer.Reason = noSuggestionReason(request, workload, matchedModel, modelName, excluded)
 		result.Start = &answer
-		if request.Model != "" && !matchedModel {
-			return result, nil
-		}
 		// Nothing is suggested, so the plan has no configuration and no
 		// deployment draft: it is not ready, whatever the model.
-		result.Missing = append(result.Missing, MissingChoice{Field: "model", Prompt: "Which model do you want to start from?", Reason: answer.Reason, Options: startModelOptions(), Remediation: "Choose a model with a starting setup, or change the workload."})
+		remediation := "Choose a model with a starting setup, or change the workload."
+		if !matchedModel {
+			remediation = "Choose a model with a starting setup, or plan " + request.Model + " without a workload, budget, or closed model."
+		}
+		result.Missing = append(result.Missing, MissingChoice{Field: "model", Prompt: "Which model do you want to start from?", Reason: answer.Reason, Options: startModelOptions(), Remediation: remediation})
 		result.Choices = append(result.Choices, Choice{Field: "model", Label: "Model", Editable: true, Required: true, Options: startModelOptions()})
 		result.Architecture = baseArchitecture(nil)
 		return result, nil
@@ -430,21 +438,11 @@ const (
 	excludedMemory
 )
 
-// hasStartingSetup reports a model with at least one starting setup.
-func hasStartingSetup(model string) bool {
-	for _, setup := range curatedrecipe.StartingSetups() {
-		if setupMatchesModel(setup, model) {
-			return true
-		}
-	}
-	return false
-}
-
 // noSuggestionReason says why nothing was suggested, from what excluded the
 // setups that matched: tool calling, the context limit, or memory.
 func noSuggestionReason(request Request, workload StartWorkload, matchedModel bool, modelName string, excluded map[exclusionKind]int) string {
 	if !matchedModel {
-		return "InferCrane has no starting setup for " + request.Model + "."
+		return noStartingSetupReason(request.Model)
 	}
 	subject := "No starting setup"
 	if modelName != "" {
@@ -486,76 +484,36 @@ func noSuggestionReason(request Request, workload StartWorkload, matchedModel bo
 	}
 }
 
-// holdReviewedToWorkload holds the reviewed configuration of a model with no
-// starting setup to the Start workload, with the same checks a starting
-// setup gets: tool calling for agent traffic, the engine's and the model's
-// context limits, and memory for the peak at the workload's lengths. When one
-// replica does not hold the peak, the profile gets the replicas that do. When
-// the configuration cannot serve the workload, it reports false and leaves
-// the plan not ready, with no configuration and no draft, and the reason.
-func holdReviewedToWorkload(result *Plan, entry curatedrecipe.Entry, profile *curatedrecipe.ServingProfile, gpu string) (bool, error) {
-	workload := result.Start.Workload
-	if workload.Kind == WorkloadAgent && !callsTools(engineArgs(*profile)) {
-		refuseFallback(result, entry.DisplayName+" has no starting setup, and its reviewed configuration can't serve this workload: it doesn't turn on tool calling (--enable-auto-tool-choice with a --tool-call-parser), which agent traffic needs."+toolCallersSentence())
-		return false, nil
-	}
-	registries, err := modelcheck.Registries()
-	if err != nil {
-		return false, fmt.Errorf("read runtime model registries: %w", err)
-	}
-	fit, replicas, _, kind := fitMemory(entry, *profile, gpu, workload, registries)
-	if kind != excludedNone {
-		refuseFallback(result, entry.DisplayName+" has no starting setup, and its reviewed configuration can't serve this workload. "+fit.Reason)
-		return false, nil
-	}
-	if replicas > 1 {
-		if profile.ComputeMode == "serverless" {
-			profile.MaxReplicas = max(profile.MaxReplicas, replicas)
-		} else {
-			profile.MinReplicas = max(profile.MinReplicas, replicas)
-			profile.MaxReplicas = max(profile.MaxReplicas, profile.MinReplicas)
-		}
-	}
-	result.Start.Reason = entry.DisplayName + " has no starting setup, so the plan uses its reviewed configuration. " + fit.Reason
-	return true, nil
-}
-
-// holdCheckedToWorkload holds the plan for a model outside the catalog to the
-// Start workload. The automatic check already sized it at the workload's
-// lengths and peak; the runtime's defaults never turn on tool calling, so
-// agent traffic cannot use it.
-func holdCheckedToWorkload(plan, base Plan) Plan {
-	if plan.Model == nil {
-		return plan
-	}
-	if base.Start.Workload.Kind == WorkloadAgent && (plan.Configuration == nil || !callsTools(plan.Configuration.RuntimeArgs)) {
-		refused := base
-		refused.Model, refused.ModelCheck, refused.Warnings, refused.Evidence = plan.Model, plan.ModelCheck, plan.Warnings, plan.Evidence
-		refuseFallback(&refused, plan.Model.DisplayName+" has no starting setup, and InferCrane's automatic setup of it can't serve this workload: the runtime's defaults don't turn on tool calling, which agent traffic needs."+toolCallersSentence())
-		return refused
-	}
-	if plan.Configuration != nil {
-		plan.Start.Reason = plan.Model.DisplayName + " has no starting setup, so the plan uses InferCrane's automatic check of it, sized for your peak at your request lengths."
-	}
-	return plan
-}
-
-// refuseFallback leaves a plan not ready, with no configuration and no draft:
-// the model's fallback configuration cannot serve the workload.
-func refuseFallback(result *Plan, reason string) {
-	result.Start.Reason = reason
-	result.Configuration, result.DeploymentDraft = nil, nil
-	result.Status = "needs_input"
-	result.Missing = append(result.Missing[:0:0], MissingChoice{Field: "model", Prompt: "Which model do you want to start from?", Reason: reason, Options: startModelOptions(), Remediation: "Choose a model with a starting setup, or change the workload."})
-	result.Choices = []Choice{{Field: "model", Label: "Model", Editable: true, Required: true, Options: startModelOptions()}}
-	result.Architecture = baseArchitecture(result.Model)
-}
-
 func toolCallersSentence() string {
 	if callers := toolCallingModels(); len(callers) > 0 {
 		return " Models with a starting setup that does: " + strings.Join(callers, ", ") + "."
 	}
 	return ""
+}
+
+// noStartingSetupReason is the answer for a named model without a starting
+// setup: InferCrane sizes a workload only against starting setups, so it
+// names the two ways forward.
+func noStartingSetupReason(model string) string {
+	name, configuration := model, "check it automatically and use that configuration"
+	if entry, found := curatedrecipe.Get(model); found {
+		name, configuration = entry.DisplayName, "use its reviewed configuration"
+	} else {
+		for _, entry := range curatedrecipe.All() {
+			if strings.EqualFold(entry.Model, model) || strings.EqualFold(entry.DisplayName, model) {
+				name, configuration = entry.DisplayName, "use its reviewed configuration"
+			}
+		}
+	}
+	names := []string{}
+	for _, option := range startModelOptions() {
+		names = append(names, option.Label)
+	}
+	others := strings.Join(names, ", ")
+	if len(names) > 1 {
+		others = strings.Join(names[:len(names)-1], ", ") + ", or " + names[len(names)-1]
+	}
+	return name + " has no starting setup yet, so InferCrane can't size it for your workload. To " + configuration + ", plan it without a workload, budget, or closed model. Or start from a model that has a starting setup: " + others + "."
 }
 
 // toolCallingModels names the models with a starting setup whose command
@@ -704,14 +662,33 @@ func fitMemory(entry curatedrecipe.Entry, profile curatedrecipe.ServingProfile, 
 		return fit, 1, "", excludedNone
 	}
 	gpus := []modelcheck.GPU{{Name: gpu, MemoryGiB: memory, UsableMiB: usable}}
+	// The check runs at exactly the workload's load, or says it cannot: a
+	// quietly capped load never reads as the one the workload asked for.
+	var loadErr error
 	evaluate := func(concurrency int) modelcheck.Report {
-		return modelcheck.Evaluate(model, modelcheck.EvaluateOptions{ContextTokens: contextTokens, Concurrency: concurrency, GPUs: gpus, Registries: registries, Now: time.Now().UTC()})
+		report, err := modelcheck.EvaluateExact(model, modelcheck.EvaluateOptions{ContextTokens: contextTokens, Concurrency: concurrency, GPUs: gpus, Registries: registries, Now: time.Now().UTC()})
+		if err != nil && loadErr == nil {
+			loadErr = err
+		}
+		return report
 	}
 	holds := func(report modelcheck.Report) bool {
-		return report.Memory.State == modelcheck.Fits && report.Memory.GPUCount != nil && *report.Memory.GPUCount <= gpuCount
+		return report.Memory.State == modelcheck.Fits && report.Memory.GPUCount != nil && *report.Memory.GPUCount <= gpuCount && report.Memory.ContextTokens == contextTokens
 	}
 	peak := workload.PeakConcurrentRequests
 	report := evaluate(peak)
+	var load *modelcheck.LoadError
+	if errors.As(loadErr, &load) {
+		fit.State = FitDoesNotFit
+		fit.Reason = fmt.Sprintf("InferCrane's model check can't run at your load (%s), so this setup is not sized for it.", load.Error())
+		if load.Field == "context_tokens" && load.Declared {
+			fit.Reason = fmt.Sprintf("%s handles at most %s tokens per request (its own context length), and your requests need about %s.", entry.DisplayName, count(load.Limit), count(contextTokens))
+		}
+		if load.Field == "concurrency" {
+			return fit, 0, "", excludedMemory
+		}
+		return fit, 0, "", excludedContext
+	}
 	if report.Memory.State == modelcheck.Unknown {
 		fit.Reason = "InferCrane could not size this setup: " + report.Memory.Reason
 		return fit, 1, "", excludedNone

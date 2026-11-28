@@ -98,6 +98,9 @@ curl -fsS "$INFERCRANE_URL/api/v1/planning/intents" \
 | `monthly_budget_usd` | More than 0, at most 10,000,000 |
 | `current_closed_model` | At most 128 characters |
 
+`context_tokens` and `concurrency` size a plan without a workload. Beside any of the three Start
+fields they are refused with `422 invalid_intent`: send one or the other.
+
 The answer is `plan.start` (schema `infercrane.start/v1`):
 
 - `workload`: the inputs with defaults applied, and `defaults_applied` naming them. Without a
@@ -106,12 +109,12 @@ The answer is `plan.start` (schema `infercrane.start/v1`):
   `plan.configuration`, and its draft is the envelope's `deployment_draft`. When nothing is
   suggested, the plan is `needs_input`, `plan.configuration` and `deployment_draft` are absent (not
   `null`), and `reason` names what excluded the setups: tool calling, the context limit, or memory.
-- A named model with no starting setup is held to the same checks with its own configuration: the
-  reviewed one, or for a model outside the catalog, the automatic check's, which then sizes for the
-  workload's lengths and peak. Agent traffic needs tool calling, requests must fit the engine's and
-  the model's context limits, and the peak must fit in memory, with more replicas when one does
-  not hold it. If the configuration serves the workload, the plan uses it and `reason` says so;
-  otherwise the plan is `needs_input` with no configuration and no draft, and `reason` says why.
+- A workload is sized only against starting setups. A named model with no starting setup, in the
+  catalog or outside it, gets the same empty state: `needs_input`, no configuration, no draft, and
+  no replicas, cost, or fit. `reason` says so and names the ways forward: plan the model without
+  `workload`, `monthly_budget_usd`, and `current_closed_model` to use its reviewed configuration
+  (or, outside the catalog, its automatic check), or start from a model that has a starting setup.
+  A Start request reads nothing from Hugging Face.
 - `alternatives`: up to two more, from other models when no `model` was named.
 - `not_suggested`: every other starting setup that matched, with the reason.
 - `closed_model`: for `current_closed_model`, `open_equivalent` is always `unknown` and `next_step`
