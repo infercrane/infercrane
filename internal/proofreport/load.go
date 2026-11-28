@@ -49,15 +49,16 @@ func (r Request) Check() (Request, error) {
 // goes through the campaign report's tenant-scoped store, so a report never
 // reads another tenant's records. domain.ErrNotFound means a run does not
 // exist for the tenant; a missing evidence record is not an error, the field
-// that needs it stays unknown.
-func Load(ctx context.Context, store optimizationreport.Store, tenant string, request Request) (Report, error) {
+// that needs it stays unknown. options are the control plane's facts each
+// run's report reads (optimizationreport.Options).
+func Load(ctx context.Context, store optimizationreport.Store, tenant string, request Request, options optimizationreport.Options) (Report, error) {
 	request, err := request.Check()
 	if err != nil {
 		return Report{}, err
 	}
 	in := Input{Title: request.Title, PreparedFor: request.PreparedFor}
 	for _, id := range request.CampaignIDs {
-		report, err := optimizationreport.Load(ctx, store, tenant, id)
+		report, err := optimizationreport.Load(ctx, store, tenant, id, options)
 		if err != nil {
 			return Report{}, err
 		}
