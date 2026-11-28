@@ -30,6 +30,13 @@ type rig struct {
 // is awake and the others asleep, as the command leaves them.
 func newRig(t *testing.T, engines []*fakeEngine, policies map[string][]Band, policy string, timing Timing, queue int) *rig {
 	t.Helper()
+	return newRigOn(t, nil, engines, policies, policy, timing, queue)
+}
+
+// newRigOn is newRig with the switch, its controller and its proxies on
+// network, or on local sockets when network is nil.
+func newRigOn(t *testing.T, network *memNetwork, engines []*fakeEngine, policies map[string][]Band, policy string, timing Timing, queue int) *rig {
+	t.Helper()
 	cfg := Config{Listen: ":0", Policies: policies, Policy: policy, Timing: timing, QueueLimit: queue}
 	for _, engine := range engines {
 		cfg.Engines = append(cfg.Engines, engine.engine())
@@ -37,12 +44,27 @@ func newRig(t *testing.T, engines []*fakeEngine, policies map[string][]Band, pol
 	for _, engine := range engines {
 		engine.setAsleep(engine.name != InitialEngine(cfg))
 	}
-	sw, err := New(cfg, controllerFor())
+	controller := controllerFor()
+	if network != nil {
+		controller.Client = network.client(controller.Client.Timeout)
+	}
+	sw, err := New(cfg, controller)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var server *httptest.Server
+	if network != nil {
+		transport := network.transport()
+		for _, proxy := range sw.proxies {
+			proxy.Transport = transport
+		}
+		sw.metrics = network.client(sw.metrics.Timeout)
+		server = network.serve(sw.Handler())
+	} else {
+		server = httptest.NewServer(sw.Handler())
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &rig{sw: sw, server: httptest.NewServer(sw.Handler()), engines: engines, cancel: cancel, done: make(chan struct{})}
+	r := &rig{sw: sw, server: server, engines: engines, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(r.done)
 		sw.Run(ctx)
