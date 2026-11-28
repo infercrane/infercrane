@@ -511,6 +511,8 @@ func runLegacy(ctx context.Context, args []string) error {
 		return recipeCommand(ctx, cfg, args[1:])
 	case "recipes":
 		return recipesCommand(ctx, cfg, args[1:])
+	case "start":
+		return startCommand(ctx, cfg, args[1:])
 	case "models":
 		if len(args) > 1 && args[1] == "check" {
 			return modelsCheckCommand(ctx, cfg, args[2:])

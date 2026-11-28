@@ -180,7 +180,10 @@ func reviewedCatalogName(repository string) string {
 func (a API) unreviewedForPlan(ctx context.Context, tenant string, request intentplan.Request) (*intentplan.UnreviewedModel, *modelCheckError) {
 	repository := intentplan.UnreviewedRepository(request)
 	recipes := curatedrecipe.All()
-	if repository == "" || intentplan.ResolvesReviewed(recipes, request) {
+	// A Start request sizes a workload only against starting setups, which a
+	// model outside the catalog never has, so it reads nothing from Hugging
+	// Face.
+	if repository == "" || intentplan.ResolvesReviewed(recipes, request) || intentplan.StartRequested(request) {
 		return nil, nil
 	}
 	report, failure := a.runModelCheck(ctx, modelCheckRequest{Tenant: tenant, Repository: repository, Revision: intentplan.UnreviewedRevision(request), ModelSecretReferenceID: request.ModelSecretReferenceID, ContextTokens: request.ContextTokens, Concurrency: request.Concurrency})

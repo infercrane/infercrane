@@ -117,7 +117,7 @@ func TestRootHelpShowsTheSelectedContextWithoutReadingSecrets(t *testing.T) {
 }
 
 func TestUnknownCommandSuggestsTheClosestCommand(t *testing.T) {
-	cases := map[string]string{"deplyo": "deploy", "stauts": "status", "optimise": "optimize", "ps": "deployments", "cost": "finops"}
+	cases := map[string]string{"deplyo": "deploy", "statsu": "status", "optimise": "optimize", "ps": "deployments", "cost": "finops"}
 	for typed, want := range cases {
 		err := run(context.Background(), []string{typed})
 		var unknown *UnknownCommandError
