@@ -509,7 +509,12 @@ func memoryFit(model Model, task string, options EvaluateOptions) MemoryFit {
 			return fit
 		}
 		kvTotal = perToken * int64(contextTokens) * int64(concurrency)
-		fit.Assumptions = append(fit.Assumptions, "every layer keeps a full-length KV cache, an upper bound for sliding-window models")
+		if config := model.Config; config.FullAttentionLayers > 0 && config.RecurrentStateBytes > 0 {
+			kvTotal += config.RecurrentStateBytes * int64(concurrency)
+			fit.Assumptions = append(fit.Assumptions, fmt.Sprintf("%d of %d layers keep a full-length KV cache; the other %d use linear attention and keep %d MiB of state per request", config.FullAttentionLayers, config.Layers, config.Layers-config.FullAttentionLayers, (config.RecurrentStateBytes+(1<<20)-1)>>20))
+		} else {
+			fit.Assumptions = append(fit.Assumptions, "every layer keeps a full-length KV cache, an upper bound for sliding-window models")
+		}
 	}
 	fit.KVCacheBytes = &kvTotal
 	if len(options.GPUs) == 0 {

@@ -13,9 +13,9 @@ import (
 // whose config.json needs a token, so their sizes are not recorded.
 var reviewedWithoutSizes = []string{"meta-llama/Llama-3.1-8B-Instruct", "google/gemma-3-4b-it"}
 
-// Every reviewed model on a built-in runtime has recorded sizes at its
-// catalog commit, or is listed as unreadable; none are recorded for a model
-// or commit the catalog does not review.
+// Every reviewed model with a profile on a built-in runtime has recorded
+// sizes at its catalog commit, or is listed as unreadable; none are recorded
+// for a model or commit the catalog does not review.
 func TestReviewedSizesMatchTheCatalogPins(t *testing.T) {
 	registries, err := Registries()
 	if err != nil {
@@ -23,7 +23,7 @@ func TestReviewedSizesMatchTheCatalogPins(t *testing.T) {
 	}
 	pinned := map[string]curatedrecipe.Entry{}
 	for _, entry := range curatedrecipe.All() {
-		if entry.Runtime != "vllm" && entry.Runtime != "sglang" {
+		if !builtInRuntime(entry) {
 			continue
 		}
 		pinned[entry.Model] = entry
@@ -48,8 +48,9 @@ func TestReviewedSizesMatchTheCatalogPins(t *testing.T) {
 	}
 	for _, entry := range reviewedSizes {
 		catalog, ok := pinned[entry.Repository]
-		if !ok || catalog.Revision != entry.Commit || !strings.HasPrefix(entry.ConfigDigest, "sha256:") || len(entry.ConfigDigest) != len("sha256:")+64 {
-			t.Fatalf("%s@%s is recorded but not a reviewed built-in catalog pin", entry.Repository, entry.Commit)
+		pinned := ok && catalog.Revision == entry.Commit || curatedrecipe.StartingPin(entry.Repository, entry.Commit)
+		if !pinned || !strings.HasPrefix(entry.ConfigDigest, "sha256:") || len(entry.ConfigDigest) != len("sha256:")+64 {
+			t.Fatalf("%s@%s is recorded but not a reviewed built-in catalog pin or a starting setup's pin", entry.Repository, entry.Commit)
 		}
 	}
 }
@@ -113,5 +114,43 @@ func TestUsableMemorySizesTheFit(t *testing.T) {
 	nominal, usable := fit(GPU{Name: "L4", MemoryGiB: 24}), fit(GPU{Name: "L4", MemoryGiB: 24, UsableMiB: 23034})
 	if nominal.State != Fits || *nominal.GPUCount != 1 || usable.State != Fits || *usable.GPUCount != 2 {
 		t.Fatalf("nominal %+v, usable %+v", nominal, usable)
+	}
+}
+
+// builtInRuntime reports a catalog entry that runs on vLLM or SGLang by
+// default or in one of its profiles.
+func builtInRuntime(entry curatedrecipe.Entry) bool {
+	if entry.Runtime == "vllm" || entry.Runtime == "sglang" {
+		return true
+	}
+	for _, profile := range entry.Profiles {
+		if profile.Runtime == "vllm" || profile.Runtime == "sglang" {
+			return true
+		}
+	}
+	return false
+}
+
+// The recorded sizes agree with what InferCrane's receipts ran: Qwen3.8-27B
+// FP8 served 32 requests of the recorded trace's mean length on one H100,
+// and Qwen3-8B started on one L4 at an 8,192-token context but not at its own
+// 40,960 tokens.
+func TestRecordedSizesAgreeWithTheReceipts(t *testing.T) {
+	registries, err := Registries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h100 := []GPU{{Name: "H100", MemoryGiB: 80, UsableMiB: 81559}}
+	l4 := []GPU{{Name: "L4", MemoryGiB: 24, UsableMiB: 23034}}
+	qwen38, _ := ReviewedModel("Qwen/Qwen3.8-27B-FP8", "")
+	if report := Evaluate(qwen38, EvaluateOptions{ContextTokens: 5587 + 564, Concurrency: 32, GPUs: h100, Registries: registries}); report.Memory.State != Fits || *report.Memory.GPUCount != 1 {
+		t.Fatalf("Qwen3.8-27B-FP8 at the receipt's load: %+v", report.Memory)
+	}
+	qwen3, _ := ReviewedModel("Qwen/Qwen3-8B", "")
+	if report := Evaluate(qwen3, EvaluateOptions{ContextTokens: 8192, Concurrency: 1, GPUs: l4, Registries: registries}); report.Memory.State != Fits {
+		t.Fatalf("Qwen3-8B at 8,192 tokens on an L4: %+v", report.Memory)
+	}
+	if report := Evaluate(qwen3, EvaluateOptions{ContextTokens: 40960, Concurrency: 1, GPUs: l4, Registries: registries}); report.Memory.State == Fits && *report.Memory.GPUCount == 1 {
+		t.Fatalf("Qwen3-8B at 40,960 tokens fits one L4 by the estimate, but vLLM refused to start: %+v", report.Memory)
 	}
 }
