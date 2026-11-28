@@ -57,12 +57,13 @@ func resultRecordSchemas() map[string]any {
 			"description": "The traffic kind, load, GPU and model to rank for, and the setups that could be measured there. Every gain is against current.",
 			"properties": map[string]any{"model": model, "accelerator": text, "engine_version": text, "kind": text, "load": map[string]any{"type": "integer", "minimum": 1}, "metric": text, "current": knobs,
 				"candidates": map[string]any{"type": "array", "minItems": 1, "maxItems": 32, "items": object([]string{"name", "knobs"}, map[string]any{"name": text, "knobs": knobs})}}},
-		"ResultRanking": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"algorithm", "metric", "records", "cells", "ranked"},
+		"ResultRanking": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"algorithm", "metric", "records", "cells", "inputs", "ranked"},
 			"description": "Setups ordered by the lower bound of their estimated gain over the current setup in similar measured results. It orders what to measure; it is not a result. A setup nothing similar measured is last and unknown.",
-			"properties": map[string]any{"algorithm": text, "metric": text, "records": integer, "cells": integer, "ranked": map[string]any{"type": "array", "items": object(
-				[]string{"name", "setup", "estimate", "lower", "cells", "weight", "known", "reason"},
-				map[string]any{"name": text, "setup": text, "estimate": number, "lower": number, "cells": integer, "weight": number, "known": map[string]any{"type": "boolean"},
-					"evidence": map[string]any{"type": "array", "items": evidence}, "reason": text})}}},
+			"properties": map[string]any{"algorithm": text, "metric": text, "records": integer, "cells": integer,
+				"inputs": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$", "description": "The sha256 of the algorithm, its settings and every measured result the ranking read; the same results in any order give the same digest."}, "ranked": map[string]any{"type": "array", "items": object(
+					[]string{"name", "setup", "estimate", "lower", "cells", "weight", "known", "reason"},
+					map[string]any{"name": text, "setup": text, "estimate": number, "lower": number, "cells": integer, "weight": number, "known": map[string]any{"type": "boolean"},
+						"evidence": map[string]any{"type": "array", "items": evidence}, "reason": text})}}},
 	}
 }
 

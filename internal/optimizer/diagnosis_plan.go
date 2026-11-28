@@ -67,6 +67,9 @@ type DiagnosisPlan struct {
 	// beside the load the server is asked to hold. Absent when the engine
 	// did not report the readings it needs.
 	CacheRoom *CacheRoom `json:"cache_room,omitempty"`
+	// Prior names the measured results that changed the order of the
+	// rules' choices (diagnosis_prior.go). Absent when none did.
+	Prior *PlanPrior `json:"prior,omitempty"`
 }
 
 // PlannedTechnique is one technique the diagnosis chose, in planning order.
@@ -152,9 +155,9 @@ func applyDiagnosis(proposal Proposal) (Proposal, error) {
 		facts.fp8Weights, facts.fp8Cache = precisionOf(proposal.Candidates[0].Deployment.Model.ID, controlArgs)
 	}
 	facts.supplied = suppliedDrafts(request)
-	choices := applyPrior(request, diagnosis, proposal, planTechniques(diagnosis, facts))
+	choices, prior := applyPrior(request, diagnosis, proposal, planTechniques(diagnosis, facts))
 	plan := &DiagnosisPlan{RulesVersion: DiagnosisRulesVersion, Endpoint: diagnosis.Endpoint, PrimaryBottleneck: diagnosis.PrimaryBottleneck, Techniques: []PlannedTechnique{}, NeededEvidence: []string{},
-		CacheRoom: cacheRoom(diagnosis, facts.drafts, facts.fp8Weights, facts.fp8Cache)}
+		CacheRoom: cacheRoom(diagnosis, facts.drafts, facts.fp8Weights, facts.fp8Cache), Prior: prior}
 	proposal.Diagnosis = plan
 	planned := make([]PlannedTechnique, len(choices))
 	for index, choice := range choices {
