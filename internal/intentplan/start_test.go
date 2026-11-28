@@ -450,15 +450,74 @@ func TestStartSendsAClosedModelToTheMigrationProof(t *testing.T) {
 	}
 }
 
-// A model with no starting setup keeps its reviewed plan, and the answer says
-// so.
+// A model with no starting setup keeps its reviewed plan when that
+// configuration serves the workload, and the answer says so.
 func TestStartKeepsTheReviewedPlanForOtherModels(t *testing.T) {
 	plan, err := startPlanner(t).Plan(Request{Model: "mistral-7b-instruct", Provider: "runpod", Workload: chat(4, 500, 200)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Start == nil || plan.Start.Suggested != nil || !strings.Contains(plan.Start.Reason, "no starting setup for mistral-7b-instruct") || plan.Model == nil || plan.Model.Name != "mistral-7b-instruct" || plan.Configuration == nil {
+	if plan.Start == nil || plan.Start.Suggested != nil || !strings.HasPrefix(plan.Start.Reason, "Mistral 7B Instruct has no starting setup, so the plan uses its reviewed configuration. By InferCrane's estimate") || plan.Model == nil || plan.Model.Name != "mistral-7b-instruct" || plan.Configuration == nil || plan.Status != "ready" || plan.DeploymentDraft == nil {
 		t.Fatalf("plan %+v start %+v", plan.Model, plan.Start)
+	}
+	// A peak one copy cannot hold gets the replicas that hold it, in the
+	// configuration and the draft.
+	plan, err = startPlanner(t).Plan(Request{Model: "mistral-7b-instruct", Provider: "runpod", Workload: chat(512, 8000, 1000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Status != "ready" || plan.Configuration == nil || plan.Configuration.MinReplicas < 2 || plan.DeploymentDraft.MinReplicas != plan.Configuration.MinReplicas || plan.Configuration.MaxReplicas < plan.Configuration.MinReplicas || !strings.Contains(plan.Start.Reason, "copies hold your peak of 512") {
+		t.Fatalf("replicas: %s %+v %s", plan.Status, plan.Configuration, plan.Start.Reason)
+	}
+	// An ordinary plan for the same model is not sized by any workload.
+	ordinary, err := startPlanner(t).Plan(Request{Model: "mistral-7b-instruct", Provider: "runpod"})
+	if err != nil || ordinary.Start != nil || ordinary.Configuration.MinReplicas != 1 {
+		t.Fatalf("ordinary plan %+v err=%v", ordinary.Configuration, err)
+	}
+}
+
+// A model with no starting setup gets the same checks as a starting setup
+// against its reviewed configuration. When that configuration cannot serve
+// the workload, the plan is not ready, has no draft, and says why.
+func TestStartHoldsTheReviewedFallbackToTheWorkload(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		request Request
+		reason  string
+	}{
+		{"context", Request{Model: "mistral-7b-instruct", Provider: "runpod", Workload: chat(1, 60000, 1000)},
+			"Mistral 7B Instruct has no starting setup, and its reviewed configuration can't serve this workload. Mistral 7B Instruct handles at most 32,768 tokens per request (its own context length), and your requests need about 61,000."},
+		{"agent", Request{Model: "granite-3.3-8b-instruct", Provider: "runpod", Workload: &Workload{Kind: WorkloadAgent, PeakConcurrentRequests: 4, InputTokens: 2000, OutputTokens: 400}},
+			"Granite 3.3 8B Instruct has no starting setup, and its reviewed configuration can't serve this workload: it doesn't turn on tool calling (--enable-auto-tool-choice with a --tool-call-parser), which agent traffic needs. Models with a starting setup that does: "},
+		{"peak and context", Request{Model: "qwen2.5-coder-7b-instruct", Provider: "runpod", Workload: chat(1024, 100000, 1000)},
+			"Qwen2.5 Coder 7B Instruct has no starting setup, and its reviewed configuration can't serve this workload. Qwen2.5 Coder 7B Instruct handles at most 32,768 tokens per request (its own context length), and your requests need about 101,000."},
+	} {
+		plan, err := startPlanner(t).Plan(test.request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Status != "needs_input" || plan.Configuration != nil || plan.DeploymentDraft != nil || plan.Start == nil || plan.Start.Suggested != nil || !strings.HasPrefix(plan.Start.Reason, test.reason) {
+			t.Fatalf("%s: status %s configuration %+v draft %+v start %+v", test.name, plan.Status, plan.Configuration, plan.DeploymentDraft, plan.Start)
+		}
+		if len(plan.Missing) != 1 || plan.Missing[0].Field != "model" || plan.Missing[0].Reason != plan.Start.Reason || plan.Model == nil {
+			t.Fatalf("%s: missing %+v model %+v", test.name, plan.Missing, plan.Model)
+		}
+		// Both are absent from the envelope, not null.
+		encoded, _ := json.Marshal(NewEnvelope(plan))
+		var envelope struct {
+			Plan map[string]json.RawMessage `json:"plan"`
+			Rest map[string]json.RawMessage
+		}
+		if err := json.Unmarshal(encoded, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		_ = json.Unmarshal(encoded, &envelope.Rest)
+		if _, found := envelope.Plan["configuration"]; found {
+			t.Fatalf("%s: configuration in the plan: %s", test.name, encoded)
+		}
+		if _, found := envelope.Rest["deployment_draft"]; found {
+			t.Fatalf("%s: deployment_draft in the envelope: %s", test.name, encoded)
+		}
 	}
 }
 

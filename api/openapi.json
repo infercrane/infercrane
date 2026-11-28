@@ -6383,6 +6383,7 @@
       },
       "IntentPlan": {
         "additionalProperties": false,
+        "description": "configuration is absent, never null, when no configuration is formed: for example when start suggests nothing and the named model has no configuration that serves the workload.",
         "properties": {
           "architecture": {
             "$ref": "#/components/schemas/IntentPlanArchitecture"
@@ -6625,6 +6626,7 @@
       },
       "IntentPlanEnvelope": {
         "additionalProperties": false,
+        "description": "deployment_draft is present only when plan.status is ready; otherwise it is absent, never null (for example when plan.start suggests nothing).",
         "properties": {
           "capacity_reserved": {
             "const": false,
@@ -16876,7 +16878,7 @@
             "type": "array"
           },
           "reason": {
-            "description": "Why nothing is suggested, when nothing is.",
+            "description": "Why nothing is suggested, when nothing is: what excluded the setups, or, for a model with no starting setup, whether its reviewed configuration serves the workload.",
             "type": "string"
           },
           "schema_version": {
@@ -16884,7 +16886,7 @@
             "type": "string"
           },
           "suggested": {
-            "description": "The first setup for this workload; also the plan's configuration and deployment draft. Null when no starting setup holds the workload.",
+            "description": "The first setup for this workload; also the plan's configuration and deployment draft. Null when no starting setup holds the workload; then plan.configuration and the envelope's deployment_draft are absent and reason says why, unless the named model has no starting setup and its reviewed configuration serves the workload.",
             "oneOf": [
               {
                 "$ref": "#/components/schemas/StartSetup"

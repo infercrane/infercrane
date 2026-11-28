@@ -354,7 +354,7 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 		if request.GPU != "" && !strings.EqualFold(setup.Profile.GPUHint, request.GPU) && !provideridentity.MatchesGPU("", setup.Profile.GPUHint, request.GPU) {
 			continue
 		}
-		if workload.Kind == WorkloadAgent && !callsTools(setup.Profile.RuntimeArgs) {
+		if workload.Kind == WorkloadAgent && !callsTools(engineArgs(setup.Profile)) {
 			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: setup.ID(), Reason: "This setup's command doesn't turn on tool calling (--enable-auto-tool-choice with a --tool-call-parser), and agent traffic needs it."})
 			excluded[excludedTools]++
 			continue
@@ -444,7 +444,7 @@ func hasStartingSetup(model string) bool {
 // setups that matched: tool calling, the context limit, or memory.
 func noSuggestionReason(request Request, workload StartWorkload, matchedModel bool, modelName string, excluded map[exclusionKind]int) string {
 	if !matchedModel {
-		return "InferCrane has no starting setup for " + request.Model + " yet. The plan uses its reviewed configuration instead."
+		return "InferCrane has no starting setup for " + request.Model + "."
 	}
 	subject := "No starting setup"
 	if modelName != "" {
@@ -455,10 +455,7 @@ func noSuggestionReason(request Request, workload StartWorkload, matchedModel bo
 		onGPU = " on " + request.GPU
 	}
 	contextTokens := max(workload.InputTokens+workload.OutputTokens, modelcheck.MinContextTokens)
-	tools := "turns on tool calling (--enable-auto-tool-choice with a --tool-call-parser), and agent traffic needs it."
-	if callers := toolCallingModels(); len(callers) > 0 {
-		tools += " Models with a starting setup that does: " + strings.Join(callers, ", ") + "."
-	}
+	tools := "turns on tool calling (--enable-auto-tool-choice with a --tool-call-parser), and agent traffic needs it." + toolCallersSentence()
 	switch {
 	case len(excluded) == 0:
 		return subject + " runs on " + request.GPU + "."
@@ -489,12 +486,84 @@ func noSuggestionReason(request Request, workload StartWorkload, matchedModel bo
 	}
 }
 
+// holdReviewedToWorkload holds the reviewed configuration of a model with no
+// starting setup to the Start workload, with the same checks a starting
+// setup gets: tool calling for agent traffic, the engine's and the model's
+// context limits, and memory for the peak at the workload's lengths. When one
+// replica does not hold the peak, the profile gets the replicas that do. When
+// the configuration cannot serve the workload, it reports false and leaves
+// the plan not ready, with no configuration and no draft, and the reason.
+func holdReviewedToWorkload(result *Plan, entry curatedrecipe.Entry, profile *curatedrecipe.ServingProfile, gpu string) (bool, error) {
+	workload := result.Start.Workload
+	if workload.Kind == WorkloadAgent && !callsTools(engineArgs(*profile)) {
+		refuseFallback(result, entry.DisplayName+" has no starting setup, and its reviewed configuration can't serve this workload: it doesn't turn on tool calling (--enable-auto-tool-choice with a --tool-call-parser), which agent traffic needs."+toolCallersSentence())
+		return false, nil
+	}
+	registries, err := modelcheck.Registries()
+	if err != nil {
+		return false, fmt.Errorf("read runtime model registries: %w", err)
+	}
+	fit, replicas, _, kind := fitMemory(entry, *profile, gpu, workload, registries)
+	if kind != excludedNone {
+		refuseFallback(result, entry.DisplayName+" has no starting setup, and its reviewed configuration can't serve this workload. "+fit.Reason)
+		return false, nil
+	}
+	if replicas > 1 {
+		if profile.ComputeMode == "serverless" {
+			profile.MaxReplicas = max(profile.MaxReplicas, replicas)
+		} else {
+			profile.MinReplicas = max(profile.MinReplicas, replicas)
+			profile.MaxReplicas = max(profile.MaxReplicas, profile.MinReplicas)
+		}
+	}
+	result.Start.Reason = entry.DisplayName + " has no starting setup, so the plan uses its reviewed configuration. " + fit.Reason
+	return true, nil
+}
+
+// holdCheckedToWorkload holds the plan for a model outside the catalog to the
+// Start workload. The automatic check already sized it at the workload's
+// lengths and peak; the runtime's defaults never turn on tool calling, so
+// agent traffic cannot use it.
+func holdCheckedToWorkload(plan, base Plan) Plan {
+	if plan.Model == nil {
+		return plan
+	}
+	if base.Start.Workload.Kind == WorkloadAgent && (plan.Configuration == nil || !callsTools(plan.Configuration.RuntimeArgs)) {
+		refused := base
+		refused.Model, refused.ModelCheck, refused.Warnings, refused.Evidence = plan.Model, plan.ModelCheck, plan.Warnings, plan.Evidence
+		refuseFallback(&refused, plan.Model.DisplayName+" has no starting setup, and InferCrane's automatic setup of it can't serve this workload: the runtime's defaults don't turn on tool calling, which agent traffic needs."+toolCallersSentence())
+		return refused
+	}
+	if plan.Configuration != nil {
+		plan.Start.Reason = plan.Model.DisplayName + " has no starting setup, so the plan uses InferCrane's automatic check of it, sized for your peak at your request lengths."
+	}
+	return plan
+}
+
+// refuseFallback leaves a plan not ready, with no configuration and no draft:
+// the model's fallback configuration cannot serve the workload.
+func refuseFallback(result *Plan, reason string) {
+	result.Start.Reason = reason
+	result.Configuration, result.DeploymentDraft = nil, nil
+	result.Status = "needs_input"
+	result.Missing = append(result.Missing[:0:0], MissingChoice{Field: "model", Prompt: "Which model do you want to start from?", Reason: reason, Options: startModelOptions(), Remediation: "Choose a model with a starting setup, or change the workload."})
+	result.Choices = []Choice{{Field: "model", Label: "Model", Editable: true, Required: true, Options: startModelOptions()}}
+	result.Architecture = baseArchitecture(result.Model)
+}
+
+func toolCallersSentence() string {
+	if callers := toolCallingModels(); len(callers) > 0 {
+		return " Models with a starting setup that does: " + strings.Join(callers, ", ") + "."
+	}
+	return ""
+}
+
 // toolCallingModels names the models with a starting setup whose command
 // turns on tool calling.
 func toolCallingModels() []string {
 	seen, names := map[string]bool{}, []string{}
 	for _, setup := range curatedrecipe.StartingSetups() {
-		if callsTools(setup.Profile.RuntimeArgs) && !seen[setup.Entry.Name] {
+		if callsTools(engineArgs(setup.Profile)) && !seen[setup.Entry.Name] {
 			seen[setup.Entry.Name] = true
 			names = append(names, setup.Entry.DisplayName)
 		}
@@ -565,9 +634,8 @@ func startModelOptions() []Option {
 }
 
 // sizeSetup runs InferCrane's model check on one replica of the setup at the
-// workload's lengths and peak. When one replica does not hold the peak's KV
-// cache, it finds how many requests one replica holds and how many replicas
-// hold the peak. Throughput is never inferred from memory.
+// workload's lengths and peak, and adds the latency reference for the
+// replicas that hold the peak. Throughput is never inferred from memory.
 func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload, registries modelcheck.RegistrySnapshot) (Setup, int, exclusionKind) {
 	profile := setup.Profile
 	image := ""
@@ -587,58 +655,78 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 	for name, value := range profile.RuntimeEnv {
 		sized.Engine.Env[name] = value
 	}
+	fit, replicas, replicasReason, kind := fitMemory(setup.Entry, profile, profile.GPUHint, workload, registries)
+	sized.Fit = SetupFit{Memory: fit, Budget: BudgetFit{State: FitUnknown, Reason: "No current monthly cost, so the budget fit is unknown."}, Latency: latencyFit(setup, workload, 1)}
+	if kind != excludedNone {
+		return sized, 0, kind
+	}
+	sized.Replicas, sized.ReplicasReason = replicas, replicasReason
+	if replicas > 1 {
+		// Each copy serves its share of the peak, so a reference is compared
+		// with that share.
+		sized.Fit.Latency = latencyFit(setup, workload, replicas)
+	}
+	return sized, replicas, excludedNone
+}
+
+// fitMemory checks one replica of a profile on gpu against the workload: the
+// engine's context limit, the model's own context length, and the memory for
+// the peak at the workload's lengths. When one replica does not hold the
+// peak's KV cache, it finds how many requests one replica holds and how many
+// replicas hold the peak. Without recorded sizes the fit is unknown and the
+// profile is not excluded.
+func fitMemory(entry curatedrecipe.Entry, profile curatedrecipe.ServingProfile, gpu string, workload StartWorkload, registries modelcheck.RegistrySnapshot) (MemoryFit, int, string, exclusionKind) {
 	contextTokens := max(workload.InputTokens+workload.OutputTokens, modelcheck.MinContextTokens)
 	fit := MemoryFit{State: FitUnknown, ContextTokens: contextTokens, Concurrency: workload.PeakConcurrentRequests, Source: "InferCrane's model check of the weights and config.json at the pinned commit"}
-	if usable, known := provideridentity.AcceleratorUsableMemoryMiB(profile.GPUHint); known {
-		gib := math.Round(float64(usable)*float64(profile.GPUCount)/1024*10) / 10
+	gpuCount := max(profile.GPUCount, 1)
+	if usable, known := provideridentity.AcceleratorUsableMemoryMiB(gpu); known {
+		gib := math.Round(float64(usable)*float64(gpuCount)/1024*10) / 10
 		fit.GPUMemoryGiB = &gib
 	}
-	sized.Fit = SetupFit{Memory: fit, Budget: BudgetFit{State: FitUnknown, Reason: "No current monthly cost, so the budget fit is unknown."}, Latency: latencyFit(setup, workload, 1)}
-	if value, set := optimizationcapability.ContextLength(profile.RuntimeArgs); set && contextTokensOver(value, contextTokens) {
+	if value, set := optimizationcapability.ContextLength(engineArgs(profile)); set && contextTokensOver(value, contextTokens) {
 		limit, _ := strconv.Atoi(value)
-		sized.Fit.Memory.State = FitDoesNotFit
-		sized.Fit.Memory.Reason = fmt.Sprintf("This setup accepts at most %s tokens per request (--max-model-len %d), and your requests need about %s.", count(limit), limit, count(contextTokens))
-		return sized, 0, excludedContext
+		fit.State = FitDoesNotFit
+		fit.Reason = fmt.Sprintf("This setup accepts at most %s tokens per request (--max-model-len %d), and your requests need about %s.", count(limit), limit, count(contextTokens))
+		return fit, 0, "", excludedContext
 	}
-	model, recorded := modelcheck.ReviewedModel(setup.Entry.Model, setup.Entry.Revision)
+	model, recorded := modelcheck.ReviewedModel(entry.Model, entry.Revision)
 	// The model's own context length bounds every request, whatever the GPU;
 	// the memory check alone would cap the request silently.
 	if recorded && model.Config != nil && model.Config.ContextLength > 0 && contextTokens > model.Config.ContextLength {
-		sized.Fit.Memory.State = FitDoesNotFit
-		sized.Fit.Memory.Reason = fmt.Sprintf("%s handles at most %s tokens per request (its own context length), and your requests need about %s.", setup.Entry.DisplayName, count(model.Config.ContextLength), count(contextTokens))
-		return sized, 0, excludedContext
+		fit.State = FitDoesNotFit
+		fit.Reason = fmt.Sprintf("%s handles at most %s tokens per request (its own context length), and your requests need about %s.", entry.DisplayName, count(model.Config.ContextLength), count(contextTokens))
+		return fit, 0, "", excludedContext
 	}
-	usable, known := provideridentity.AcceleratorUsableMemoryMiB(profile.GPUHint)
-	memory, memoryKnown := provideridentity.AcceleratorMemoryGiB(profile.GPUHint)
+	usable, known := provideridentity.AcceleratorUsableMemoryMiB(gpu)
+	memory, memoryKnown := provideridentity.AcceleratorMemoryGiB(gpu)
 	if !recorded || !known || !memoryKnown {
-		sized.Fit.Memory.Reason = "InferCrane has no recorded size for this model version, or no memory figure for this GPU, so whether it fits is unknown."
-		return sized, 1, excludedNone
+		fit.Reason = "InferCrane has no recorded size for this model version, or no memory figure for this GPU, so whether it fits is unknown."
+		return fit, 1, "", excludedNone
 	}
-	gpus := []modelcheck.GPU{{Name: profile.GPUHint, MemoryGiB: memory, UsableMiB: usable}}
+	gpus := []modelcheck.GPU{{Name: gpu, MemoryGiB: memory, UsableMiB: usable}}
 	evaluate := func(concurrency int) modelcheck.Report {
 		return modelcheck.Evaluate(model, modelcheck.EvaluateOptions{ContextTokens: contextTokens, Concurrency: concurrency, GPUs: gpus, Registries: registries, Now: time.Now().UTC()})
 	}
 	holds := func(report modelcheck.Report) bool {
-		return report.Memory.State == modelcheck.Fits && report.Memory.GPUCount != nil && *report.Memory.GPUCount <= profile.GPUCount
+		return report.Memory.State == modelcheck.Fits && report.Memory.GPUCount != nil && *report.Memory.GPUCount <= gpuCount
 	}
 	peak := workload.PeakConcurrentRequests
 	report := evaluate(peak)
 	if report.Memory.State == modelcheck.Unknown {
-		sized.Fit.Memory.Reason = "InferCrane could not size this setup: " + report.Memory.Reason
-		return sized, 1, excludedNone
+		fit.Reason = "InferCrane could not size this setup: " + report.Memory.Reason
+		return fit, 1, "", excludedNone
 	}
-	gpuLabel := gpuCountLabel(profile.GPUCount, profile.GPUHint)
+	gpuLabel := gpuCountLabel(gpuCount, gpu)
 	if holds(report) {
-		sized.Fit.Memory.State = FitFits
-		sized.Fit.Memory.RequiredGiB = requiredGiB(report)
-		sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, the model and %s of about %s tokens fit in the memory of %s.", requestsLabel(peak), count(contextTokens), gpuLabel)
-		sized.ReplicasReason = "One copy of the model has room for your peak in GPU memory. The Proof measures whether it answers fast enough."
-		return sized, 1, excludedNone
+		fit.State = FitFits
+		fit.RequiredGiB = requiredGiB(report)
+		fit.Reason = fmt.Sprintf("By InferCrane's estimate, the model and %s of about %s tokens fit in the memory of %s.", requestsLabel(peak), count(contextTokens), gpuLabel)
+		return fit, 1, "One copy of the model has room for your peak in GPU memory. The Proof measures whether it answers fast enough.", excludedNone
 	}
 	if one := evaluate(1); !holds(one) {
-		sized.Fit.Memory.State = FitDoesNotFit
-		sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, even one request of about %s tokens does not fit in the memory of %s next to the model.", count(contextTokens), gpuLabel)
-		return sized, 0, excludedMemory
+		fit.State = FitDoesNotFit
+		fit.Reason = fmt.Sprintf("By InferCrane's estimate, even one request of about %s tokens does not fit in the memory of %s next to the model.", count(contextTokens), gpuLabel)
+		return fit, 0, "", excludedMemory
 	}
 	low, high := 1, peak
 	for low < high {
@@ -650,16 +738,17 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 		}
 	}
 	replicas := (peak + low - 1) / low
-	sized.Replicas = replicas
-	sized.Fit.Memory.State = FitFits
-	sized.Fit.Memory.Concurrency = low
-	sized.Fit.Memory.RequiredGiB = requiredGiB(evaluate(low))
-	sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, one copy of the model on %s has memory for %s of about %s tokens, so %s copies hold your peak of %s.", gpuLabel, requestsLabel(low), count(contextTokens), count(replicas), count(peak))
-	sized.ReplicasReason = fmt.Sprintf("%s copies of the model have room for your peak in GPU memory. The Proof measures whether they answer fast enough.", count(replicas))
-	// Each copy serves its share of the peak, so a reference is compared with
-	// that share.
-	sized.Fit.Latency = latencyFit(setup, workload, replicas)
-	return sized, replicas, excludedNone
+	fit.State = FitFits
+	fit.Concurrency = low
+	fit.RequiredGiB = requiredGiB(evaluate(low))
+	fit.Reason = fmt.Sprintf("By InferCrane's estimate, one copy of the model on %s has memory for %s of about %s tokens, so %s copies hold your peak of %s.", gpuLabel, requestsLabel(low), count(contextTokens), count(replicas), count(peak))
+	return fit, replicas, fmt.Sprintf("%s copies of the model have room for your peak in GPU memory. The Proof measures whether they answer fast enough.", count(replicas)), excludedNone
+}
+
+// engineArgs is every engine argument a profile sets: its runtime arguments
+// and, for a custom image, the command.
+func engineArgs(profile curatedrecipe.ServingProfile) []string {
+	return append(append([]string{}, profile.RuntimeArgs...), profile.Workload.Command...)
 }
 
 func gpuCountLabel(count int, gpu string) string {

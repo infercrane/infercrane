@@ -43,11 +43,11 @@ func startSchemas() map[string]any {
 		"StartAnswer": object([]string{"schema_version", "workload", "suggested", "alternatives", "not_suggested", "closed_model", "boundary"}, map[string]any{
 			"schema_version": map[string]any{"type": "string", "const": "infercrane.start/v1"},
 			"workload":       ref("StartWorkload"),
-			"suggested":      map[string]any{"oneOf": []any{ref("StartSetup"), map[string]any{"type": "null"}}, "description": "The first setup for this workload; also the plan's configuration and deployment draft. Null when no starting setup holds the workload."},
+			"suggested":      map[string]any{"oneOf": []any{ref("StartSetup"), map[string]any{"type": "null"}}, "description": "The first setup for this workload; also the plan's configuration and deployment draft. Null when no starting setup holds the workload; then plan.configuration and the envelope's deployment_draft are absent and reason says why, unless the named model has no starting setup and its reviewed configuration serves the workload."},
 			"alternatives":   map[string]any{"type": "array", "maxItems": 2, "items": ref("StartSetup"), "description": "Up to two more, from other models when no model was named."},
 			"not_suggested":  map[string]any{"type": "array", "items": object([]string{"id", "reason"}, map[string]any{"id": text, "reason": text})},
 			"closed_model":   map[string]any{"oneOf": []any{ref("StartClosedModel"), map[string]any{"type": "null"}}},
-			"reason":         map[string]any{"type": "string", "description": "Why nothing is suggested, when nothing is."},
+			"reason":         map[string]any{"type": "string", "description": "Why nothing is suggested, when nothing is: what excluded the setups, or, for a model with no starting setup, whether its reviewed configuration serves the workload."},
 			"boundary":       text,
 		}),
 		"StartWorkload": object([]string{"kind", "peak_concurrent_requests", "input_tokens", "output_tokens", "defaults_applied"}, map[string]any{

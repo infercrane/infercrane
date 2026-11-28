@@ -909,7 +909,7 @@ func intentPlanArchitectureSchema() map[string]any {
 }
 
 func intentPlanSchema() map[string]any {
-	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"schema_version", "status", "mutation", "interpretation", "choices", "missing_choices", "architecture", "evidence", "warnings"}, "properties": map[string]any{
+	return map[string]any{"type": "object", "additionalProperties": false, "description": "configuration is absent, never null, when no configuration is formed: for example when start suggests nothing and the named model has no configuration that serves the workload.", "required": []string{"schema_version", "status", "mutation", "interpretation", "choices", "missing_choices", "architecture", "evidence", "warnings"}, "properties": map[string]any{
 		"schema_version": map[string]any{"type": "string", "const": "infercrane.intent-plan/v1"}, "status": map[string]any{"type": "string", "enum": []string{"ready", "needs_input", "unsupported"}, "description": "unsupported: the automatic check found the model cannot run on the pinned runtimes; missing_choices names the reason and the nearest reviewed models."},
 		"mutation": map[string]any{"type": "string", "const": "none"}, "interpretation": ref("IntentPlanInterpretation"), "model": ref("IntentPlanModel"),
 		"configuration": ref("IntentPlanConfiguration"), "choices": map[string]any{"type": "array", "items": ref("IntentPlanChoice")},
@@ -949,7 +949,7 @@ func modelCheckSchema() map[string]any {
 }
 
 func intentPlanEnvelopeSchema() map[string]any {
-	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"plan", "provider_mutation", "capacity_reserved", "performance_claims", "selection_boundary"}, "properties": map[string]any{
+	return map[string]any{"type": "object", "additionalProperties": false, "description": "deployment_draft is present only when plan.status is ready; otherwise it is absent, never null (for example when plan.start suggests nothing).", "required": []string{"plan", "provider_mutation", "capacity_reserved", "performance_claims", "selection_boundary"}, "properties": map[string]any{
 		"plan": ref("IntentPlan"), "deployment_draft": ref("DeploymentCreate"), "provider_mutation": map[string]any{"type": "boolean", "const": false},
 		"capacity_reserved": map[string]any{"type": "boolean", "const": false}, "performance_claims": map[string]any{"type": "boolean", "const": false},
 		"selection_boundary": map[string]any{"type": "string"},

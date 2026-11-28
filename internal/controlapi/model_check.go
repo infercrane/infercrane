@@ -183,7 +183,8 @@ func (a API) unreviewedForPlan(ctx context.Context, tenant string, request inten
 	if repository == "" || intentplan.ResolvesReviewed(recipes, request) {
 		return nil, nil
 	}
-	report, failure := a.runModelCheck(ctx, modelCheckRequest{Tenant: tenant, Repository: repository, Revision: intentplan.UnreviewedRevision(request), ModelSecretReferenceID: request.ModelSecretReferenceID, ContextTokens: request.ContextTokens, Concurrency: request.Concurrency})
+	contextTokens, concurrency := intentplan.CheckSizing(request)
+	report, failure := a.runModelCheck(ctx, modelCheckRequest{Tenant: tenant, Repository: repository, Revision: intentplan.UnreviewedRevision(request), ModelSecretReferenceID: request.ModelSecretReferenceID, ContextTokens: contextTokens, Concurrency: concurrency})
 	if failure != nil {
 		if failure.Client {
 			return nil, failure

@@ -44,6 +44,24 @@ func UnreviewedRevision(request Request) string {
 	return "main"
 }
 
+// CheckSizing is the context and load the automatic check sizes an
+// unreviewed model for: the request's context_tokens and concurrency, or,
+// for a Start request that leaves them out, its workload's lengths and peak
+// when they are within the check's bounds.
+func CheckSizing(request Request) (int, int) {
+	contextTokens, concurrency := request.ContextTokens, request.Concurrency
+	if workload := request.Workload; workload != nil {
+		total := workload.InputTokens + workload.OutputTokens
+		if contextTokens == 0 && workload.InputTokens > 0 && workload.OutputTokens > 0 && total <= modelcheck.MaxContextTokens {
+			contextTokens = max(total, modelcheck.MinContextTokens)
+		}
+		if concurrency == 0 && workload.PeakConcurrentRequests > 0 && workload.PeakConcurrentRequests <= modelcheck.MaxConcurrency {
+			concurrency = workload.PeakConcurrentRequests
+		}
+	}
+	return contextTokens, concurrency
+}
+
 // ResolvesReviewed reports whether the request names exactly one reviewed
 // model, in which case no automatic check is needed.
 func ResolvesReviewed(recipes []curatedrecipe.Entry, request Request) bool {

@@ -322,12 +322,12 @@ func (p Planner) Plan(request Request) (Plan, error) {
 		if err != nil || request.Model == "" || hasStartingSetup(request.Model) {
 			return started, err
 		}
-		// A model with no starting setup keeps its reviewed or checked plan,
-		// and plan.start says why. A model with starting setups never falls
-		// back: when none holds the workload, the plan is not ready.
-		plan, err := p.planModel(result, request)
-		plan.Start = started.Start
-		return plan, err
+		// A model with no starting setup falls back to its reviewed or
+		// checked plan, held to the same workload (planModel sees
+		// plan.start). A model with starting setups never falls back: when
+		// none holds the workload, the plan is not ready.
+		result.Start = started.Start
+		return p.planModel(result, request)
 	}
 	return p.planModel(result, request)
 }
@@ -342,7 +342,11 @@ func (p Planner) planModel(result Plan, request Request) (Plan, error) {
 	sort.Slice(recipes, func(i, j int) bool { return recipes[i].Name < recipes[j].Name })
 	entry, matched, suggestions := resolveModel(recipes, request.Model, request.Intent)
 	if !matched && p.Unreviewed != nil && request.Model != "" && strings.EqualFold(p.Unreviewed.Repository, UnreviewedRepository(request)) {
-		return p.planUnreviewed(result, request, recipes)
+		plan, err := p.planUnreviewed(result, request, recipes)
+		if err != nil || plan.Start == nil {
+			return plan, err
+		}
+		return holdCheckedToWorkload(plan, result), nil
 	}
 	if !matched {
 		result.Missing = append(result.Missing, MissingChoice{
@@ -371,6 +375,12 @@ func (p Planner) planModel(result Plan, request Request) (Plan, error) {
 	}
 	if entry.Gated {
 		result.Warnings = append(result.Warnings, "Model access is gated; verify license acceptance and provider-side artifact credentials before deployment.")
+	}
+	if result.Start != nil {
+		served, err := holdReviewedToWorkload(&result, entry, &profile, gpu)
+		if err != nil || !served {
+			return result, err
+		}
 	}
 	return p.complete(result, request, planTarget{entry: entry, profile: profile, gpu: gpu, gpuCount: max(1, profile.GPUCount), review: ReviewReviewed, modelOption: Option{Value: entry.Name, Label: entry.DisplayName, State: "reviewed"}, gpuOptions: gpuOptions(profile), evidence: "reviewed model recipe"})
 }

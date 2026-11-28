@@ -104,9 +104,14 @@ The answer is `plan.start` (schema `infercrane.start/v1`):
   workload the defaults are chat, 8 requests at once, 1,024 tokens in, and 256 out.
 - `suggested`: one starting setup, or `null` with `reason`. The suggested setup is also
   `plan.configuration`, and its draft is the envelope's `deployment_draft`. When nothing is
-  suggested, the plan is `needs_input` with no configuration and no draft, and `reason` names what
-  excluded the setups: tool calling, the context limit, or memory. Only a named model with no
-  starting setup at all gets its reviewed plan instead, with `reason` saying so.
+  suggested, the plan is `needs_input`, `plan.configuration` and `deployment_draft` are absent (not
+  `null`), and `reason` names what excluded the setups: tool calling, the context limit, or memory.
+- A named model with no starting setup is held to the same checks with its own configuration: the
+  reviewed one, or for a model outside the catalog, the automatic check's, which then sizes for the
+  workload's lengths and peak. Agent traffic needs tool calling, requests must fit the engine's and
+  the model's context limits, and the peak must fit in memory, with more replicas when one does
+  not hold it. If the configuration serves the workload, the plan uses it and `reason` says so;
+  otherwise the plan is `needs_input` with no configuration and no draft, and `reason` says why.
 - `alternatives`: up to two more, from other models when no `model` was named.
 - `not_suggested`: every other starting setup that matched, with the reason.
 - `closed_model`: for `current_closed_model`, `open_equivalent` is always `unknown` and `next_step`
