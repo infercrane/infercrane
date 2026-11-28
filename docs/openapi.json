@@ -16964,7 +16964,7 @@
         "description": "One of InferCrane's measured runs that is comparable with the workload, on another machine: never a claim about the customer's deployment.",
         "properties": {
           "inside_target": {
-            "description": "Whether the run was inside the workload's latency target, in that run.",
+            "description": "Whether that run was inside the latency target the caller set. A fact about that run, not about the caller's servers.",
             "type": "boolean"
           },
           "inter_token_p95_ms": {
@@ -16998,6 +16998,7 @@
             "type": "string"
           },
           "output_tokens_per_second": {
+            "description": "That run's output speed. A cost reference gives no dollar figure.",
             "type": "number"
           },
           "ran_on": {
@@ -17010,10 +17011,6 @@
             "type": "string"
           },
           "ttft_p95_ms": {
-            "type": "number"
-          },
-          "usd_per_million_output_tokens": {
-            "description": "The run's speed at the provider's listed price; absent when the price is not shown or unknown. A reference, not a bound.",
             "type": "number"
           }
         },

@@ -182,10 +182,8 @@ type Reference struct {
 	TTFTP95MS       *float64 `json:"ttft_p95_ms,omitempty"`
 	InterTokenP95MS *float64 `json:"inter_token_p95_ms,omitempty"`
 	InsideTarget    *bool    `json:"inside_target,omitempty"`
-	// Speed, and what a million output tokens would cost at that speed and
-	// the provider's listed price.
-	OutputTokensPerSecond     *float64 `json:"output_tokens_per_second,omitempty"`
-	USDPerMillionOutputTokens *float64 `json:"usd_per_million_output_tokens,omitempty"`
+	// The run's output speed.
+	OutputTokensPerSecond *float64 `json:"output_tokens_per_second,omitempty"`
 	// Statement says it in one plain sentence for a screen.
 	Statement string `json:"statement"`
 }
@@ -222,8 +220,8 @@ type MonthlyCost struct {
 
 // TokenCost is the cost of a million output tokens on the customer's GPUs,
 // which needs their speed: unknown until the Proof measures it, or not_shown
-// when the price is InferCrane's rate. Reference gives a comparable run on
-// another machine and the figure it gives at the provider's price.
+// when the price is InferCrane's rate. Reference gives a comparable run's
+// speed on another machine, with no dollar figure.
 type TokenCost struct {
 	State     string     `json:"state"`
 	Reason    string     `json:"reason"`
@@ -322,9 +320,11 @@ type startCandidate struct {
 // planStart answers a Start request. It sizes every starting setup that
 // matches the requested model and GPU, keeps those that hold the workload in
 // memory, and orders them: priced before unpriced, then within budget, then
-// measured before documented, then by known monthly cost, then popularity. The first is suggested and the next two, from other models
-// when no model was named, are alternatives. The suggested setup also
-// becomes the plan's configuration, so its deployment draft is the plan's.
+// measured before documented, then by known monthly cost, then popularity.
+// The first is suggested and the next two, from other models when no model
+// was named, are alternatives. The suggested setup also becomes the plan's
+// configuration, so its deployment draft is the plan's. With nothing
+// suggested, the plan has neither, and the answer says why.
 func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 	workload := startWorkload(request)
 	answer := StartAnswer{SchemaVersion: StartSchemaVersion, Workload: workload, Alternatives: []Setup{}, NotSuggested: []Exclusion{}, Boundary: startBoundary}
@@ -341,22 +341,28 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 		return Plan{}, fmt.Errorf("read runtime model registries: %w", err)
 	}
 	candidates := []startCandidate{}
-	matchedModel := request.Model == ""
+	matchedModel, modelName := request.Model == "", ""
+	excluded := map[exclusionKind]int{}
 	for _, setup := range curatedrecipe.StartingSetups() {
 		if request.Model != "" && !setupMatchesModel(setup, request.Model) {
 			continue
 		}
 		matchedModel = true
+		if request.Model != "" {
+			modelName = setup.Entry.DisplayName
+		}
 		if request.GPU != "" && !strings.EqualFold(setup.Profile.GPUHint, request.GPU) && !provideridentity.MatchesGPU("", setup.Profile.GPUHint, request.GPU) {
 			continue
 		}
 		if workload.Kind == WorkloadAgent && !callsTools(setup.Profile.RuntimeArgs) {
 			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: setup.ID(), Reason: "This setup's command doesn't turn on tool calling (--enable-auto-tool-choice with a --tool-call-parser), and agent traffic needs it."})
+			excluded[excludedTools]++
 			continue
 		}
-		sized, replicas, fits := p.sizeSetup(setup, workload, registries)
-		if !fits {
+		sized, replicas, kind := p.sizeSetup(setup, workload, registries)
+		if kind != excludedNone {
 			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: setup.ID(), Reason: sized.Fit.Memory.Reason})
+			excluded[kind]++
 			continue
 		}
 		candidates = append(candidates, startCandidate{setup: setup, sized: sized, replicas: replicas})
@@ -375,18 +381,13 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 	sort.SliceStable(candidates, func(i, j int) bool { return startLess(candidates[i].sized, candidates[j].sized) })
 	chosen := chooseStart(candidates, request.Model == "")
 	if len(chosen) == 0 {
-		switch {
-		case !matchedModel:
-			answer.Reason = "InferCrane has no starting setup for " + request.Model + " yet. The plan uses its reviewed configuration instead."
-		case request.GPU != "" && len(answer.NotSuggested) == 0:
-			answer.Reason = "No starting setup runs on " + request.GPU + "."
-		default:
-			answer.Reason = "No starting setup has the memory for this workload. Lower the peak or the request lengths, or choose a GPU with more memory."
-		}
+		answer.Reason = noSuggestionReason(request, workload, matchedModel, modelName, excluded)
 		result.Start = &answer
 		if request.Model != "" && !matchedModel {
 			return result, nil
 		}
+		// Nothing is suggested, so the plan has no configuration and no
+		// deployment draft: it is not ready, whatever the model.
 		result.Missing = append(result.Missing, MissingChoice{Field: "model", Prompt: "Which model do you want to start from?", Reason: answer.Reason, Options: startModelOptions(), Remediation: "Choose a model with a starting setup, or change the workload."})
 		result.Choices = append(result.Choices, Choice{Field: "model", Label: "Model", Editable: true, Required: true, Options: startModelOptions()})
 		result.Architecture = baseArchitecture(nil)
@@ -417,6 +418,88 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 	}
 	planned.Start = &answer
 	return planned, nil
+}
+
+// exclusionKind is why a starting setup that matched was not a candidate.
+type exclusionKind int
+
+const (
+	excludedNone exclusionKind = iota
+	excludedTools
+	excludedContext
+	excludedMemory
+)
+
+// hasStartingSetup reports a model with at least one starting setup.
+func hasStartingSetup(model string) bool {
+	for _, setup := range curatedrecipe.StartingSetups() {
+		if setupMatchesModel(setup, model) {
+			return true
+		}
+	}
+	return false
+}
+
+// noSuggestionReason says why nothing was suggested, from what excluded the
+// setups that matched: tool calling, the context limit, or memory.
+func noSuggestionReason(request Request, workload StartWorkload, matchedModel bool, modelName string, excluded map[exclusionKind]int) string {
+	if !matchedModel {
+		return "InferCrane has no starting setup for " + request.Model + " yet. The plan uses its reviewed configuration instead."
+	}
+	subject := "No starting setup"
+	if modelName != "" {
+		subject = "None of " + modelName + "'s starting setups"
+	}
+	onGPU := ""
+	if request.GPU != "" {
+		onGPU = " on " + request.GPU
+	}
+	contextTokens := max(workload.InputTokens+workload.OutputTokens, modelcheck.MinContextTokens)
+	tools := "turns on tool calling (--enable-auto-tool-choice with a --tool-call-parser), and agent traffic needs it."
+	if callers := toolCallingModels(); len(callers) > 0 {
+		tools += " Models with a starting setup that does: " + strings.Join(callers, ", ") + "."
+	}
+	switch {
+	case len(excluded) == 0:
+		return subject + " runs on " + request.GPU + "."
+	case len(excluded) > 1:
+		parts := []string{}
+		for _, part := range []struct {
+			kind exclusionKind
+			text string
+		}{
+			{excludedTools, "%s %s tool calling, which agent traffic needs"},
+			{excludedContext, "%s %s requests as long as yours (about " + count(contextTokens) + " tokens)"},
+			{excludedMemory, "%s %s the memory for this workload"},
+		} {
+			n := excluded[part.kind]
+			if n == 0 {
+				continue
+			}
+			verb := map[exclusionKind][2]string{excludedTools: {"doesn't turn on", "don't turn on"}, excludedContext: {"doesn't accept", "don't accept"}, excludedMemory: {"doesn't have", "don't have"}}[part.kind]
+			parts = append(parts, fmt.Sprintf(part.text, count(n), verb[min(n-1, 1)]))
+		}
+		return subject + onGPU + " holds this workload: " + strings.Join(parts, "; ") + ". Each setup's reason is listed with it."
+	case excluded[excludedTools] > 0:
+		return subject + onGPU + " " + tools
+	case excluded[excludedContext] > 0:
+		return fmt.Sprintf("%s%s accepts requests as long as yours (about %s tokens). Shorten the requests, or choose a model with a longer context.", subject, onGPU, count(contextTokens))
+	default:
+		return subject + onGPU + " has the memory for this workload. Lower the peak or the request lengths, or choose a GPU with more memory."
+	}
+}
+
+// toolCallingModels names the models with a starting setup whose command
+// turns on tool calling.
+func toolCallingModels() []string {
+	seen, names := map[string]bool{}, []string{}
+	for _, setup := range curatedrecipe.StartingSetups() {
+		if callsTools(setup.Profile.RuntimeArgs) && !seen[setup.Entry.Name] {
+			seen[setup.Entry.Name] = true
+			names = append(names, setup.Entry.DisplayName)
+		}
+	}
+	return names
 }
 
 func chosenID(chosen []startCandidate, id string) bool {
@@ -485,7 +568,7 @@ func startModelOptions() []Option {
 // workload's lengths and peak. When one replica does not hold the peak's KV
 // cache, it finds how many requests one replica holds and how many replicas
 // hold the peak. Throughput is never inferred from memory.
-func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload, registries modelcheck.RegistrySnapshot) (Setup, int, bool) {
+func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload, registries modelcheck.RegistrySnapshot) (Setup, int, exclusionKind) {
 	profile := setup.Profile
 	image := ""
 	if pinned, ok := support.PinnedImage(profile.Runtime, profile.RuntimeVersion, provideridentity.PlatformCUDA); ok {
@@ -515,7 +598,7 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 		limit, _ := strconv.Atoi(value)
 		sized.Fit.Memory.State = FitDoesNotFit
 		sized.Fit.Memory.Reason = fmt.Sprintf("This setup accepts at most %s tokens per request (--max-model-len %d), and your requests need about %s.", count(limit), limit, count(contextTokens))
-		return sized, 0, false
+		return sized, 0, excludedContext
 	}
 	model, recorded := modelcheck.ReviewedModel(setup.Entry.Model, setup.Entry.Revision)
 	// The model's own context length bounds every request, whatever the GPU;
@@ -523,13 +606,13 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 	if recorded && model.Config != nil && model.Config.ContextLength > 0 && contextTokens > model.Config.ContextLength {
 		sized.Fit.Memory.State = FitDoesNotFit
 		sized.Fit.Memory.Reason = fmt.Sprintf("%s handles at most %s tokens per request (its own context length), and your requests need about %s.", setup.Entry.DisplayName, count(model.Config.ContextLength), count(contextTokens))
-		return sized, 0, false
+		return sized, 0, excludedContext
 	}
 	usable, known := provideridentity.AcceleratorUsableMemoryMiB(profile.GPUHint)
 	memory, memoryKnown := provideridentity.AcceleratorMemoryGiB(profile.GPUHint)
 	if !recorded || !known || !memoryKnown {
 		sized.Fit.Memory.Reason = "InferCrane has no recorded size for this model version, or no memory figure for this GPU, so whether it fits is unknown."
-		return sized, 1, true
+		return sized, 1, excludedNone
 	}
 	gpus := []modelcheck.GPU{{Name: profile.GPUHint, MemoryGiB: memory, UsableMiB: usable}}
 	evaluate := func(concurrency int) modelcheck.Report {
@@ -542,7 +625,7 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 	report := evaluate(peak)
 	if report.Memory.State == modelcheck.Unknown {
 		sized.Fit.Memory.Reason = "InferCrane could not size this setup: " + report.Memory.Reason
-		return sized, 1, true
+		return sized, 1, excludedNone
 	}
 	gpuLabel := gpuCountLabel(profile.GPUCount, profile.GPUHint)
 	if holds(report) {
@@ -550,12 +633,12 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 		sized.Fit.Memory.RequiredGiB = requiredGiB(report)
 		sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, the model and %s of about %s tokens fit in the memory of %s.", requestsLabel(peak), count(contextTokens), gpuLabel)
 		sized.ReplicasReason = "One copy of the model has room for your peak in GPU memory. The Proof measures whether it answers fast enough."
-		return sized, 1, true
+		return sized, 1, excludedNone
 	}
 	if one := evaluate(1); !holds(one) {
 		sized.Fit.Memory.State = FitDoesNotFit
 		sized.Fit.Memory.Reason = fmt.Sprintf("By InferCrane's estimate, even one request of about %s tokens does not fit in the memory of %s next to the model.", count(contextTokens), gpuLabel)
-		return sized, 0, false
+		return sized, 0, excludedMemory
 	}
 	low, high := 1, peak
 	for low < high {
@@ -576,7 +659,7 @@ func (p Planner) sizeSetup(setup curatedrecipe.Starting, workload StartWorkload,
 	// Each copy serves its share of the peak, so a reference is compared with
 	// that share.
 	sized.Fit.Latency = latencyFit(setup, workload, replicas)
-	return sized, replicas, true
+	return sized, replicas, excludedNone
 }
 
 func gpuCountLabel(count int, gpu string) string {
@@ -668,16 +751,17 @@ func latencyFit(setup curatedrecipe.Starting, workload StartWorkload, replicas i
 	reference.TTFTP95MS, reference.InterTokenP95MS, reference.InsideTarget = point.TTFTP95MS, point.InterTokenP95MS, &inside
 	figures := []string{}
 	if target.TTFTP95MS > 0 && point.TTFTP95MS != nil {
-		figures = append(figures, fmt.Sprintf("p95 time to first token %s ms", count(int(math.Round(*point.TTFTP95MS)))))
+		figures = append(figures, fmt.Sprintf("the first token arrived in %s ms", count(int(math.Round(*point.TTFTP95MS)))))
 	}
 	if target.TPOTP95MS > 0 && point.InterTokenP95MS != nil {
-		figures = append(figures, fmt.Sprintf("p95 time between tokens %.1f ms", *point.InterTokenP95MS))
+		figures = append(figures, fmt.Sprintf("tokens came %.1f ms apart", *point.InterTokenP95MS))
 	}
-	verdict := "outside your target in that run"
+	verdict := "outside the target you set"
 	if inside {
-		verdict = "inside your target in that run"
+		verdict = "inside the target you set"
 	}
-	reference.Statement = fmt.Sprintf("In %s, this setup had %s at %s, %s. The Proof measures it on your GPUs.", reference.RanOn, strings.Join(figures, " and "), describeCell(*point), verdict)
+	// A fact about that run, never a verdict on the caller's servers.
+	reference.Statement = fmt.Sprintf("In %s, with %s, %s at the 95th percentile, %s. Your servers may differ; the Proof measures them.", reference.RanOn, describeCell(*point), strings.Join(figures, " and "), verdict)
 	unknown.Reason = "Latency on your GPUs is unknown until the Proof measures it. The reference is a run on another machine, not a claim about yours."
 	unknown.Reference = &reference
 	return unknown
@@ -733,11 +817,11 @@ func shapeDistance(point curatedrecipe.MeasuredPoint, workload StartWorkload) fl
 	return math.Abs(math.Log(float64(point.InputTokens)/float64(workload.InputTokens))) + math.Abs(math.Log(float64(point.OutputTokens)/float64(workload.OutputTokens)))
 }
 
-// priceSetup fills the monthly cost, the budget fit, and the cost per million
-// output tokens from the price the plan selected.
+// priceSetup fills the monthly cost and the budget fit from the price the plan
+// selected, and the cost per million output tokens, which no price states.
 func (p Planner) priceSetup(sized *Setup, planned Plan, workload StartWorkload) {
 	sized.Cost.PerMonth = MonthlyCost{State: CostUnknown, Hours: HoursPerMonth, Replicas: sized.Replicas}
-	sized.Cost.PerMillionOutputTokens = TokenCost{State: CostUnknown}
+	sized.Cost.PerMillionOutputTokens = tokenCost(*sized, workload)
 	if planned.Configuration != nil {
 		sized.Provider, sized.Region = planned.Configuration.Provider, planned.Configuration.Region
 		sized.Cost.PerMonth.Provider, sized.Cost.PerMonth.Region = planned.Configuration.Provider, planned.Configuration.Region
@@ -746,12 +830,14 @@ func (p Planner) priceSetup(sized *Setup, planned Plan, workload StartWorkload) 
 	switch {
 	case price.State == PriceNotShown:
 		sized.Cost.PerMonth = MonthlyCost{State: CostNotShown, Hours: HoursPerMonth, Replicas: sized.Replicas, Provider: sized.Provider, Region: sized.Region, Reason: optimizationreport.PriceWithheldText}
-		sized.Cost.PerMillionOutputTokens = tokenCost(*sized, nil, workload)
 		sized.Cost.PerMillionOutputTokens.State, sized.Cost.PerMillionOutputTokens.Reason = CostNotShown, optimizationreport.PriceWithheldText
 		sized.Fit.Budget = BudgetFit{State: FitUnknown, Reason: "This setup runs on InferCrane's compute, whose price is not shown here, so the budget fit is unknown."}
 		return
 	case sized.Provider == "":
-		sized.Cost.PerMonth.Reason = "No cloud was chosen, and none has a current price for this GPU, so the cost is unknown."
+		// With no provider named, one with a current price is chosen, a
+		// price at InferCrane's rate included (choosing it by a fixed order),
+		// so this says only what is true in every case.
+		sized.Cost.PerMonth.Reason = "No cloud was chosen for this setup, so the cost is unknown."
 	case price.State != "current" || price.HourlyUSDPerReplica == nil:
 		sized.Cost.PerMonth.Reason = "No current price observation for " + gpuCountLabel(sized.GPUCount, sized.GPU) + " on " + sized.Provider + " in this region, so the cost is unknown."
 	case !price.DeploymentComparable || !strings.EqualFold(price.Currency, "USD"):
@@ -761,10 +847,6 @@ func (p Planner) priceSetup(sized *Setup, planned Plan, workload StartWorkload) 
 		monthly := math.Round(hourly*HoursPerMonth*float64(sized.Replicas)*100) / 100
 		sized.Cost.PerMonth = MonthlyCost{State: CostCurrent, USD: &monthly, HourlyUSD: &hourly, Hours: HoursPerMonth, Replicas: sized.Replicas, Provider: sized.Provider, Region: price.regionOr(sized.Region), Source: price.Source, ObservedAt: price.ObservedAt, ValidUntil: price.ValidUntil,
 			Reason: fmt.Sprintf("%s's listed price of $%.2f an hour for %s, for %s over %d hours. Stock, quota, discounts, and your invoice are separate.", sized.Provider, hourly, gpuCountLabel(sized.GPUCount, sized.GPU), replicasLabel(sized.Replicas), HoursPerMonth)}
-		sized.Cost.PerMillionOutputTokens = tokenCost(*sized, &hourly, workload)
-	}
-	if sized.Cost.PerMonth.State == CostUnknown {
-		sized.Cost.PerMillionOutputTokens = tokenCost(*sized, nil, workload)
 	}
 	sized.Fit.Budget = budgetFit(sized.Cost.PerMonth, workload.MonthlyBudgetUSD)
 }
@@ -779,13 +861,13 @@ func (p PriceEvidence) regionOr(region string) string {
 // tokenCost reports the cost of a million output tokens on the customer's
 // GPUs as unknown: it needs their speed, which only the Proof measures. A
 // receipt cell becomes a reference when the workload is at least as fast as
-// it, so the figure it gives is not flattering: load at most one copy's
+// it, so the speed it gives is not flattering: load at most one copy's
 // smallest share of the peak, prompt at least the workload's, answer at most
 // the workload's, and total context at least the workload's. Output speed
 // rises with load until a server is overloaded, so a share above the heaviest
-// load the receipt measured gives no reference. With hourly (a shown price),
-// the reference also gives the figure at that price.
-func tokenCost(sized Setup, hourly *float64, workload StartWorkload) TokenCost {
+// load the receipt measured gives no reference. The reference gives the run's
+// speed only, never a dollar figure.
+func tokenCost(sized Setup, workload StartWorkload) TokenCost {
 	cost := TokenCost{State: CostUnknown, Reason: "The cost per million output tokens on your GPUs needs their speed, which the Proof measures."}
 	setup, found := startingSetup(sized.ID)
 	if !found || len(setup.Profile.Starting.Measured) == 0 {
@@ -822,13 +904,7 @@ func tokenCost(sized Setup, hourly *float64, workload StartWorkload) TokenCost {
 	speed := best.OutputTokensPerSecond
 	reference.OutputTokensPerSecond = &speed
 	reference.Source = setup.Profile.Starting.Source.ReceiptURL
-	reference.Statement = fmt.Sprintf("In %s, this setup served %.1f output tokens a second at %s.", reference.RanOn, speed, describeCell(*best))
-	if hourly != nil {
-		usd := math.Round(*hourly/(speed*3600)*1e6*100) / 100
-		reference.USDPerMillionOutputTokens = &usd
-		reference.Statement += fmt.Sprintf(" At %s's listed price that would be $%.2f per million output tokens.", sized.Provider, usd)
-	}
-	reference.Statement += " A reference from another machine, not a figure for yours; the Proof measures it on your GPUs."
+	reference.Statement = fmt.Sprintf("In %s, this setup served %.1f output tokens a second at %s. A reference from another machine, not a figure for yours; the Proof measures it on your GPUs.", reference.RanOn, speed, describeCell(*best))
 	cost.Reason = "The cost per million output tokens on your GPUs needs their speed, which the Proof measures. The reference is a run on another machine, not a bound."
 	cost.Reference = &reference
 	return cost

@@ -971,10 +971,13 @@ func (a API) planIntent(w http.ResponseWriter, r *http.Request) {
 // ownCompute reports whether the caller deploys on a provider with its own
 // account: a provider its workspace owns, or one of its verified compute
 // connections. The planner calls it only on a control plane that sells
-// managed compute, and only for a provider with a price, so a planning request
-// reads compute connections at most once and only when a price depends on
-// it. When that read fails, no connection counts as the caller's own, so the
-// price is not shown: a plan never states InferCrane's rate by mistake.
+// managed compute, and only for a provider with a current price for the
+// plan's GPU, in an ordinary plan or a Start plan, because whether that price
+// is shown depends on it. Then, unless the workspace owns the provider, a
+// planning request reads compute connections from PostgreSQL, once at most;
+// without such a price it does not read them. When that read fails, no
+// connection counts as the caller's own, so the price is not shown: a plan
+// never states InferCrane's rate by mistake.
 func (a API) ownCompute(ctx context.Context, actor domain.Principal) func(string) bool {
 	var (
 		once        sync.Once

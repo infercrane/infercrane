@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -121,20 +122,31 @@ func TestStartGivesReferencesNotClaims(t *testing.T) {
 	reference := latency.Reference
 	if latency.State != FitUnknown || reference == nil || reference.MeasuredAt.Cell != "short chat" || reference.MeasuredAt.Concurrency != 16 || *reference.TTFTP95MS != 218.1 || *reference.InterTokenP95MS != 65.5 || reference.InsideTarget == nil || !*reference.InsideTarget ||
 		reference.RanOn != "InferCrane's run on one L4 on Modal, no router" || !strings.Contains(reference.Measurement, "median of the three servers") || !strings.Contains(reference.Source, "evidence/") ||
-		!strings.HasPrefix(reference.Statement, "In InferCrane's run on one L4 on Modal, no router, this setup had p95 time to first token 218 ms and p95 time between tokens 65.5 ms at 16 requests at once") || !strings.Contains(reference.Statement, "inside your target in that run") {
+		reference.Statement != "In InferCrane's run on one L4 on Modal, no router, with 16 requests at once, about 43 tokens in and 264 out (short chat), the first token arrived in 218 ms and tokens came 65.5 ms apart at the 95th percentile, inside the target you set. Your servers may differ; the Proof measures them." {
 		t.Fatalf("latency reference %+v %+v", latency, reference)
 	}
+	// The page for people quotes the statement exactly as the planner says it.
+	page, err := os.ReadFile("../../docs/start.mdx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quoted := plan(16, 40, 264, LatencyTarget{TTFTP95MS: 500}).Fit.Latency.Reference.Statement; !strings.Contains(strings.Join(strings.Fields(string(page)), " "), `"`+quoted+`"`) {
+		t.Fatalf("docs/start.mdx does not quote %q", quoted)
+	}
 	// The same cell is one the workload is at least as fast as, so it is a
-	// cost reference: its speed and the figure at the listed price, never a
-	// bound and never the state.
+	// cost reference: its speed only, with no dollar figure, never a bound
+	// and never the state.
 	cost := setup.Cost.PerMillionOutputTokens
-	if want := math.Round(.44/(242.7*3600)*1e6*100) / 100; cost.State != CostUnknown || cost.Reference == nil || *cost.Reference.OutputTokensPerSecond != 242.7 || *cost.Reference.USDPerMillionOutputTokens != want || cost.Reference.MeasuredAt.Cell != "short chat" || !strings.Contains(cost.Reference.Statement, "A reference from another machine, not a figure for yours") {
-		t.Fatalf("cost reference %+v, want %.2f", cost, want)
+	if cost.State != CostUnknown || cost.Reference == nil || *cost.Reference.OutputTokensPerSecond != 242.7 || cost.Reference.MeasuredAt.Cell != "short chat" || !strings.Contains(cost.Reference.Statement, "A reference from another machine, not a figure for yours") || strings.Contains(cost.Reference.Statement, "$") {
+		t.Fatalf("cost reference %+v", cost)
+	}
+	if encoded, _ := json.Marshal(cost); strings.Contains(string(encoded), "usd") {
+		t.Fatalf("the cost reference has a dollar figure: %s", encoded)
 	}
 	// 16 requests of 4,300 tokens need four copies on L4s; long context at 4
 	// is no heavier than one copy's smallest share and was outside the target.
 	missed := plan(16, 4000, 300, LatencyTarget{TTFTP95MS: 1000})
-	if reference := missed.Fit.Latency.Reference; missed.Replicas != 4 || missed.Fit.Latency.State != FitUnknown || reference == nil || reference.MeasuredAt.Cell != "long context" || reference.MeasuredAt.Concurrency != 4 || *reference.InsideTarget || !strings.Contains(reference.Statement, "outside your target in that run") {
+	if reference := missed.Fit.Latency.Reference; missed.Replicas != 4 || missed.Fit.Latency.State != FitUnknown || reference == nil || reference.MeasuredAt.Cell != "long context" || reference.MeasuredAt.Concurrency != 4 || *reference.InsideTarget || !strings.Contains(reference.Statement, "the first token arrived in 1,380 ms at the 95th percentile, outside the target you set. Your servers may differ") {
 		t.Fatalf("outside reference: replicas %d %+v", missed.Replicas, missed.Fit.Latency)
 	}
 	// No cell bounds 16 at 50 in and 250 out: no reference, the nearest named.
@@ -222,7 +234,8 @@ func TestStartGivesAgentTrafficOnlySetupsThatCallTools(t *testing.T) {
 
 // A price at InferCrane's rate decides nothing visible: with no provider
 // named on a managed plane, the same provider is chosen whatever the hidden
-// price. Where prices are shown, the lower one may choose.
+// price, and its cost says the price is withheld. Where prices are shown, the
+// lower one may choose.
 func TestStartChoosesNoProviderByAHiddenPrice(t *testing.T) {
 	choose := func(managed bool, aws float64) string {
 		t.Helper()
@@ -234,10 +247,15 @@ func TestStartChoosesNoProviderByAHiddenPrice(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if monthly := plan.Start.Suggested.Cost.PerMonth; managed && (monthly.State != CostNotShown || monthly.Reason != "priced at InferCrane's rate, not shown") {
+			t.Fatalf("withheld monthly cost %+v", monthly)
+		}
 		return plan.Start.Suggested.Provider
 	}
-	if cheap, dear := choose(true, .30), choose(true, .90); cheap != dear {
-		t.Fatalf("a hidden price chose the provider: %q at $0.30, %q at $0.90", cheap, dear)
+	// Both are ready and the setup has no cloud hint, so the order is
+	// provider ID.
+	if cheap, dear := choose(true, .30), choose(true, .90); cheap != dear || cheap != "aws" {
+		t.Fatalf("a hidden price chose the provider: %q at $0.30, %q at $0.90; want the first ready provider by ID", cheap, dear)
 	}
 	if cheap, dear := choose(false, .30), choose(false, .90); cheap != "aws" || dear != "runpod" {
 		t.Fatalf("shown prices: %q at $0.30, %q at $0.90", cheap, dear)
@@ -308,10 +326,57 @@ func TestStartExplainsWhatItDidNotSuggest(t *testing.T) {
 	if excluded != 2 {
 		t.Fatalf("agent exclusions %+v", plan.Start.NotSuggested)
 	}
-	// Nothing fits: no suggestion, and the model is a choice to make.
+	// Nothing fits: no suggestion, the true reason, and the model is a
+	// choice to make.
 	plan, _ = startPlanner(t).Plan(Request{GPU: "L4", Provider: "runpod", Workload: chat(1, 200000, 1000)})
-	if plan.Start.Suggested != nil || !strings.Contains(plan.Start.Reason, "has the memory for this workload") || plan.Status != "needs_input" || len(plan.Missing) != 1 || plan.Missing[0].Field != "model" {
+	if plan.Start.Suggested != nil || plan.Start.Reason != "No starting setup on L4 accepts requests as long as yours (about 201,000 tokens). Shorten the requests, or choose a model with a longer context." || plan.Status != "needs_input" || len(plan.Missing) != 1 || plan.Missing[0].Field != "model" {
 		t.Fatalf("nothing fits: %+v %+v", plan.Start, plan.Missing)
+	}
+}
+
+// A named model whose starting setups all fail the workload gets no
+// suggestion, and the plan is not ready and has no draft: it never falls back
+// to the model's reviewed plan, and the reason is the one that excluded them.
+func TestStartSuggestsNothingAndDraftsNothingWhenNoSetupHolds(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		request  Request
+		reason   string
+		excluded string
+	}{
+		{"agent", Request{Model: "qwen3-8b", Provider: "runpod", Workload: &Workload{Kind: WorkloadAgent, PeakConcurrentRequests: 4, InputTokens: 2000, OutputTokens: 400}},
+			"None of Qwen3 8B's starting setups turns on tool calling (--enable-auto-tool-choice with a --tool-call-parser), and agent traffic needs it. Models with a starting setup that does: ", "doesn't turn on tool calling"},
+		{"context", Request{Model: "qwen3-8b", Provider: "runpod", Workload: chat(1, 60000, 1000)},
+			"None of Qwen3 8B's starting setups accepts requests as long as yours (about 61,000 tokens). Shorten the requests, or choose a model with a longer context.", "tokens per request"},
+		{"one GPU", Request{Model: "qwen3-8b", GPU: "L4", Provider: "runpod", Workload: &Workload{Kind: WorkloadAgent, PeakConcurrentRequests: 1, InputTokens: 9000, OutputTokens: 400}},
+			"None of Qwen3 8B's starting setups on L4 turns on tool calling", "doesn't turn on tool calling"},
+	} {
+		plan, err := startPlanner(t).Plan(test.request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Start == nil || plan.Start.Suggested != nil || !strings.HasPrefix(plan.Start.Reason, test.reason) {
+			t.Fatalf("%s: start %+v", test.name, plan.Start)
+		}
+		if plan.Status == "ready" || plan.DeploymentDraft != nil || plan.Configuration != nil || len(plan.Missing) != 1 || plan.Missing[0].Reason != plan.Start.Reason {
+			t.Fatalf("%s: status %s draft %+v configuration %+v missing %+v", test.name, plan.Status, plan.DeploymentDraft, plan.Configuration, plan.Missing)
+		}
+		for _, exclusion := range plan.Start.NotSuggested {
+			if !strings.Contains(exclusion.Reason, test.excluded) {
+				t.Fatalf("%s: %s: %s", test.name, exclusion.ID, exclusion.Reason)
+			}
+		}
+		if test.name == "agent" && !strings.Contains(plan.Start.Reason, "Qwen3.5 9B") {
+			t.Fatalf("agent: no tool-calling model named: %s", plan.Start.Reason)
+		}
+	}
+	// Setups excluded for different reasons get a reason that counts each.
+	plan, err := startPlanner(t).Plan(Request{Provider: "runpod", Workload: &Workload{Kind: WorkloadAgent, PeakConcurrentRequests: 1, InputTokens: 270000, OutputTokens: 1000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Start.Suggested != nil || plan.Status == "ready" || !strings.HasPrefix(plan.Start.Reason, "No starting setup holds this workload: ") || !strings.Contains(plan.Start.Reason, "don't turn on tool calling, which agent traffic needs") || !strings.Contains(plan.Start.Reason, "requests as long as yours (about 271,000 tokens)") {
+		t.Fatalf("mixed: %+v", plan.Start)
 	}
 }
 
@@ -431,7 +496,7 @@ func TestStartShowsNoPriceAtInferCranesRate(t *testing.T) {
 	if setup.Cost.PerMonth.State != CostNotShown || setup.Cost.PerMonth.USD != nil || setup.Cost.PerMonth.HourlyUSD != nil || setup.Cost.PerMonth.Source != "" || setup.Cost.PerMonth.Reason != "priced at InferCrane's rate, not shown" {
 		t.Fatalf("monthly %+v", setup.Cost.PerMonth)
 	}
-	if setup.Cost.PerMillionOutputTokens.State != CostNotShown || setup.Cost.PerMillionOutputTokens.Reference == nil || setup.Cost.PerMillionOutputTokens.Reference.USDPerMillionOutputTokens != nil || setup.Fit.Budget.State != FitUnknown {
+	if setup.Cost.PerMillionOutputTokens.State != CostNotShown || setup.Cost.PerMillionOutputTokens.Reference == nil || setup.Fit.Budget.State != FitUnknown {
 		t.Fatalf("per token %+v budget %+v", setup.Cost.PerMillionOutputTokens, setup.Fit.Budget)
 	}
 	if plan.Evidence.Price.State != PriceNotShown || plan.Evidence.Price.HourlyUSDPerReplica != nil || plan.Evidence.Price.Source != "" {

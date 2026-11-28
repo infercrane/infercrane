@@ -90,8 +90,9 @@ type Planner struct {
 	// on InferCrane's compute, so its price is InferCrane's rate, which no
 	// plan shows or ranks by. OwnCompute reports whether the caller deploys on
 	// a provider with its own account (a workspace-owned provider or a
-	// verified compute connection); it is called only on such a control plane
-	// and only for a provider with a price, and nil means none.
+	// verified compute connection). It is called only on such a control plane
+	// and only for a provider that has a current price for the plan's GPU, so
+	// whether that price is shown depends on it; nil means none.
 	ManagedCompute bool
 	OwnCompute     func(provider string) bool
 }
@@ -318,9 +319,12 @@ func (p Planner) Plan(request Request) (Plan, error) {
 	}
 	if startRequested(request) {
 		started, err := p.planStart(result, request)
-		if err != nil || started.Start.Suggested != nil || request.Model == "" {
+		if err != nil || request.Model == "" || hasStartingSetup(request.Model) {
 			return started, err
 		}
+		// A model with no starting setup keeps its reviewed or checked plan,
+		// and plan.start says why. A model with starting setups never falls
+		// back: when none holds the workload, the plan is not ready.
 		plan, err := p.planModel(result, request)
 		plan.Start = started.Start
 		return plan, err
@@ -740,6 +744,9 @@ func (p Planner) chooseProvider(explicit, intent, region, gpu string, gpuCount i
 	if provider, ok := p.cheapestComparableProvider(providers, compatibleClouds, region, gpu, gpuCount); ok {
 		return provider, options, provider.State == "ready"
 	}
+	if provider, ok := p.providerAtInferCranesRate(providers, compatibleClouds, region, gpu, gpuCount, profile.CloudHint); ok {
+		return provider, options, provider.State == "ready"
+	}
 	if profile.CloudHint != "" {
 		for _, provider := range readyCompatible {
 			if provider.ID == profile.CloudHint {
@@ -756,7 +763,8 @@ func (p Planner) chooseProvider(explicit, intent, region, gpu string, gpuCount i
 // cheapestComparableProvider ranks price only after configuration compatibility
 // has been established. Connection readiness deliberately does not participate:
 // an unconnected provider may be the recommendation, but cannot make the plan
-// ready or authorize a launch.
+// ready or authorize a launch. Only shown prices compete: a price at
+// InferCrane's rate is not shown, so it decides nothing either.
 func (p Planner) cheapestComparableProvider(providers []Provider, compatibleClouds map[string]bool, region, gpu string, gpuCount int) (Provider, bool) {
 	var selected Provider
 	var selectedPrice pricing.Estimate
@@ -765,13 +773,8 @@ func (p Planner) cheapestComparableProvider(providers []Provider, compatibleClou
 		if !compatibleClouds[provider.ID] {
 			continue
 		}
-		// A price at InferCrane's rate is not shown, so it decides nothing
-		// visible either.
-		if p.withheld(provider.ID) {
-			continue
-		}
 		estimate, ok := p.selectPrice(provider.ID, region, gpu, gpuCount, true)
-		if !ok {
+		if !ok || p.withheld(provider.ID) {
 			continue
 		}
 		if !found || estimate.Hourly < selectedPrice.Hourly || estimate.Hourly == selectedPrice.Hourly && provider.ID < selected.ID {
@@ -779,6 +782,38 @@ func (p Planner) cheapestComparableProvider(providers []Provider, compatibleClou
 		}
 	}
 	return selected, found
+}
+
+// providerAtInferCranesRate chooses, when no shown price chose a provider,
+// among compatible providers whose current price is InferCrane's rate, in a
+// fixed order that no price enters: the profile's cloud hint, then a ready
+// provider before one that needs a connection, then provider ID. The plan
+// stays as ready as it was when these prices were shown, and the choice is
+// the same whatever the prices are.
+func (p Planner) providerAtInferCranesRate(providers []Provider, compatibleClouds map[string]bool, region, gpu string, gpuCount int, hint string) (Provider, bool) {
+	candidates := []Provider{}
+	for _, provider := range providers {
+		if !compatibleClouds[provider.ID] {
+			continue
+		}
+		if _, ok := p.selectPrice(provider.ID, region, gpu, gpuCount, true); ok && p.withheld(provider.ID) {
+			candidates = append(candidates, provider)
+		}
+	}
+	if len(candidates) == 0 {
+		return Provider{}, false
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if (a.ID == hint) != (b.ID == hint) {
+			return a.ID == hint
+		}
+		if (a.State == "ready") != (b.State == "ready") {
+			return a.State == "ready"
+		}
+		return a.ID < b.ID
+	})
+	return candidates[0], true
 }
 
 func chooseCompatibility(rows []integration.RuntimeCompatibility, cloud, runtime, mode, hint string) (string, string, string) {
@@ -818,15 +853,15 @@ func qualificationRank(state integration.QualificationState) int {
 const PriceNotShown = "not_shown"
 
 func (p Planner) priceEvidence(configuration Configuration) PriceEvidence {
-	if p.withheld(configuration.Provider) {
-		return PriceEvidence{State: PriceNotShown, DeploymentComparable: false, Reason: optimizationreport.PriceWithheldText}
-	}
 	selected, found := p.selectPrice(configuration.Provider, configuration.Region, configuration.GPU, configuration.GPUCount, true)
 	if !found {
 		selected, found = p.selectPrice(configuration.Provider, configuration.Region, configuration.GPU, configuration.GPUCount, false)
 	}
 	if !found {
 		return unavailablePrice("no exact current price observation for one replica of this provider/region/GPU tuple")
+	}
+	if p.withheld(configuration.Provider) {
+		return PriceEvidence{State: PriceNotShown, DeploymentComparable: false, Reason: optimizationreport.PriceWithheldText}
 	}
 	hourly, observed, valid := selected.Hourly, selected.ObservedAt.UTC(), selected.ObservedAt.Add(selected.StaleAfter).UTC()
 	reason := "current sourced catalog observation; stock, quota, discounts, and final invoice remain separate"

@@ -28,7 +28,7 @@ reserves no capacity.
 | Input | Flag | Meaning |
 | --- | --- | --- |
 | Model | `MODEL` (optional) | A catalog name or Hugging Face repository. Leave it out to get setups across models. |
-| Kind of traffic | `--kind` | `chat` (default), `agent`, `rag`, or `batch`. Agent traffic needs a model that calls tools. |
+| Kind of traffic | `--kind` | `chat` (default), `agent`, `rag`, or `batch`. Agent traffic gets only setups whose command turns on tool calling. |
 | Peak | `--peak` | The most requests in flight at once. |
 | Lengths | `--input-tokens`, `--output-tokens` | Typical prompt and answer lengths in tokens. |
 | Latency target | `--ttft-p95-ms`, `--tpot-p95-ms` | p95 time to first token and p95 time between tokens. Optional. |
@@ -51,9 +51,10 @@ other models. Each setup shows:
 - a deployment draft, once the cloud and region are known and connected.
 
 Setups that were not suggested are listed with the reason, for example a context limit shorter than
-your requests or a model that does not call tools. The order puts setups with a current price
-first, then setups within budget, then setups InferCrane measured, then the lower known monthly
-cost, then the more popular model.
+your requests or a command that does not turn on tool calling. When no setup holds your workload,
+nothing is suggested and there is no deployment draft; the answer says what stopped them. The order
+puts setups with a current price first, then setups within budget, then setups InferCrane measured,
+then the lower known monthly cost, then the more popular model.
 
 ## Where each number comes from
 
@@ -61,21 +62,23 @@ cost, then the more popular model.
 | --- | --- | --- |
 | Memory fit and replicas | InferCrane's [model check](/features/model-catalog#check-any-model-automatically) of the weights and `config.json` at the pinned commit, for one replica at your lengths and peak. When one replica does not hold the peak, the answer gives the replicas that do. | No recorded sizes for the model at that commit |
 | Cost per month | The provider's listed price for the whole machine, still within its validity, times 730 hours and the replicas. The answer names the source and when it was read. | No current price for that GPU in that cloud and region, or only a price for part of the machine |
-| Cost per million output tokens | Needs your GPUs' speed, so it is `unknown` until the Proof measures it. A comparable run of InferCrane's is shown as a reference: its speed and what that would cost at the provider's listed price. | Always; the reference is shown only when a run is comparable |
-| Latency | Your GPUs' latency is `unknown` until the Proof measures it. A comparable run of InferCrane's is shown as a reference, with whether it was inside your target in that run. | Always; the reference is shown only when a run is comparable |
+| Cost per million output tokens | Needs your GPUs' speed, so it is `unknown` until the Proof measures it. A comparable run of InferCrane's is shown as a reference: its speed, with no dollar figure. | Always; the reference is shown only when a run is comparable |
+| Latency | Your GPUs' latency is `unknown` until the Proof measures it. A comparable run of InferCrane's is shown as a reference, with whether that run was inside the target you set. | Always; the reference is shown only when a run is comparable |
 | Budget fit | The monthly cost against your budget. | No budget, or no current price |
 
 On a control plane that sells managed compute, a setup on a cloud you don't use with your own
 account would run on InferCrane's compute. Its price is InferCrane's rate, which is not shown: the
-cost reads `not_shown`, and the budget fit is unknown.
+cost reads "priced at InferCrane's rate, not shown", and the budget fit is unknown. That price
+chooses nothing: with no cloud named, the cloud comes from a fixed order that no price enters.
 
 InferCrane's runs were made on Modal, for example on one L4 with no router, not on your cloud,
 router, or GPUs, and machines of one GPU type differ by several percent. So a run is never a claim
 about your deployment, only a reference, and the answer says where it ran: "In InferCrane's run on
-one L4 on Modal, no router, this setup served 242.7 output tokens a second at 16 requests at once.
-The Proof measures it on your GPUs." A run is shown only when it is comparable: for latency, one at
-least as heavy as your workload (load, prompt, and answer length) or one no heavier that missed your
-target; for cost, one your workload is at least as fast as (a load no heavier, prompts at least as
+one L4 on Modal, no router, with 16 requests at once, about 43 tokens in and 264 out (short chat),
+the first token arrived in 218 ms at the 95th percentile, inside the target you set. Your servers
+may differ; the Proof measures them." A run is shown only when it is comparable: for latency, one at
+least as heavy as your workload (load, prompt, and answer length) or one no heavier that was outside
+the target you set; for cost, one your workload is at least as fast as (a load no heavier, prompts at least as
 long, answers no longer), measured at no more than the heaviest load the run reached.
 
 Memory says whether the requests fit. It does not say whether one replica serves them fast enough;

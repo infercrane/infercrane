@@ -36,10 +36,9 @@ func startSchemas() map[string]any {
 			"properties": map[string]any{
 				"measured_at": measuredAt, "ran_on": text, "measurement": text, "source": text,
 				"ttft_p95_ms": number, "inter_token_p95_ms": number,
-				"inside_target":                 map[string]any{"type": "boolean", "description": "Whether the run was inside the workload's latency target, in that run."},
-				"output_tokens_per_second":      number,
-				"usd_per_million_output_tokens": map[string]any{"type": "number", "description": "The run's speed at the provider's listed price; absent when the price is not shown or unknown. A reference, not a bound."},
-				"statement":                     text,
+				"inside_target":            map[string]any{"type": "boolean", "description": "Whether that run was inside the latency target the caller set. A fact about that run, not about the caller's servers."},
+				"output_tokens_per_second": map[string]any{"type": "number", "description": "That run's output speed. A cost reference gives no dollar figure."},
+				"statement":                text,
 			}},
 		"StartAnswer": object([]string{"schema_version", "workload", "suggested", "alternatives", "not_suggested", "closed_model", "boundary"}, map[string]any{
 			"schema_version": map[string]any{"type": "string", "const": "infercrane.start/v1"},
