@@ -52,8 +52,10 @@ helm install agent deploy/helm/infercrane-agent -n models \
 
 Use the chart from a release that sets its image tag to `v<version>`; with the 2.0.2 chart add
 `--set image.tag=v2.0.2`. Within a minute `infercrane endpoint list` shows `support-bot`. If the agent
-finds your server but never registers it, check the server's key first: a server that fails the
-agent's health probe is skipped without a reason in the log.
+finds your server but never registers it, read the agent pod's log: it writes one `unhealthy` line
+that names the server and why its health probe (`GET /v1/models`) failed, for example `HTTP 401`
+when the server's key is missing or wrong. When the probe passes, the agent registers the server and
+writes a `healthy` line.
 
 ## Control plane in your cluster
 

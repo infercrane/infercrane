@@ -1,0 +1,26 @@
+name: Documentation problem
+description: A page says something wrong, out of date, or unclear
+title: "[Docs]: "
+labels: ["documentation"]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      description: The docs.infercrane.com URL or the file in `docs/`.
+    validations:
+      required: true
+  - type: textarea
+    id: says
+    attributes:
+      label: What it says
+      description: Quote the sentence or command.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What is true
+      description: What happened instead, with the command and its output (sanitized), or the code that shows it.
+    validations:
+      required: true
