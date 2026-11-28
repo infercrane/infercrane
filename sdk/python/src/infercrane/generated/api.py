@@ -507,6 +507,22 @@ class ControlAPI:
         request_path = f"/quality/eval-sets/{quote(digest, safe='')}"
         return cast(dict[str, Any], self._transport.request("GET", request_path))
 
+    def register_dataset(self, *, body: dict[str, Any]) -> dict[str, Any]:
+        request_path = "/datasets"
+        return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
+
+    def list_datasets(self) -> dict[str, Any]:
+        request_path = "/datasets"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def get_dataset(self, digest: str) -> dict[str, Any]:
+        request_path = f"/datasets/{quote(digest, safe='')}"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def delete_dataset(self, digest: str) -> None:
+        request_path = f"/datasets/{quote(digest, safe='')}"
+        return cast(None, self._transport.request("DELETE", request_path))
+
     def delete_quality_eval_set(self, digest: str) -> None:
         request_path = f"/quality/eval-sets/{quote(digest, safe='')}"
         return cast(None, self._transport.request("DELETE", request_path))

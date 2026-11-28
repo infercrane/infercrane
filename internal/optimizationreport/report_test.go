@@ -36,6 +36,9 @@ type armFixture struct {
 	measured                       *optimizationcampaign.MeasuredEvidence
 	quality                        *domain.QualityEvidence
 	labID, guardID                 string
+	// connection is the tenant's own compute connection the setup ran on;
+	// empty for the operator's compute.
+	connection string
 }
 
 type fixture struct {
@@ -56,6 +59,7 @@ func draftJSON(a armFixture) string {
 	draft.Resources.GPU, draft.Resources.GPUCount = a.gpu, a.gpus
 	draft.Provider.Cloud, draft.Provider.Region, draft.Compute.Mode = "aws", "eu-central-1", "elastic"
 	draft.Scaling.MinReplicas, draft.Scaling.MaxReplicas = 1, a.maxReplicas
+	draft.ComputeConnectionID = a.connection
 	encoded, _ := json.Marshal(draft)
 	return string(encoded)
 }

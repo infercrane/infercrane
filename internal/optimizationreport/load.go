@@ -27,11 +27,19 @@ type Store interface {
 	ReplayTraceByDigest(context.Context, string, string) (domain.ReplayTrace, error)
 }
 
+// Options are what the report needs to know about the control plane that
+// serves it.
+type Options struct {
+	// ManagedCompute: the control plane sells managed compute (InferCrane
+	// Cloud); see Evidence.ManagedCompute.
+	ManagedCompute bool
+}
+
 // Load reads one campaign and the evidence its candidates reference, then
 // assembles the report. domain.ErrNotFound means the campaign does not exist
 // for this tenant. A missing evidence record is not an error: the field that
 // needs it stays unknown.
-func Load(ctx context.Context, store Store, tenant, campaignID string) (Report, error) {
+func Load(ctx context.Context, store Store, tenant, campaignID string, options Options) (Report, error) {
 	campaign, err := store.OptimizationCampaign(ctx, tenant, campaignID)
 	if err != nil {
 		return Report{}, err
@@ -43,7 +51,7 @@ func Load(ctx context.Context, store Store, tenant, campaignID string) (Report, 
 		guardIDs = append(guardIDs, run.ReleaseGuardEvaluationID)
 		rankingIDs = append(rankingIDs, run.LabEvaluationID)
 	}
-	evidence := Evidence{Campaign: campaign}
+	evidence := Evidence{Campaign: campaign, ManagedCompute: options.ManagedCompute}
 	if evidence.Benchmarks, err = store.BenchmarksByIDs(ctx, tenant, benchmarkIDs); err != nil {
 		return Report{}, fmt.Errorf("read campaign benchmarks: %w", err)
 	}

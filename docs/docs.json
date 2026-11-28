@@ -103,7 +103,11 @@
           {
             "group": "Start here",
             "boost": 2,
-            "pages": ["index", "quickstart", "run-on-this-machine", "model-apis", "benchmarks", "release-notes-v2.1.0", "release-notes-v2.0.2", "release-notes-v2.0.1", "release-notes-v1.0.0-rc.4", "release-notes-v1.0.0-rc.1", "why-infercrane", "compare", "editions", "concepts", "architecture/system", "architecture/control-plane-hosting", "architecture/managed-model-apis", "architecture/managed-deployments", "architecture/invariants", "architecture/data-flows", "architecture/agent"]
+            "pages": ["index", "quickstart", "start", "run-on-this-machine", "model-apis", "benchmarks", "release-notes-v2.1.0", "release-notes-v2.0.2", "release-notes-v2.0.1", "release-notes-v1.0.0-rc.4", "release-notes-v1.0.0-rc.1", "why-infercrane", "compare", "editions", "concepts", "architecture/system", "architecture/control-plane-hosting", "architecture/managed-model-apis", "architecture/managed-deployments", "architecture/invariants", "architecture/data-flows", "architecture/agent"]
+          },
+          {
+            "group": "Prove it on your GPUs",
+            "pages": ["supported", "runbooks/design-partner-proof"]
           },
           {
             "group": "Deploy and connect",
@@ -122,7 +126,8 @@
               "features/model-artifacts",
               "features/custom-oci",
               "features/provisioning",
-              "features/revisions"
+              "features/revisions",
+              "offline"
             ]
           },
           {
@@ -162,6 +167,7 @@
               "features/results-store",
             "features/proof-report",
               "features/migration",
+              "features/evals-from-your-traffic",
               "testing/competitive-benchmark-methodology",
               "testing/open-weight-optimization-poc",
               "testing/optimizer-golden-suite",
@@ -210,6 +216,14 @@
             ]
           },
           {
+            "group": "Serving stacks",
+            "pages": [
+              "integrations/dynamo",
+              "integrations/aibrix",
+              "integrations/llm-d"
+            ]
+          },
+          {
             "group": "SDKs and automation",
             "pages": [
               "integrations/python",
@@ -229,7 +243,6 @@
               "integrations/kubernetes-install",
               "integrations/amd-instinct",
               "integrations/bare-metal",
-              "integrations/dynamo",
               "integrations/provider-profiles",
               "architecture/provider-contract"
             ]

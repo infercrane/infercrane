@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/acceleratorlab"
@@ -734,6 +735,10 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/deployments/{name}/revisions", a.auth(authz.Read, a.revisions))
 	mux.HandleFunc("POST /api/v1/deployments/{name}/quality-evidence", a.auth(authz.Deploy, a.recordQualityEvidence))
 	mux.HandleFunc("POST /api/v1/quality/eval-sets", a.auth(authz.Deploy, a.uploadQualityEvalSet))
+	mux.HandleFunc("POST /api/v1/datasets", a.auth(authz.Deploy, a.registerDataset))
+	mux.HandleFunc("GET /api/v1/datasets", a.auth(authz.Read, a.datasets))
+	mux.HandleFunc("GET /api/v1/datasets/{digest}", a.auth(authz.Read, a.dataset))
+	mux.HandleFunc("DELETE /api/v1/datasets/{digest}", a.auth(authz.Deploy, a.deleteDataset))
 	mux.HandleFunc("GET /api/v1/quality/eval-sets/{digest}", a.auth(authz.Read, a.qualityEvalSet))
 	mux.HandleFunc("DELETE /api/v1/quality/eval-sets/{digest}", a.auth(authz.Deploy, a.deleteQualityEvalSet))
 	mux.HandleFunc("GET /api/v1/deployments/{name}/quality-evidence", a.auth(authz.Read, a.qualityEvidence))
@@ -955,7 +960,7 @@ func (a API) planIntent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, failure.Code, failure.Message)
 		return
 	}
-	plan, err := (intentplan.Planner{Recipes: curatedrecipe.All(), Compatibility: a.Integrations.Compatibility, Providers: providers, Prices: prices, Unreviewed: unreviewed}).Plan(request)
+	plan, err := (intentplan.Planner{Recipes: curatedrecipe.All(), Compatibility: a.Integrations.Compatibility, Providers: providers, Prices: prices, Unreviewed: unreviewed, ManagedCompute: a.ManagedDeployments.Enabled, OwnCompute: a.ownCompute(r.Context(), actor)}).Plan(request)
 	if errors.Is(err, intentplan.ErrInvalidRequest) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_intent", err.Error())
 		return
@@ -965,6 +970,46 @@ func (a API) planIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, intentplan.NewEnvelope(plan))
+}
+
+// ownCompute reports whether the caller deploys on a provider with its own
+// account: a provider its workspace owns, or one of its verified compute
+// connections. The planner calls it only on a control plane that sells
+// managed compute, and only for a provider with a current price for the
+// plan's GPU, in an ordinary plan or a Start plan, because whether that price
+// is shown depends on it. Then, unless the workspace owns the provider, a
+// planning request reads compute connections from PostgreSQL, once at most;
+// without such a price it does not read them. When that read fails, no
+// connection counts as the caller's own, so the price is not shown: a plan
+// never states InferCrane's rate by mistake.
+func (a API) ownCompute(ctx context.Context, actor domain.Principal) func(string) bool {
+	var (
+		once        sync.Once
+		connections map[string]bool
+	)
+	return func(provider string) bool {
+		for _, candidate := range a.ComputeProviders {
+			if candidate.ID == provider && a.providerWorkspaceOwned(actor, candidate) {
+				return true
+			}
+		}
+		once.Do(func() {
+			connections = map[string]bool{}
+			if a.ComputeConnections == nil {
+				return
+			}
+			items, err := a.ComputeConnections.List(ctx, actor.TenantID)
+			if err != nil {
+				return
+			}
+			for _, item := range items {
+				if item.Status == "verified" {
+					connections[item.Provider] = true
+				}
+			}
+		})
+		return connections[provider]
+	}
 }
 
 func (a API) modelAPIModels(w http.ResponseWriter, r *http.Request) {
@@ -1622,6 +1667,13 @@ func (a API) campaignSpend(ctx context.Context, tenant string, campaign domain.O
 // finished run's report is signed with the passport signing key; without the
 // key, or before the run finishes, the signature is null and the response
 // says why.
+// reportOptions are the facts every campaign report this control plane serves
+// reads: on InferCrane Cloud, which sells managed compute, a report never
+// states InferCrane's rate (optimizationreport.Evidence.ManagedCompute).
+func (a API) reportOptions() optimizationreport.Options {
+	return optimizationreport.Options{ManagedCompute: a.ManagedDeployments.Enabled}
+}
+
 func (a API) optimizationCampaignReport(w http.ResponseWriter, r *http.Request) {
 	store, ok := a.Store.(optimizationreport.Store)
 	if !ok {
@@ -1629,7 +1681,7 @@ func (a API) optimizationCampaignReport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	report, err := optimizationreport.Load(r.Context(), store, actor.TenantID, r.PathValue("id"))
+	report, err := optimizationreport.Load(r.Context(), store, actor.TenantID, r.PathValue("id"), a.reportOptions())
 	if errors.Is(err, domain.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "optimization run was not found")
 		return
@@ -1662,7 +1714,7 @@ func (a API) optimizationBandStudy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	study, err := optimizationreport.LoadBandStudy(r.Context(), store, actor.TenantID, ids)
+	study, err := optimizationreport.LoadBandStudy(r.Context(), store, actor.TenantID, ids, a.reportOptions())
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "an optimization run of the study was not found")
@@ -1697,7 +1749,7 @@ func (a API) optimizationProofReport(w http.ResponseWriter, r *http.Request) {
 	}
 	request := proofreport.Request{Title: query.Get("title"), PreparedFor: query.Get("prepared_for"), CampaignIDs: strings.Split(query.Get("campaigns"), ",")}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	report, err := proofreport.Load(r.Context(), store, actor.TenantID, request)
+	report, err := proofreport.Load(r.Context(), store, actor.TenantID, request, a.reportOptions())
 	switch {
 	case errors.Is(err, proofreport.ErrInvalidRequest):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())

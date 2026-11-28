@@ -149,6 +149,17 @@ func TestIntentPlanningChecksUnreviewedModels(t *testing.T) {
 	if err := envelope.DeploymentDraft.Validate(); err != nil {
 		t.Fatalf("draft does not validate: %v", err)
 	}
+	// A Start request never sizes a model outside the catalog: it reads
+	// nothing from Hugging Face and gives the empty state.
+	resolver, hubCalls := recordedHub(t)
+	before := hubCalls.Load()
+	start := call(modelCheckAPI(t, resolver), http.MethodPost, "/api/v1/planning/intents", `{"model":"microsoft/phi-4","provider":"runpod","workload":{"peak_concurrent_requests":1,"input_tokens":60000,"output_tokens":1000}}`)
+	if body := start.Body.String(); start.Code != http.StatusOK || hubCalls.Load() != before || !strings.Contains(body, `"status":"needs_input"`) || strings.Contains(body, `"deployment_draft"`) || strings.Contains(body, `"model_check"`) || !strings.Contains(body, "microsoft/phi-4 has no starting setup yet, so InferCrane can't size it for your workload.") {
+		t.Fatalf("start: status=%d hub calls %d body=%s", start.Code, hubCalls.Load()-before, body)
+	}
+	if conflict := call(handler, http.MethodPost, "/api/v1/planning/intents", `{"model":"microsoft/phi-4","context_tokens":256,"workload":{"peak_concurrent_requests":1,"input_tokens":16000,"output_tokens":1000}}`); conflict.Code != http.StatusUnprocessableEntity || !strings.Contains(conflict.Body.String(), "send one or the other") {
+		t.Fatalf("context_tokens beside a workload: status=%d body=%s", conflict.Code, conflict.Body.String())
+	}
 
 	unsupported := call(handler, http.MethodPost, "/api/v1/planning/intents", `{"intent":"chat","model":"RWKV/rwkv-4-169m-pile"}`)
 	if unsupported.Code != http.StatusOK || !strings.Contains(unsupported.Body.String(), `"status":"unsupported"`) || strings.Contains(unsupported.Body.String(), `"deployment_draft"`) {

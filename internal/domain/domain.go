@@ -975,6 +975,20 @@ type MigrationBaseline struct {
 	Spec       DeploymentRevisionSpec
 }
 
+// Dataset is a registered evaluation or training set: its manifest
+// (internal/dataset), never its text.
+type Dataset struct {
+	ID, TenantID, ContentDigest, Name, Kind string
+	Records                                 int
+	Manifest                                json.RawMessage
+	ManifestDigest, CreatedBy               string
+	ExpiresAt                               *time.Time
+	CreatedAt                               time.Time
+	// StoredByInferCrane is true when an eval set with the same digest was
+	// uploaded, so its text is in InferCrane's database too.
+	StoredByInferCrane bool
+}
+
 type EnvironmentPromotion struct {
 	ID, TenantID, SourceEndpointID, SourcePlanID             string
 	DestinationEndpointID, DestinationPlanID, IdempotencyKey string

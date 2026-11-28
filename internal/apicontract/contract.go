@@ -151,6 +151,10 @@ var Routes = []Route{
 	{"POST", "/deployments/{name}/quality-evidence", "attachQualityEvidence", "Release evidence", "Attach signed aggregate semantic quality evidence to an immutable revision", "SignedEvidenceEnvelope", "Object", 201, true},
 	{"POST", "/quality/eval-sets", "uploadQualityEvalSet", "Release evidence", "Upload a customer eval set for the built-in answer check; it is addressed by the SHA-256 digest of the exact bytes", "QualityEvalSetUpload", "QualityEvalSetEnvelope", 201, false},
 	{"GET", "/quality/eval-sets/{digest}", "getQualityEvalSet", "Release evidence", "Inspect an uploaded eval set without its prompts", "", "QualityEvalSetEnvelope", 200, false},
+	{"POST", "/datasets", "registerDataset", "Data", "Register an evaluation or training set by its manifest: names, counts, digests, licence, and dates, never text; the set stays where you keep it. The same set rebuilt with new dates returns its first registration", "DatasetManifest", "DatasetEnvelope", 201, false},
+	{"GET", "/datasets", "listDatasets", "Data", "List registered evaluation and training sets, newest first", "", "DatasetList", 200, false},
+	{"GET", "/datasets/{digest}", "getDataset", "Data", "Inspect a registered set's manifest", "", "DatasetEnvelope", 200, false},
+	{"DELETE", "/datasets/{digest}", "deleteDataset", "Data", "Delete a set's registration; its files are deleted where they live", "", "Empty", 204, false},
 	{"DELETE", "/quality/eval-sets/{digest}", "deleteQualityEvalSet", "Release evidence", "Delete an uploaded eval set; campaigns that name it wait until it is uploaded again", "", "Empty", 204, false},
 	{"GET", "/deployments/{name}/quality-evidence", "listQualityEvidence", "Release evidence", "List revision-bound semantic quality evidence and per-eval PASS, WATCH, or BLOCK verdicts without prompt or output content", "", "QualityEvidenceList", 200, false},
 	{"POST", "/deployments/{name}/benchmarks", "runBenchmark", "Benchmarks", "Run and persist an AIPerf benchmark", "BenchmarkRequest", "Object", 201, false},
@@ -320,6 +324,9 @@ func Document() (map[string]any, error) {
 		}
 		if route.Path == "/audit-events" {
 			parameters = append(parameters, auditEventQueryParameters()...)
+		}
+		if route.Path == "/datasets" && route.Method == "GET" {
+			parameters = append(parameters, map[string]any{"name": "limit", "in": "query", "required": false, "description": "Sets returned, newest first.", "schema": map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "default": 200}})
 		}
 		if route.Path == "/endpoints/{name}/gpu-profiles/compare" {
 			parameters = append(parameters,
@@ -509,7 +516,7 @@ func schemas() map[string]any {
 		"Error":                       map[string]any{"type": "object", "required": []string{"code", "message"}, "properties": map[string]any{"code": map[string]any{"type": "string"}, "category": map[string]any{"type": "string"}, "message": map[string]any{"type": "string"}, "request_id": map[string]any{"type": "string"}, "retryable": map[string]any{"type": "boolean"}, "remediation": map[string]any{"type": "string"}}},
 		"ErrorEnvelope":               map[string]any{"type": "object", "required": []string{"error"}, "properties": map[string]any{"error": ref("Error")}},
 		"ConsoleIdentityProvisioning": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"provider", "external_user_id", "external_organization_id", "display_name", "role", "access"}, "properties": map[string]any{"provider": map[string]any{"type": "string", "enum": []string{"clerk"}}, "external_user_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 255}, "external_organization_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 255}, "display_name": map[string]any{"type": "string", "minLength": 1, "maxLength": 255}, "role": map[string]any{"type": "string", "enum": []string{"viewer", "operator", "admin"}}, "scopes": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 32}, "access": map[string]any{"type": "boolean"}}},
-		"IntentPlanRequest":           map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"intent": map[string]any{"type": "string", "maxLength": 2048}, "model": map[string]any{"type": "string", "maxLength": 256, "description": "Reviewed catalog name or Hugging Face repository. A repository outside the reviewed catalog is checked automatically when the operator enabled Hugging Face metadata access."}, "provider": map[string]any{"type": "string", "maxLength": 64}, "region": map[string]any{"type": "string", "maxLength": 128}, "gpu": map[string]any{"type": "string", "maxLength": 128}, "objective": map[string]any{"type": "string", "enum": []string{"interactive", "latency", "throughput", "cost-efficiency"}}, "compute_mode": map[string]any{"type": "string", "enum": []string{"elastic", "serverless"}}, "model_revision": map[string]any{"type": "string", "maxLength": 128, "description": "Branch, tag, or commit of an unreviewed model; the plan pins the commit it read. Reviewed models always use their reviewed commit."}, "model_secret_reference_id": map[string]any{"type": "string", "maxLength": 255, "description": "Saved Hugging Face token reference for gated or private models. The token never enters the plan."}, "context_tokens": map[string]any{"type": "integer", "minimum": 256, "maximum": 1048576, "description": "Tokens per request an unreviewed model's GPU is sized for. Defaults to 8192."}, "concurrency": map[string]any{"type": "integer", "minimum": 1, "maximum": 1024, "description": "Concurrent requests an unreviewed model's GPU is sized for. Defaults to 8."}}, "anyOf": []map[string]any{{"required": []string{"intent"}}, {"required": []string{"model"}}}},
+		"IntentPlanRequest":           map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"intent": map[string]any{"type": "string", "maxLength": 2048}, "model": map[string]any{"type": "string", "maxLength": 256, "description": "Reviewed catalog name or Hugging Face repository. A repository outside the reviewed catalog is checked automatically when the operator enabled Hugging Face metadata access."}, "provider": map[string]any{"type": "string", "maxLength": 64}, "region": map[string]any{"type": "string", "maxLength": 128}, "gpu": map[string]any{"type": "string", "maxLength": 128}, "objective": map[string]any{"type": "string", "enum": []string{"interactive", "latency", "throughput", "cost-efficiency"}}, "compute_mode": map[string]any{"type": "string", "enum": []string{"elastic", "serverless"}}, "model_revision": map[string]any{"type": "string", "maxLength": 128, "description": "Branch, tag, or commit of an unreviewed model; the plan pins the commit it read. Reviewed models always use their reviewed commit."}, "model_secret_reference_id": map[string]any{"type": "string", "maxLength": 255, "description": "Saved Hugging Face token reference for gated or private models. The token never enters the plan."}, "context_tokens": map[string]any{"type": "integer", "minimum": 256, "maximum": 1048576, "description": "Tokens per request an unreviewed model's GPU is sized for. Defaults to 8192."}, "concurrency": map[string]any{"type": "integer", "minimum": 1, "maximum": 1024, "description": "Concurrent requests an unreviewed model's GPU is sized for. Defaults to 8."}, "workload": map[string]any{"allOf": []any{ref("StartWorkloadRequest")}, "description": "Asks for a starting setup: the plan's start answer suggests one setup and up to two alternatives for this traffic."}, "monthly_budget_usd": map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 10000000, "description": "Monthly budget the start answer's setups are checked against, at providers' listed prices."}, "current_closed_model": map[string]any{"type": "string", "maxLength": 128, "description": "The closed model used today. InferCrane does not guess an open equivalent; the start answer points to the migration Proof."}}, "anyOf": []map[string]any{{"required": []string{"intent"}}, {"required": []string{"model"}}, {"required": []string{"workload"}}, {"required": []string{"current_closed_model"}}, {"required": []string{"monthly_budget_usd"}}}},
 		"IntentPlanOption":            intentPlanOptionSchema(),
 		"IntentPlanChoice":            intentPlanChoiceSchema(),
 		"IntentPlanMissingChoice":     intentPlanMissingChoiceSchema(),
@@ -680,7 +687,11 @@ func schemas() map[string]any {
 		"OptimizationCandidateQuality":     optimizationCandidateQualitySchema(),
 		"QualityEvalSetUpload":             qualityEvalSetUploadSchema(),
 		"QualityEvalSetEnvelope":           map[string]any{"type": "object", "additionalProperties": false, "required": []string{"eval_set"}, "properties": map[string]any{"eval_set": ref("QualityEvalSet"), "created": map[string]any{"type": "boolean"}}},
-		"QualityEvalSet":                   map[string]any{"type": "object", "additionalProperties": false, "required": []string{"digest", "name", "version", "prompt_count", "created_at"}, "properties": map[string]any{"digest": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}, "name": map[string]any{"type": "string"}, "version": map[string]any{"type": "string"}, "prompt_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}, "created_at": map[string]any{"type": "string", "format": "date-time"}}},
+		"QualityEvalSet":                   map[string]any{"type": "object", "additionalProperties": false, "required": []string{"digest", "name", "version", "prompt_count", "created_at"}, "properties": map[string]any{"digest": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}, "name": map[string]any{"type": "string"}, "version": map[string]any{"type": "string"}, "prompt_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000, "description": "Up to 200 prompts, or 1,000 items in a task set."}, "created_at": map[string]any{"type": "string", "format": "date-time"}}},
+		"DatasetManifest":                  datasetManifestSchema(),
+		"Dataset":                          map[string]any{"type": "object", "additionalProperties": false, "required": []string{"content_digest", "name", "kind", "records", "manifest", "registered_at", "expired", "stored_by_infercrane"}, "properties": map[string]any{"content_digest": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}, "name": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"capture", "prompt_set", "pairs_set", "graded_eval_set", "task_set"}}, "records": map[string]any{"type": "integer", "minimum": 1}, "manifest": ref("DatasetManifest"), "registered_at": map[string]any{"type": "string", "format": "date-time"}, "expires_at": map[string]any{"type": "string", "format": "date-time"}, "expired": map[string]any{"type": "boolean"}, "stored_by_infercrane": map[string]any{"type": "boolean", "description": "True when an eval set with the same digest was uploaded, so InferCrane stores its text too."}}},
+		"DatasetEnvelope":                  map[string]any{"type": "object", "additionalProperties": false, "required": []string{"dataset"}, "properties": map[string]any{"dataset": ref("Dataset"), "created": map[string]any{"type": "boolean"}}},
+		"DatasetList":                      map[string]any{"type": "object", "additionalProperties": false, "required": []string{"data"}, "properties": map[string]any{"data": map[string]any{"type": "array", "items": ref("Dataset")}}},
 		"OptimizationCampaignEnvelope":     map[string]any{"type": "object", "additionalProperties": false, "required": []string{"campaign"}, "properties": map[string]any{"campaign": ref("OptimizationCampaign")}},
 
 		"CLILoginStart":            map[string]any{"type": "object", "additionalProperties": false, "required": []string{"device_name", "client_os", "client_version"}, "properties": map[string]any{"device_name": map[string]any{"type": "string", "minLength": 1, "maxLength": 120}, "client_os": map[string]any{"type": "string", "minLength": 1, "maxLength": 64}, "client_version": map[string]any{"type": "string", "minLength": 1, "maxLength": 64}}},
@@ -759,6 +770,9 @@ func schemas() map[string]any {
 		result[name] = schema
 	}
 	for name, schema := range resultRecordSchemas() {
+		result[name] = schema
+	}
+	for name, schema := range startSchemas() {
 		result[name] = schema
 	}
 	return result
@@ -866,12 +880,13 @@ func intentPlanConfigurationSchema() map[string]any {
 		"provider": map[string]any{"type": "string"}, "provider_adapter": map[string]any{"type": "string"}, "region": map[string]any{"type": "string"},
 		"gpu": map[string]any{"type": "string"}, "gpu_count": map[string]any{"type": "integer", "minimum": 1, "maximum": 1024},
 		"min_replicas": map[string]any{"type": "integer", "minimum": 0}, "max_replicas": map[string]any{"type": "integer", "minimum": 0}, "routing": map[string]any{"type": "string"},
+		"runtime_env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Reviewed engine environment switches the profile sets."},
 	}}
 }
 
 func intentPlanPriceEvidenceSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"state", "deployment_comparable", "reason"}, "properties": map[string]any{
-		"state": map[string]any{"type": "string", "enum": []string{"current", "unavailable"}}, "currency": map[string]any{"type": "string"},
+		"state": map[string]any{"type": "string", "enum": []string{"current", "unavailable", "not_shown"}, "description": "not_shown: on a control plane that sells managed compute, the provider is not one the caller uses with its own account, so the price is InferCrane's rate, which is not shown."}, "currency": map[string]any{"type": "string"},
 		"hourly_usd_per_replica": map[string]any{"type": "number", "minimum": 0}, "cost_scope": map[string]any{"type": "string"},
 		"price_authority": map[string]any{"type": "string"}, "source": map[string]any{"type": "string"},
 		"observed_at": map[string]any{"type": "string", "format": "date-time"}, "valid_until": map[string]any{"type": "string", "format": "date-time"},
@@ -905,13 +920,14 @@ func intentPlanArchitectureSchema() map[string]any {
 }
 
 func intentPlanSchema() map[string]any {
-	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"schema_version", "status", "mutation", "interpretation", "choices", "missing_choices", "architecture", "evidence", "warnings"}, "properties": map[string]any{
+	return map[string]any{"type": "object", "additionalProperties": false, "description": "configuration is absent, never null, when no configuration is formed: for example when start suggests nothing.", "required": []string{"schema_version", "status", "mutation", "interpretation", "choices", "missing_choices", "architecture", "evidence", "warnings"}, "properties": map[string]any{
 		"schema_version": map[string]any{"type": "string", "const": "infercrane.intent-plan/v1"}, "status": map[string]any{"type": "string", "enum": []string{"ready", "needs_input", "unsupported"}, "description": "unsupported: the automatic check found the model cannot run on the pinned runtimes; missing_choices names the reason and the nearest reviewed models."},
 		"mutation": map[string]any{"type": "string", "const": "none"}, "interpretation": ref("IntentPlanInterpretation"), "model": ref("IntentPlanModel"),
 		"configuration": ref("IntentPlanConfiguration"), "choices": map[string]any{"type": "array", "items": ref("IntentPlanChoice")},
 		"missing_choices": map[string]any{"type": "array", "items": ref("IntentPlanMissingChoice")}, "architecture": ref("IntentPlanArchitecture"),
 		"evidence": ref("IntentPlanEvidence"), "warnings": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		"model_check": ref("ModelCheck"),
+		"start":       map[string]any{"allOf": []any{ref("StartAnswer")}, "description": "Present when the request sent workload, monthly_budget_usd, or current_closed_model."},
 	}}
 }
 
@@ -944,7 +960,7 @@ func modelCheckSchema() map[string]any {
 }
 
 func intentPlanEnvelopeSchema() map[string]any {
-	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"plan", "provider_mutation", "capacity_reserved", "performance_claims", "selection_boundary"}, "properties": map[string]any{
+	return map[string]any{"type": "object", "additionalProperties": false, "description": "deployment_draft is present only when plan.status is ready; otherwise it is absent, never null (for example when plan.start suggests nothing).", "required": []string{"plan", "provider_mutation", "capacity_reserved", "performance_claims", "selection_boundary"}, "properties": map[string]any{
 		"plan": ref("IntentPlan"), "deployment_draft": ref("DeploymentCreate"), "provider_mutation": map[string]any{"type": "boolean", "const": false},
 		"capacity_reserved": map[string]any{"type": "boolean", "const": false}, "performance_claims": map[string]any{"type": "boolean", "const": false},
 		"selection_boundary": map[string]any{"type": "string"},
@@ -997,6 +1013,7 @@ func optimizationCampaignReportSchema() map[string]any {
 		"decision":            decision,
 		"basis":               map[string]any{"type": "string", "enum": []string{"interleaved_control", "separate_runs", "baseline_kept", "unknown"}},
 		"reason":              text,
+		"withheld":            withheldSchema("A cost value is null and the decision stands. change_percent stays between two setups both at InferCrane's rate."),
 	})
 	qualityEval := object([]string{"suite", "evaluator", "verdict", "baseline_score", "winner_score", "delta", "regression_percent", "message"}, map[string]any{
 		"suite": text, "evaluator": text, "verdict": verdict, "baseline_score": nullable, "winner_score": number, "delta": nullable, "regression_percent": nullable, "message": text, "follow_up": text,
@@ -1008,8 +1025,9 @@ func optimizationCampaignReportSchema() map[string]any {
 		"accelerator_class": map[string]any{"type": "string", "enum": []string{"gpu", "simulated_cpu", "unknown"}, "description": "simulated_cpu numbers are never GPU results."},
 		"provider":          text, "region": text, "compute_mode": text, "min_replicas": integer, "max_replicas": integer,
 		"deployment_name": text, "revision_id": text,
-		"hourly_usd_per_replica": map[string]any{"type": []string{"number", "null"}, "description": "Sourced hourly price divided by the quoted maximum replica count; null without a sourced price."},
+		"hourly_usd_per_replica": map[string]any{"type": []string{"number", "null"}, "description": "Sourced hourly price divided by the quoted maximum replica count; null without a sourced price, or when price_withheld is set."},
 		"price_source":           text,
+		"price_withheld":         withheldSchema("hourly_usd_per_replica and price_source are empty."),
 	})
 	nullableSetup := map[string]any{"oneOf": []any{setup, map[string]any{"type": "null"}}}
 	guard := object([]string{"code", "metric", "baseline", "value", "basis", "reason"}, map[string]any{
@@ -1052,11 +1070,12 @@ func optimizationCampaignReportSchema() map[string]any {
 			"requests_in_window":     nullableInteger, "output_tokens_in_window": nullableInteger, "monthly_output_tokens": nullable,
 			"hours_per_month": number, "baseline_usd": nullable, "winner_usd": nullable, "change_usd": nullable, "change_percent": nullable,
 			"decision": decision, "assumption": text, "reason": text,
+			"withheld": withheldSchema("The dollar amounts are null; change_percent and the decision stand when both setups are at InferCrane's rate."),
 		}),
 		"workload": object([]string{"source", "concurrency", "requests_per_run"}, map[string]any{"source": text, "profile": text, "concurrency": nullableInteger, "requests_per_run": nullableInteger, "method": text}),
 		"candidates": map[string]any{"type": "array", "items": object([]string{"id", "label", "role", "state", "output_tokens_per_second", "requests_per_second", "ttft_p95_ms", "tpot_p95_ms", "latency_p95_ms", "cost_per_million_output_tokens", "error_rate_percent", "output_tokens_per_request", "versus_baseline"}, map[string]any{
 			"id": text, "label": text, "role": map[string]any{"type": "string", "enum": []string{"baseline", "baseline_kept", "winner", "candidate"}}, "state": text, "failure_code": text,
-			"output_tokens_per_second": nullable, "requests_per_second": nullable, "ttft_p95_ms": nullable, "tpot_p95_ms": nullable, "latency_p95_ms": nullable, "cost_per_million_output_tokens": nullable,
+			"output_tokens_per_second": nullable, "requests_per_second": nullable, "ttft_p95_ms": nullable, "tpot_p95_ms": nullable, "latency_p95_ms": nullable, "cost_per_million_output_tokens": nullable, "cost_withheld": withheldSchema("cost_per_million_output_tokens is null."),
 			"error_rate_percent":        map[string]any{"type": []string{"number", "null"}, "description": "Share of the setup's measured requests that failed, in percent. Null when not recorded."},
 			"output_tokens_per_request": map[string]any{"type": []string{"number", "null"}, "description": "Mean server-counted output tokens of a successful request in the setup's own runs. Null when any run did not record it."},
 			"guards":                    map[string]any{"type": "array", "items": guard, "description": "Why the setup cannot be chosen whatever it gained: it failed more requests than the baseline, or answered more than 5% shorter."},
@@ -1099,6 +1118,7 @@ func currentAPISchema(object func([]string, map[string]any) map[string]any, text
 			"blended_usd_per_million_tokens": map[string]any{"type": []string{"number", "null"}, "description": "Cost of the captured requests divided by all their input and output tokens, per million."},
 			"usd_per_million_output_tokens":  map[string]any{"type": []string{"number", "null"}, "description": "Cost of the captured requests per million output tokens, comparable with the setups' cost per million output tokens."},
 			"monthly_usd":                    nullable, "winner_monthly_usd": nullable, "monthly_change_usd": nullable, "monthly_change_percent": nullable, "reason": text,
+			"withheld": withheldSchema("The chosen setup's monthly cost and the change against this API are null, since with this API's own cost either would state the rate."),
 		}),
 		"latency": object([]string{"basis", "window_start", "window_end", "requests", "ttft_p95_ms", "latency_p95_ms", "winner_ttft_p95_ms", "note"}, map[string]any{
 			"basis":        map[string]any{"type": "string", "enum": []string{"observed_live_traffic", "unknown"}},
@@ -1360,6 +1380,46 @@ func qualityToolCallScoresSchema() map[string]any {
 	}}
 }
 
+// datasetManifestSchema is internal/dataset's manifest: names, counts,
+// digests, a licence, and dates, never text.
+func datasetManifestSchema() map[string]any {
+	digest := map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}
+	location := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"kind", "uri"}, "properties": map[string]any{
+		"kind":     map[string]any{"type": "string", "enum": []string{"customer-volume", "customer-bucket", "agent-local", "hugging-face"}},
+		"uri":      map[string]any{"type": "string", "maxLength": 512, "description": "pvc://NAMESPACE/CLAIM/PATH, s3:// or gs://, local:NAME, or OWNER/NAME."},
+		"revision": map[string]any{"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "A Hugging Face location's commit."},
+	}}
+	return map[string]any{"type": "object", "additionalProperties": false, "description": "An evaluation or training set's manifest. The set itself stays where you keep it.",
+		"required": []string{"schema", "name", "version", "kind", "source", "uses", "location", "content_digest", "records", "bytes", "license", "authorship", "created_at"},
+		"properties": map[string]any{
+			"schema":         map[string]any{"type": "string", "const": "infercrane.dev/dataset/v1"},
+			"name":           map[string]any{"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"},
+			"version":        map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
+			"kind":           map[string]any{"type": "string", "enum": []string{"capture", "prompt_set", "pairs_set", "graded_eval_set", "task_set"}},
+			"source":         map[string]any{"type": "string", "enum": []string{"traffic_capture", "customer_file"}},
+			"uses":           map[string]any{"type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": map[string]any{"type": "string", "enum": []string{"training", "evaluation"}}},
+			"location":       location,
+			"content_digest": digest,
+			"records":        map[string]any{"type": "integer", "minimum": 1, "maximum": 10000000},
+			"bytes":          map[string]any{"type": "integer", "minimum": 1},
+			"license": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"spdx"}, "properties": map[string]any{
+				"spdx": map[string]any{"type": "string", "const": "LicenseRef-Customer-Owned", "description": "Your own content. Open datasets are not registered yet."},
+			}},
+			"authorship": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"written_by"}, "properties": map[string]any{
+				"written_by": map[string]any{"type": "string", "enum": []string{"people", "models", "mixed", "unknown"}},
+				"generators": map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"model", "terms"}, "properties": map[string]any{
+					"model": map[string]any{"type": "string"}, "terms": map[string]any{"type": "string", "description": "An SPDX identifier, or closed-api."}, "training_allowed": map[string]any{"type": "boolean", "description": "Your record that your agreement allows training on a closed API's text."},
+				}}},
+			}},
+			"consent": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"endpoint", "capture_id", "turned_on_at", "sample_rate"}, "properties": map[string]any{
+				"endpoint": map[string]any{"type": "string"}, "capture_id": map[string]any{"type": "string"}, "turned_on_at": map[string]any{"type": "string", "format": "date-time"}, "sample_rate": map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+			}},
+			"created_at":   map[string]any{"type": "string", "format": "date-time"},
+			"expires_at":   map[string]any{"type": "string", "format": "date-time", "description": "Required for your own content: at most 30 days for a capture, 365 for any other set, from its creation. A creation time more than 5 minutes after the control plane's clock is refused."},
+			"derived_from": map[string]any{"type": "array", "maxItems": 16, "items": digest},
+		}}
+}
+
 func qualityEvalSetUploadSchema() map[string]any {
 	toolCall := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"id", "type", "function"}, "properties": map[string]any{
 		"id":       map[string]any{"type": "string", "minLength": 1, "maxLength": 64},
@@ -1519,4 +1579,11 @@ func monitoringEvidenceSchema() map[string]any {
 			"measurements": map[string]any{"type": "array", "maxItems": 32, "items": ref("MeasurementEvidence")},
 		},
 	}
+}
+
+// withheldSchema marks an amount a report does not show: on a control plane
+// that sells managed compute, a setup on InferCrane's compute is priced at
+// InferCrane's rate, which no report states. what says what is empty then.
+func withheldSchema(what string) map[string]any {
+	return map[string]any{"type": "string", "enum": []string{"infercrane_rate"}, "description": what + " Set when the setup ran on InferCrane's managed compute, priced at InferCrane's rate, which reports do not show; absent otherwise."}
 }

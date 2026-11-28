@@ -254,3 +254,24 @@ Both return a target that follows the same runtime and reconciliation path as an
    (`internal/resultprior`) is deterministic. Neither the gateway nor the inference path reads
    `result_records`.
 
+
+## Task set from your own traffic
+
+1. `infercrane evaluation set build` runs on the customer's machine. It reads the requests file and
+   the grades file there and sends nothing while it builds.
+2. Graded requests become task items with an `Answer:` line to grade; everything from the first
+   graded request on is held out; requests before it whose user-visible words (system prompts left
+   out) are an item's, share a run of 13 words with one, or hold a whole item of 4 to 12 words are
+   dropped from the training side. The task set must pass
+   `qualitycheck.DecodeEvalSet`, and each manifest `dataset.Manifest.Validate`.
+3. The set and its manifest are written to `--out` with mode `0600`; an existing file is never
+   overwritten. Messages name a line in the input files, never its text.
+4. With `--register`, only the manifests go to `POST /api/v1/datasets`. The control API decodes
+   each one strictly (unknown fields refused, at most 64 KiB), stores it in `datasets` under the
+   tenant and content digest, and refuses a different manifest for content already registered.
+5. A run names the set by its digest. The agent finds a set kept beside it by that digest, so its
+   prompts and answers stay in the cluster; a check the control plane runs needs the set uploaded
+   to `quality_eval_sets`.
+
+Nothing here is on the inference request path, and the control plane never reads the set's text
+unless the customer uploads it.

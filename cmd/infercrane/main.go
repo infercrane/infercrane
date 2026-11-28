@@ -67,6 +67,7 @@ import (
 	"github.com/infercrane/infercrane/internal/operations"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizationcapability"
+	"github.com/infercrane/infercrane/internal/optimizationreport"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/performanceprofile"
 	"github.com/infercrane/infercrane/internal/planning"
@@ -488,6 +489,8 @@ func runLegacy(ctx context.Context, args []string) error {
 		return benchmarkCommand(ctx, cfg, args[1:])
 	case "replay":
 		return replayCommand(ctx, cfg, args[1:])
+	case "data":
+		return dataCommand(ctx, cfg, args[1:])
 	case "migrate":
 		return migrateCommand(ctx, cfg, args[1:])
 	case "capacity":
@@ -510,6 +513,8 @@ func runLegacy(ctx context.Context, args []string) error {
 		return recipeCommand(ctx, cfg, args[1:])
 	case "recipes":
 		return recipesCommand(ctx, cfg, args[1:])
+	case "start":
+		return startCommand(ctx, cfg, args[1:])
 	case "models":
 		if len(args) > 1 && args[1] == "check" {
 			return modelsCheckCommand(ctx, cfg, args[2:])
@@ -5163,7 +5168,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		}
 	}()
 	if notificationService != nil {
-		go notification.Notifier{Service: *notificationService, Store: s, Reports: s, Logger: logger}.Run(ctx)
+		go notification.Notifier{Service: *notificationService, Store: s, Reports: s, ReportOptions: optimizationreport.Options{ManagedCompute: cfg.ManagedDeploymentsEnabled}, Logger: logger}.Run(ctx)
 	}
 	// Stay optimized checks run off the inference path. They propose runs
 	// that wait for approval; a lease keeps one check per endpoint at a time.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -114,6 +115,7 @@ func writeDraftSpec(path string, draft intentplan.DeploymentDraft) error {
 	document.APIVersion, document.Kind, document.Name, document.Endpoint = "infercrane.dev/v1", "Deployment", draft.Name, draft.EndpointName
 	document.Model.ID, document.Model.Revision = draft.Model, draft.ModelRevision
 	document.Runtime.Engine, document.Runtime.Version, document.Runtime.Args = draft.Runtime, draft.RuntimeVersion, append([]string{}, draft.RuntimeArgs...)
+	document.Runtime.Env = maps.Clone(draft.RuntimeEnv)
 	document.Compute.Mode = draft.ComputeMode
 	document.Resources.GPU, document.Resources.GPUCount = draft.GPU, draft.GPUCount
 	document.Provider.Cloud, document.Provider.Adapter, document.Provider.Region = draft.Cloud, draft.ProviderAdapter, draft.Region
