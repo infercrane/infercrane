@@ -127,6 +127,30 @@ Values from the spec, such as engine arguments, are shown only as code, so they 
 people or render as markup. A pull request from a fork gets a read-only token: the comment is
 skipped with a warning and the verdict stays in the job summary.
 
+### Prove an engine upgrade or a model change
+
+`proof: upgrade` gates what upgrades: a pull request that moves the spec to a new engine release or
+to another model runs an [upgrade Proof](/features/upgrade-proof) (`infercrane optimize upgrade`)
+instead of a comparison. Before anything is created, the gate asks the CLI what the pull request
+upgrades, offline. One that changes neither the engine release nor the model is `skipped` and
+spends nothing; one that changes either together with something else fails with the reason.
+`endpoint` measures the upgrade on your own servers: the InferCrane agent that serves the endpoint
+runs it against the endpoint's own server. A model change needs a task set in `eval-set`.
+`examples/proof-gate/upgrade-workflow.yml` is a complete workflow.
+
+```yaml
+- uses: infercrane/infercrane/actions/infercrane@COMMIT_SHA
+  with:
+    mode: proof-gate
+    proof: upgrade
+    spec: deploy/support-bot.yaml
+    endpoint: support-bot
+    objective: throughput
+    max-cost-usd: "5"
+```
+
+Pin a release tag or commit SHA of the action that includes `proof: upgrade`.
+
 ### Read a finished run instead
 
 Set `campaign` instead of `spec` to gate on a run that already exists, for example one started from
@@ -166,11 +190,13 @@ signed by another key, `UNKNOWN`.
 | `max-cost-usd` | | Required with `spec`. Hard cap on what both setups' servers may spend. |
 | `approval-window` | `3h` | How long the run may spend before its servers stop. |
 | `proof-timeout` | `3h` | How long the job waits for the verdict. An unfinished run is `UNKNOWN`. |
+| `proof` | `change` | `change` proves any change of the spec; `upgrade` proves a new engine release or another model and skips a pull request that changes neither. |
+| `endpoint` | | With `proof: upgrade`: endpoint an InferCrane agent serves; its own server is the current setup, as the spec on the base commit declares it. |
 | `objective` | `interactive` | `interactive`, `latency`, `throughput`, or `cost-efficiency`: the metric the run ranks on. |
 | `profile` | from objective | Benchmark workload profile. |
 | `workload-fingerprint` | | Captured traffic both setups replay instead of the reviewed profile. |
 | `quality-check` | `builtin` | `builtin` compares answers with the current setup's; `customer_evidence` waits for your signed eval. |
-| `eval-set` | | Uploaded eval set for the built-in answer check. |
+| `eval-set` | | Uploaded eval set for the built-in answer check. With `proof: upgrade`, also the path of the set's file; a model change needs a task set. |
 | `on-watch` | `neutral` | `neutral`, `fail`, or `pass`. Changes only `WATCH`. |
 | `setup` | the only other setup | Setup ID to judge when a read run measured several. |
 | `require-signature` | `false` | Treat an unsigned report as `UNKNOWN`. |
@@ -191,7 +217,8 @@ to read one.
 
 `examples/proof-gate/dry-run.sh` builds the CLI and a fake control plane, reads one finished run per
 verdict, proves `examples/proof-gate/current.yaml` → `proposed.yaml` the way a pull request does,
-and verifies the saved report. It spends nothing and calls no GitHub API.
+proves the engine upgrade `current.yaml` → `upgraded.yaml` (vLLM 0.22.1 to 0.34.0) with
+`proof: upgrade`, and verifies the saved report. It spends nothing and calls no GitHub API.
 
 ```bash
 ./examples/proof-gate/dry-run.sh
