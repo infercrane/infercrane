@@ -92,6 +92,7 @@ func (s *Store) EvaluateReleaseGuardMonitor(ctx context.Context, tenant, deploym
 		baseline.CompatibilityEvidence, candidate.CompatibilityEvidence = a.CompatibilityEvidence, c.CompatibilityEvidence
 		baseline.SyntheticValidation, candidate.SyntheticValidation = a.SyntheticValidation, c.SyntheticValidation
 		baseline.SourcedHourlyCost, candidate.SourcedHourlyCost = a.SourcedHourlyCost, c.SourcedHourlyCost
+		baseline.SourcedHourlyCostOrigin, candidate.SourcedHourlyCostOrigin = a.SourcedHourlyCostOrigin, c.SourcedHourlyCostOrigin
 	}
 	if policy.RequireCompatibilityEvidence && candidate.Compatible == nil {
 		baseline.CompatibilityEvidence = "comparable benchmark identity unavailable"

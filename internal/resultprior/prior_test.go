@@ -245,3 +245,43 @@ func TestKnobsOfChangeNamesOtherFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestRankingInputsNameExactlyWhatWasRead(t *testing.T) {
+	records := cellRecords(t, "map", "H100", "short", 32, hybrid27, map[resultstore.Knobs]float64{plainKnobs: 100, mtpKnobs: 150, fp8KVKnobs: 104})
+	records = append(records, cellRecords(t, "map", "H100", "short", 64, hybrid27, map[resultstore.Knobs]float64{plainKnobs: 180, mtpKnobs: 220})...)
+	q := query("short", 48)
+	settings := DefaultSettings()
+	ranking := Rank(records, q, settings)
+	if !strings.HasPrefix(ranking.Inputs, "sha256:") || len(ranking.Inputs) != 71 || ranking.Inputs != InputsDigest(records, q, settings) {
+		t.Fatalf("inputs %q", ranking.Inputs)
+	}
+	// The same records in another order are the same inputs.
+	reversed := slices.Clone(records)
+	slices.Reverse(reversed)
+	if Rank(reversed, q, settings).Inputs != ranking.Inputs {
+		t.Fatal("the order of the records changed the inputs")
+	}
+	// One record fewer, another setting, or a shared record more are other inputs.
+	if Rank(records[1:], q, settings).Inputs == ranking.Inputs {
+		t.Fatal("a record fewer kept the inputs")
+	}
+	other := settings
+	other.Z = 2
+	if Rank(records, q, other).Inputs == ranking.Inputs {
+		t.Fatal("another setting kept the inputs")
+	}
+	shared := cellRecords(t, "theirs", "H100", "short", 32, hybrid27, map[resultstore.Knobs]float64{plainKnobs: 100, fp8KVKnobs: 130})[0].NumbersOnly()
+	if Rank(append(slices.Clone(records), shared), q, settings).Inputs == ranking.Inputs {
+		t.Fatal("a shared record more kept the inputs")
+	}
+	// Records of another metric are not read, so they are not inputs.
+	useful := records[0]
+	useful.Result.Measured.Metric = resultstore.UsefulOutputMetric(1000)
+	sealed, err := useful.Seal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Rank(append(slices.Clone(records), sealed), q, settings).Inputs != ranking.Inputs {
+		t.Fatal("a record of another metric changed the inputs")
+	}
+}

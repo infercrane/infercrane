@@ -167,6 +167,7 @@
               "features/results-store",
             "features/proof-report",
               "features/migration",
+              "features/evals-from-your-traffic",
               "testing/competitive-benchmark-methodology",
               "testing/open-weight-optimization-poc",
               "testing/optimizer-golden-suite",

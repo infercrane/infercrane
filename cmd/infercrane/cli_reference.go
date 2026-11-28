@@ -148,7 +148,14 @@ var commandActions = map[string][][2]string{
 		{"ingest DEPLOYMENT REVISION", "sign a result from your own evaluator"},
 		{"attach DEPLOYMENT --file FILE", "attach a signed result to a deployment"},
 		{"list DEPLOYMENT", "list attached results"},
+		{"set build --traffic FILE --grades FILE --name NAME", "build a task set from your own traffic, on this machine"},
 		{"set upload FILE", "upload a question set for answer checks"},
+	},
+	"data": {
+		{"list", "list the evaluation and training sets you registered"},
+		{"inspect DIGEST", "show one set's manifest"},
+		{"register MANIFEST", "register a set by its manifest; no text is sent"},
+		{"delete DIGEST", "delete a registration; the files stay yours"},
 	},
 	"passport": {
 		{"keygen", "create a signing key"},
@@ -283,7 +290,11 @@ var moreExamples = map[string]string{
   infercrane sandbox list`,
 	"inspect": `  infercrane inspect qwen-prod --output json`,
 	"evaluation": `  infercrane evaluation keygen --file evaluator.key
-  infercrane evaluation list qwen-prod`,
+  infercrane evaluation list qwen-prod
+  # A task set from your own traffic and a few graded requests
+  infercrane evaluation set build --traffic requests.jsonl --grades grades.jsonl --name support-tasks --register`,
+	"data": `  infercrane data list
+  infercrane data inspect sha256:DIGEST`,
 	"passport": `  infercrane passport issue qwen-prod --file qwen-prod.passport.json
   infercrane passport verify qwen-prod.passport.json`,
 	"report": `  # One workload at two loads, printable, and saved to verify later

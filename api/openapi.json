@@ -3370,6 +3370,298 @@
         ],
         "type": "object"
       },
+      "Dataset": {
+        "additionalProperties": false,
+        "properties": {
+          "content_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expired": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "capture",
+              "prompt_set",
+              "pairs_set",
+              "graded_eval_set",
+              "task_set"
+            ],
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/DatasetManifest"
+          },
+          "name": {
+            "type": "string"
+          },
+          "records": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "registered_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "stored_by_infercrane": {
+            "description": "True when an eval set with the same digest was uploaded, so InferCrane stores its text too.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "content_digest",
+          "name",
+          "kind",
+          "records",
+          "manifest",
+          "registered_at",
+          "expired",
+          "stored_by_infercrane"
+        ],
+        "type": "object"
+      },
+      "DatasetEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "type": "boolean"
+          },
+          "dataset": {
+            "$ref": "#/components/schemas/Dataset"
+          }
+        },
+        "required": [
+          "dataset"
+        ],
+        "type": "object"
+      },
+      "DatasetList": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/Dataset"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "DatasetManifest": {
+        "additionalProperties": false,
+        "description": "An evaluation or training set's manifest. The set itself stays where you keep it.",
+        "properties": {
+          "authorship": {
+            "additionalProperties": false,
+            "properties": {
+              "generators": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "model": {
+                      "type": "string"
+                    },
+                    "terms": {
+                      "description": "An SPDX identifier, or closed-api.",
+                      "type": "string"
+                    },
+                    "training_allowed": {
+                      "description": "Your record that your agreement allows training on a closed API's text.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "model",
+                    "terms"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "type": "array"
+              },
+              "written_by": {
+                "enum": [
+                  "people",
+                  "models",
+                  "mixed",
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "written_by"
+            ],
+            "type": "object"
+          },
+          "bytes": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "consent": {
+            "additionalProperties": false,
+            "properties": {
+              "capture_id": {
+                "type": "string"
+              },
+              "endpoint": {
+                "type": "string"
+              },
+              "sample_rate": {
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+                "type": "number"
+              },
+              "turned_on_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "endpoint",
+              "capture_id",
+              "turned_on_at",
+              "sample_rate"
+            ],
+            "type": "object"
+          },
+          "content_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "derived_from": {
+            "items": {
+              "pattern": "^sha256:[a-f0-9]{64}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "expires_at": {
+            "description": "Required for your own content: at most 30 days for a capture, 365 for any other set, from its creation. A creation time more than 5 minutes after the control plane's clock is refused.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "capture",
+              "prompt_set",
+              "pairs_set",
+              "graded_eval_set",
+              "task_set"
+            ],
+            "type": "string"
+          },
+          "license": {
+            "additionalProperties": false,
+            "properties": {
+              "spdx": {
+                "const": "LicenseRef-Customer-Owned",
+                "description": "Your own content. Open datasets are not registered yet.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "spdx"
+            ],
+            "type": "object"
+          },
+          "location": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "customer-volume",
+                  "customer-bucket",
+                  "agent-local",
+                  "hugging-face"
+                ],
+                "type": "string"
+              },
+              "revision": {
+                "description": "A Hugging Face location's commit.",
+                "pattern": "^[0-9a-f]{40}$",
+                "type": "string"
+              },
+              "uri": {
+                "description": "pvc://NAMESPACE/CLAIM/PATH, s3:// or gs://, local:NAME, or OWNER/NAME.",
+                "maxLength": 512,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "uri"
+            ],
+            "type": "object"
+          },
+          "name": {
+            "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$",
+            "type": "string"
+          },
+          "records": {
+            "maximum": 10000000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "schema": {
+            "const": "infercrane.dev/dataset/v1",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "traffic_capture",
+              "customer_file"
+            ],
+            "type": "string"
+          },
+          "uses": {
+            "items": {
+              "enum": [
+                "training",
+                "evaluation"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "name",
+          "version",
+          "kind",
+          "source",
+          "uses",
+          "location",
+          "content_digest",
+          "records",
+          "bytes",
+          "license",
+          "authorship",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "Deployment": {
         "properties": {
           "active_revision_id": {
@@ -12984,6 +13276,36 @@
           "primary_bottleneck": {
             "type": "string"
           },
+          "prior": {
+            "additionalProperties": false,
+            "description": "The measured results that changed the order of the rules' choices: the ranking's algorithm, the sha256 of every result it read, how many, and the techniques it added. Absent when measured results changed nothing, so the plan follows from its input alone.",
+            "properties": {
+              "added": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "algorithm": {
+                "type": "string"
+              },
+              "inputs": {
+                "pattern": "^sha256:[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "records": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "algorithm",
+              "inputs",
+              "records",
+              "added"
+            ],
+            "type": "object"
+          },
           "rules_version": {
             "type": "string"
           },
@@ -14788,7 +15110,8 @@
             "type": "string"
           },
           "prompt_count": {
-            "maximum": 200,
+            "description": "Up to 200 prompts, or 1,000 items in a task set.",
+            "maximum": 1000,
             "minimum": 1,
             "type": "integer"
           },
@@ -15659,6 +15982,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "inputs": {
+            "description": "The sha256 of the algorithm, its settings and every measured result the ranking read; the same results in any order give the same digest.",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
           "metric": {
             "type": "string"
           },
@@ -15750,6 +16078,7 @@
           "metric",
           "records",
           "cells",
+          "inputs",
           "ranked"
         ],
         "type": "object"
@@ -21170,6 +21499,185 @@
         "summary": "Inspect logical session identity and best-effort affinity",
         "tags": [
           "Context Passport"
+        ]
+      }
+    },
+    "/api/v1/datasets": {
+      "get": {
+        "operationId": "listDatasets",
+        "parameters": [
+          {
+            "description": "Sets returned, newest first.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List registered evaluation and training sets, newest first",
+        "tags": [
+          "Data"
+        ]
+      },
+      "post": {
+        "operationId": "registerDataset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetManifest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetEnvelope"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Register an evaluation or training set by its manifest: names, counts, digests, licence, and dates, never text; the set stays where you keep it. The same set rebuilt with new dates returns its first registration",
+        "tags": [
+          "Data"
+        ]
+      }
+    },
+    "/api/v1/datasets/{digest}": {
+      "delete": {
+        "operationId": "deleteDataset",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Delete a set's registration; its files are deleted where they live",
+        "tags": [
+          "Data"
+        ]
+      },
+      "get": {
+        "operationId": "getDataset",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetEnvelope"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Inspect a registered set's manifest",
+        "tags": [
+          "Data"
         ]
       }
     },
@@ -30872,6 +31380,9 @@
     },
     {
       "name": "Context Passport"
+    },
+    {
+      "name": "Data"
     },
     {
       "name": "Deployments"

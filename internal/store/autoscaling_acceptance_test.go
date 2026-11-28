@@ -232,7 +232,7 @@ func TestGuardedRolloutAcceptanceResumesAfterCutoverRestart(t *testing.T) {
 	}
 	provider := &acceptanceProvider{existing: map[string]bool{}}
 	handlers := workflows.RolloutHandlers(s)
-	for kind, handler := range workflows.ReleaseGuardHandlers(s) {
+	for kind, handler := range workflows.ReleaseGuardHandlers(s, false) {
 		handlers[kind] = handler
 	}
 	for kind, handler := range workflows.QualifiedCloudHandlers(s, provider, acceptanceRuntime{}, acceptanceArtifactResolver{}) {

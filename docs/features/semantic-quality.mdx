@@ -174,6 +174,9 @@ A run on an endpoint an InferCrane agent serves pools the same way: the agent an
 in its first window and again in the window on a new server, and the control plane judges both
 pairs by this rule ([the agent page](/architecture/agent#optimization-runs-on-an-agent%E2%80%99s-endpoint)).
 
+To build a task set from requests you already serve and a few answers you graded, see
+[Evals from your own traffic](/features/evals-from-your-traffic).
+
 A task set may hold up to 1,000 items, 1 MiB, and an answer limit of 2,048 tokens, because answers
 with working need about 1,000 tokens. The check asks each server 32 items at a time, the
 reference's first and then the candidate's, so batching treats both alike, and each answer keeps
