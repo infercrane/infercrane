@@ -1,15 +1,17 @@
-// Package pricewithheld keeps InferCrane's own rate out of everything the
-// control plane serves.
+// Package pricewithheld keeps the price of InferCrane's managed compute out
+// of the surfaces that would present it as the customer's own cost.
 //
-// No InferCrane price is published. On a control plane that sells managed
-// compute (InferCrane Cloud, INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED), a
-// benchmark priced from the operator's catalog ran on InferCrane's compute:
-// the recorded hourly price is InferCrane's supply cost, and what the
-// customer pays for that compute is InferCrane's rate. Neither is the
-// customer's price, so no API, report or screen shows it. A price quoted
-// through the tenant's own compute connection, or one the tenant recorded,
-// is theirs and stays. On a self-hosted control plane the operator is the
-// customer, and nothing is withheld.
+// On a control plane that sells managed compute (InferCrane Cloud,
+// INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED), a benchmark priced from the
+// operator's catalog ran on InferCrane's compute: its recorded hourly price is
+// the compute provider's list price, not what the customer pays InferCrane.
+// The benchmark rows, passports, the Lab, recommendations, the FinOps
+// fallback, campaign candidate evidence and Release Guard views withhold it.
+// Some older surfaces still show it (docs/features/benchmarking.md lists
+// them), and the same list price is public in the GPU price catalog. A price
+// quoted through the tenant's own compute connection, or one the tenant
+// recorded, is theirs and stays. On a self-hosted control plane the operator
+// is the customer, and nothing is withheld.
 //
 // Every benchmark records where its price came from in its cost metadata
 // (OriginKey). A row recorded before the marker is read from its evidence
@@ -157,53 +159,104 @@ func Evidence(managed bool, evidence string) string {
 	return string(encoded)
 }
 
+// GuardCostText replaces a Release Guard cost reason whose comparison
+// involves a withheld price: its dollar figures and its percentage would each
+// give that price away.
+const GuardCostText = "Cost comparison not shown: a revision is priced at InferCrane's rate"
+
+// guardSideKeys are the keys of a Release Guard side (domain.RevisionMetrics)
+// that hold no price. sourced_hourly_cost is the price;
+// sourced_hourly_cost_origin says whose it is. A side whose price is not the
+// tenant's keeps only these keys, so a field added later is left out until
+// it is listed here.
+var guardSideKeys = map[string]bool{
+	"evidence_source": true, "evidence_id": true, "requests": true, "ready_replicas": true,
+	"error_rate": true, "p95_ttft_ms": true, "p95_latency_ms": true, "output_tokens_per_second": true,
+	"compatible": true, "compatibility_evidence": true, "synthetic_validation": true,
+	"quality_score": true, "quality_passed": true, "quality_comparable": true, "quality_evidence_id": true,
+	"quality_suite": true, "quality_sample_count": true, "quality_pairing_digest": true, "quality_scores": true,
+}
+
 // GuardEvaluation is a Release Guard evaluation's metrics and reasons as a
 // reader may see them. The guard compares two revisions' sourced hourly
 // cost, read from their benchmarks. On a control plane that sells managed
-// compute, a side whose price is not the tenant's (its
-// sourced_hourly_cost_origin, absent on evaluations recorded before it)
-// loses sourced_hourly_cost, and a reason about that metric loses both
-// dollar figures, keeping its percentage limit and message. Metrics or
-// reasons that do not parse are withheld whole. The decision is not touched.
+// compute it fails closed, as Withheld does. The metrics are served as
+// recorded only when both sides are objects that either carry no price
+// (only guardSideKeys) or whose price is the tenant's (its
+// sourced_hourly_cost_origin, absent on evaluations recorded before it).
+// Otherwise:
+//   - a side keeps only guardSideKeys and says its price is withheld;
+//   - metrics that do not parse are withheld whole;
+//   - a key beside active, candidate and quality is left out, and the
+//     metrics say so (withheld).
+//
+// A cost reason (metric sourced_hourly_cost, or a code that starts with
+// cost_) is served only when both sides carry the tenant's price. Otherwise
+// it keeps its code and says the comparison is not shown, because its
+// dollar figures and its percentage would each give the price away. Reasons
+// that do not parse are withheld as an empty list. The decision is not
+// touched.
 func GuardEvaluation(managed bool, metrics, reasons string) (string, string) {
 	if !managed {
 		return metrics, reasons
 	}
-	const metric, originKey = "sourced_hourly_cost", "sourced_hourly_cost_origin"
-	priced := false
-	sides, ok := object(metrics)
+	const price, origin = "sourced_hourly_cost", "sourced_hourly_cost_origin"
+	tenantPriced := 0
+	top, ok := object(metrics)
 	if !ok {
-		metrics, priced = withheld(), true
+		metrics = withheld()
 	} else {
+		served := map[string]json.RawMessage{}
 		changed := false
-		for _, name := range []string{"active", "candidate"} {
-			raw, found := sides[name]
-			if !found || null(raw) {
+		for key, raw := range top {
+			if key == "quality" {
+				served[key] = raw
+				continue
+			}
+			if key != "active" && key != "candidate" {
+				if !null(raw) {
+					served["withheld"], changed = json.RawMessage(`"`+Marker+`"`), true
+				}
+				continue
+			}
+			if null(raw) {
+				served[key] = raw
 				continue
 			}
 			side, ok := object(string(raw))
 			if !ok {
-				sides[name], priced, changed = json.RawMessage(withheld()), true, true
-				continue
-			}
-			cost, found := side[metric]
-			if !found || null(cost) {
+				served[key], changed = json.RawMessage(withheld()), true
 				continue
 			}
 			var from string
-			if raw, found := side[originKey]; found {
-				_ = json.Unmarshal(raw, &from)
+			if named, found := side[origin]; found {
+				_ = json.Unmarshal(named, &from)
 			}
-			if Tenant(from) {
+			cost, hasCost := side[price]
+			hasCost = hasCost && !null(cost)
+			if hasCost && Tenant(from) {
+				tenantPriced++
+				served[key] = raw
 				continue
 			}
-			delete(side, metric)
-			side[metric+"_withheld"] = json.RawMessage(`"` + Marker + `"`)
-			encoded, _ := json.Marshal(side)
-			sides[name], priced, changed = encoded, true, true
+			kept, dropped := map[string]json.RawMessage{}, false
+			for name, value := range side {
+				if guardSideKeys[name] {
+					kept[name] = value
+				} else if !null(value) && name != origin {
+					dropped = true
+				}
+			}
+			if !dropped {
+				served[key] = raw
+				continue
+			}
+			kept[price+"_withheld"] = json.RawMessage(`"` + Marker + `"`)
+			encoded, _ := json.Marshal(kept)
+			served[key], changed = encoded, true
 		}
 		if changed {
-			encoded, _ := json.Marshal(sides)
+			encoded, _ := json.Marshal(served)
 			metrics = string(encoded)
 		}
 	}
@@ -214,19 +267,36 @@ func GuardEvaluation(managed bool, metrics, reasons string) (string, string) {
 	if json.Unmarshal([]byte(reasons), &list) != nil {
 		return metrics, "[]"
 	}
-	if !priced {
+	if tenantPriced == 2 {
 		return metrics, reasons
 	}
 	changed := false
-	for _, reason := range list {
-		var named string
-		if raw, found := reason["metric"]; !found || json.Unmarshal(raw, &named) != nil || named != metric {
+	for index, reason := range list {
+		var code, metric string
+		if raw, found := reason["code"]; found {
+			_ = json.Unmarshal(raw, &code)
+		}
+		if raw, found := reason["metric"]; found {
+			_ = json.Unmarshal(raw, &metric)
+		}
+		if metric != price && !strings.HasPrefix(code, "cost_") {
 			continue
 		}
-		delete(reason, "active")
-		delete(reason, "candidate")
-		reason["withheld"] = json.RawMessage(`"` + Marker + `"`)
-		changed = true
+		if _, active := reason["active"]; !active {
+			if _, candidate := reason["candidate"]; !candidate && !strings.ContainsAny(string(reason["message"]), "0123456789") {
+				continue
+			}
+		}
+		redacted := map[string]json.RawMessage{"withheld": json.RawMessage(`"` + Marker + `"`)}
+		if raw, found := reason["code"]; found {
+			redacted["code"] = raw
+		}
+		if raw, found := reason["metric"]; found {
+			redacted["metric"] = raw
+		}
+		message, _ := json.Marshal(GuardCostText)
+		redacted["message"] = message
+		list[index], changed = redacted, true
 	}
 	if changed {
 		encoded, _ := json.Marshal(list)

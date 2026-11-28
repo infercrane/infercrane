@@ -5439,6 +5439,10 @@ func (a API) createPassport(w http.ResponseWriter, r *http.Request) {
 	for index := range payload.Benchmarks {
 		payload.Benchmarks[index].CostMetadata = json.RawMessage(pricewithheld.CostMetadata(a.managedCompute(), string(payload.Benchmarks[index].CostMetadata)))
 	}
+	if guard := payload.GuardEvaluation; guard != nil {
+		metrics, reasons := pricewithheld.GuardEvaluation(a.managedCompute(), string(guard.Metrics), string(guard.Reasons))
+		guard.Metrics, guard.Reasons = json.RawMessage(metrics), json.RawMessage(reasons)
+	}
 	payload.Qualification = passport.SelectQualification(a.Integrations, payload.RevisionSpec)
 	passport.FinalizeEvidence(&payload)
 	envelope, err := passport.Sign(payload, a.PassportPrivateKey)

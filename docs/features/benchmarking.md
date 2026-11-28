@@ -102,22 +102,38 @@ covers the run; otherwise it contains `available: false` and a reason. None are 
 
 Cost metadata names where its price came from in `price_origin`: `tenant_recorded` for cost evidence
 you recorded, `tenant_connection` for an optimization run's quote through your own compute connection,
-and `operator_catalog` for a quote from the control plane operator's price catalog. No InferCrane price
-is served. On a control plane that sells managed compute (`INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED=true`,
-InferCrane Cloud), an `operator_catalog` price is InferCrane's. The rule fails closed: cost metadata is
-served as recorded only when it is a JSON object whose price is yours, or that carries no price at all
-(no `hourly`, `source`, `resource` or other key that could hold one). Anything else, including
-metadata that does not parse, reaches every reader as
+and `operator_catalog` for a quote from the control plane operator's price catalog. On a control plane
+that sells managed compute (`INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED=true`, InferCrane Cloud), an
+`operator_catalog` price is the compute provider's list price for the GPU InferCrane ran the setup on.
+It is not what you pay InferCrane, so the surfaces that would present it as your cost withhold it. They
+fail closed: cost metadata is served as recorded only when it is a JSON object whose price is yours, or
+that carries no price at all (no `hourly`, `source`, `resource` or other key that could hold one).
+Anything else, including metadata that does not parse, reads
 `{"available": false, "withheld": "infercrane_rate", "reason": "priced at InferCrane's rate, not shown"}`.
-Those readers are the benchmark history, inference passports (left out before signing, so they verify),
-the Inference Lab (which then neither ranks on nor limits with that price), recommendations (a
-`max_hourly_cost` limit reads `trustworthy_hourly_cost` missing), the FinOps report's benchmark
-fallback, and an optimization run's candidate evidence (`actual_evidence.cost`). The [Release
-Guard](/features/release-guard) leaves the price out of its comparison too. A row recorded before
-`price_origin` counts as `tenant_recorded` when its evidence class is `measured`, and as
-`operator_catalog` otherwise. Your own prices, and every price on a self-hosted control plane, are
-served as recorded. Optimization run reports follow the same rule
-([Runs on InferCrane's managed compute](/features/optimization#runs-on-infercrane%E2%80%99s-managed-compute)).
+
+On a managed control plane these surfaces withhold that list price:
+
+- the benchmark history;
+- inference passports, including their Release Guard evaluation (left out before signing, so they verify);
+- the Inference Lab, which then neither ranks on nor limits with that price;
+- recommendations (a `max_hourly_cost` limit reads `trustworthy_hourly_cost` missing);
+- the FinOps report's benchmark fallback;
+- an optimization run's candidate evidence (`actual_evidence.cost`);
+- the [Release Guard](/features/release-guard) comparison;
+- the run report and the Proof Report
+  ([Runs on InferCrane's managed compute](/features/optimization#runs-on-infercrane%E2%80%99s-managed-compute)).
+
+These still show the provider's list price on a managed control plane:
+
+- an optimization run's spend estimate (`spend.estimated_usd`);
+- the message that refuses an approval below the sourced worst-case spend;
+- Stay optimized suggestions, decisions and notifications;
+- documents stored before this version: recommendations, FinOps reports, passports and Release Guard
+  operation results.
+
+The same list price is public in the GPU price catalog. A row recorded before `price_origin` counts as
+`tenant_recorded` when its evidence class is `measured`, and as `operator_catalog` otherwise. Your own
+prices, and every price on a self-hosted control plane, are served as recorded.
 
 ## What “fast” means
 

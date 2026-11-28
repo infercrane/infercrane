@@ -2,8 +2,11 @@ package pricewithheld
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/infercrane/infercrane/internal/domain"
 )
 
 // states says whether a served document still names the operator's price or
@@ -128,21 +131,23 @@ func TestCandidateEvidenceWithholdsTheRate(t *testing.T) {
 }
 
 // A Release Guard evaluation shows the sourced hourly cost of each side only
-// when it is the tenant's: the operator's price leaves the metrics and the
-// cost reason, which keeps its percentage limit and message.
+// when it is the tenant's. When a side's price is withheld, so is the cost
+// reason's comparison: its dollar figures and its percentage. Against a
+// tenant price of 0.01, a percentage of 23800 would give the other price
+// away. Other reasons and the tenant's own price stay.
 func TestGuardEvaluationWithholdsTheRate(t *testing.T) {
 	metrics := func(activeOrigin, candidateOrigin string) string {
 		side := func(cost float64, origin string) map[string]any {
-			value := map[string]any{"requests": 100, "sourced_hourly_cost": cost}
+			value := map[string]any{"requests": 100, "p95_ttft_ms": 120, "sourced_hourly_cost": cost}
 			if origin != "" {
 				value["sourced_hourly_cost_origin"] = origin
 			}
 			return value
 		}
-		encoded, _ := json.Marshal(map[string]any{"active": side(0.44, activeOrigin), "candidate": side(0.83, candidateOrigin)})
+		encoded, _ := json.Marshal(map[string]any{"active": side(0.01, activeOrigin), "candidate": side(2.39, candidateOrigin), "quality": map[string]any{"verdict": "PASS"}})
 		return string(encoded)
 	}
-	reasons := `[{"code":"cost_regression","metric":"sourced_hourly_cost","active":0.44,"candidate":0.83,"limit":10,"message":"Candidate sourced cost regression 88.6% exceeds policy"},{"code":"ttft_regression","metric":"p95_ttft_ms","active":100,"candidate":180,"limit":20,"message":"m"}]`
+	reasons := `[{"code":"cost_regression","metric":"sourced_hourly_cost","active":0.01,"candidate":2.39,"limit":10,"message":"Candidate sourced cost regression 23800.0% exceeds policy"},{"code":"ttft_regression","metric":"p95_ttft_ms","active":100,"candidate":180,"limit":20,"message":"Candidate TTFT regression 80.0% exceeds policy"},{"code":"cost_evidence_unavailable","metric":"sourced_hourly_cost","message":"Cost policy requires sourced cost evidence for both revisions"}]`
 	tenant := metrics(OriginTenantRecorded, OriginTenantConnection)
 	if m, r := GuardEvaluation(false, metrics(OriginOperator, OriginOperator), reasons); m != metrics(OriginOperator, OriginOperator) || r != reasons {
 		t.Fatalf("self-hosted: %s %s", m, r)
@@ -153,21 +158,51 @@ func TestGuardEvaluationWithholdsTheRate(t *testing.T) {
 	for name, recorded := range map[string]string{
 		"an operator quote":                metrics(OriginTenantRecorded, OriginOperator),
 		"an evaluation recorded before it": metrics("", ""),
+		"an origin that is not a string":   strings.Replace(metrics(OriginTenantRecorded, OriginOperator), `"operator_catalog"`, `7`, 1),
+		"a price under a key nobody lists": `{"active":{"requests":100,"sourced_hourly_cost":0.01,"sourced_hourly_cost_origin":"tenant_recorded"},"candidate":{"requests":100,"hourly_usd":2.39}}`,
+		"a side that is not an object":     `{"active":{"requests":100,"sourced_hourly_cost":0.01,"sourced_hourly_cost_origin":"tenant_recorded"},"candidate":[2.39]}`,
+		"a key beside the two sides":       `{"active":{"requests":100,"sourced_hourly_cost":0.01,"sourced_hourly_cost_origin":"tenant_recorded"},"candidate":{"requests":100},"spend":2.39}`,
 		"metrics that do not parse":        `not json`,
 	} {
 		m, r := GuardEvaluation(true, recorded, reasons)
-		if strings.Contains(m, "0.83") || strings.Contains(r, "0.83") || strings.Contains(r, "0.44") || !strings.Contains(m, Marker) {
+		if strings.Contains(m, "2.39") || strings.Contains(r, "2.39") || strings.Contains(r, "23800") || !strings.Contains(m, Marker) || !strings.Contains(r, GuardCostText) {
 			t.Errorf("%s: metrics %s reasons %s", name, m, r)
 		}
-		if !strings.Contains(r, "88.6%") || !strings.Contains(r, `"limit":10`) || !strings.Contains(r, `"active":100`) || !strings.Contains(r, `"candidate":180`) {
+		if !strings.Contains(r, `"code":"cost_regression"`) || !strings.Contains(r, "80.0%") || !strings.Contains(r, `"candidate":180`) || !strings.Contains(r, "requires sourced cost evidence") {
 			t.Errorf("%s: lost what is not a price: %s", name, r)
 		}
+		if recorded != "not json" && !strings.Contains(m, `"requests":100`) {
+			t.Errorf("%s: lost the measurements: %s", name, m)
+		}
+		// A side recorded before the origin counts as not the tenant's.
+		if recorded != "not json" && name != "an evaluation recorded before it" && !strings.Contains(m, `"sourced_hourly_cost":0.01`) {
+			t.Errorf("%s: lost the tenant's own price: %s", name, m)
+		}
 	}
-	if m, r := GuardEvaluation(true, metrics(OriginOperator, OriginOperator), `not json`); r != "[]" || strings.Contains(m, "0.83") {
+	if m, r := GuardEvaluation(true, metrics(OriginOperator, OriginOperator), `not json`); r != "[]" || strings.Contains(m, "2.39") {
 		t.Fatalf("reasons that do not parse: %s %s", m, r)
 	}
 	if m, r := GuardEvaluation(true, `{"active":{"requests":3},"candidate":{"requests":4}}`, `[]`); m != `{"active":{"requests":3},"candidate":{"requests":4}}` || r != `[]` {
 		t.Fatalf("no cost: %s %s", m, r)
+	}
+}
+
+// Every field of a Release Guard side is either listed as holding no price
+// or is the price and its origin, so a field added later is decided on, not
+// served by default.
+func TestEveryGuardSideFieldIsClassified(t *testing.T) {
+	fields := reflect.TypeOf(domain.RevisionMetrics{})
+	for index := range fields.NumField() {
+		name, _, _ := strings.Cut(fields.Field(index).Tag.Get("json"), ",")
+		if name == "sourced_hourly_cost" || name == "sourced_hourly_cost_origin" {
+			continue
+		}
+		if !guardSideKeys[name] {
+			t.Errorf("domain.RevisionMetrics.%s (%q) is not classified", fields.Field(index).Name, name)
+		}
+	}
+	if len(guardSideKeys) != fields.NumField()-2 {
+		t.Errorf("guardSideKeys lists %d keys, RevisionMetrics has %d besides the price and its origin", len(guardSideKeys), fields.NumField()-2)
 	}
 }
 

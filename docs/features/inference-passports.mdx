@@ -46,8 +46,9 @@ The signed v1 payload contains:
 - resolved model repository, immutable revision, model identity, and known cache state;
 - runtime, runtime version, OCI workload identity, provider, region, GPU, and compute mode;
 - revision-scoped AIPerf result identities, workloads, reproduction commands, and sourced cost data
-  (on InferCrane Cloud, a price at InferCrane's rate is left out before signing; see
-  [Benchmarking](/features/benchmarking));
+  (on InferCrane Cloud, a compute provider's list price that is not yours is left out of the
+  benchmarks and the Release Guard evaluation before signing; passports issued before this version
+  keep it; see [Benchmarking](/features/benchmarking));
 - available cold-start measurements and explicitly unavailable timing boundaries; and
 - the latest relevant Release Guard policy, metrics, reasons, decision, and evidence identity.
 

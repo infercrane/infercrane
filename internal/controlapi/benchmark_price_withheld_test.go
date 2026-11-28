@@ -37,10 +37,11 @@ func pricedBenchmarks(model string) []domain.BenchmarkResult {
 	}
 }
 
-// On a control plane that sells managed compute, nothing it serves from a
-// benchmark states InferCrane's rate: the rows, a signed passport, the Lab, and
-// a FinOps report's fallback price. The tenant's own prices stay, and a
-// self-hosted control plane withholds nothing.
+// On a control plane that sells managed compute, these readers of a benchmark
+// withhold the price of InferCrane's compute: the rows, a signed passport and
+// its Release Guard evaluation, the Lab, and a FinOps report's fallback price.
+// The tenant's own prices stay, and a self-hosted control plane withholds
+// nothing.
 func TestServedBenchmarksWithholdInferCranesRate(t *testing.T) {
 	const operator, operatorSource = "0.83", "api.runpod.io"
 	for _, managed := range []bool{false, true} {
@@ -73,13 +74,16 @@ func TestServedBenchmarksWithholdInferCranesRate(t *testing.T) {
 		for _, row := range base.benchmarks {
 			payload.Benchmarks = append(payload.Benchmarks, passport.Benchmark{ID: row.ID, Runtime: row.Runtime, CostMetadata: json.RawMessage(row.CostMetadataJSON), CreatedAt: row.CreatedAt})
 		}
+		payload.GuardEvaluation = &passport.GuardEvidence{ID: "guard-1", Decision: "REJECT", Policy: json.RawMessage(`{}`),
+			Metrics: json.RawMessage(`{"active":{"requests":100,"sourced_hourly_cost":0.01,"sourced_hourly_cost_origin":"tenant_recorded"},"candidate":{"requests":100,"sourced_hourly_cost":0.83,"sourced_hourly_cost_origin":"operator_catalog"}}`),
+			Reasons: json.RawMessage(`[{"code":"cost_regression","metric":"sourced_hourly_cost","active":0.01,"candidate":0.83,"limit":10,"message":"Candidate sourced cost regression 8200.0% exceeds policy"}]`)}
 		passports := &fakePassportStore{fakeStore: base, payload: payload}
 		issued := post((API{Store: passports, APIKey: "secret", PassportPrivateKey: key, ManagedDeployments: policy}).Handler(), http.MethodPost, "/api/v1/deployments/prod/passports", `{"revision_id":"rev-1"}`)
 		if issued.Code != http.StatusCreated || len(passports.passports) != 1 {
 			t.Fatalf("managed=%v passport: %d %s", managed, issued.Code, issued.Body.String())
 		}
 		signed := passports.passports[0]
-		if states(signed.PayloadJSON) != !managed || states(issued.Body.String()) != !managed {
+		if states(signed.PayloadJSON) != !managed || states(issued.Body.String()) != !managed || strings.Contains(signed.PayloadJSON, "8200.0%") != !managed || !strings.Contains(signed.PayloadJSON, `"decision":"REJECT"`) {
 			t.Fatalf("managed=%v passport payload: %s", managed, signed.PayloadJSON)
 		}
 		if err = passport.Verify(passport.Envelope{PayloadJSON: signed.PayloadJSON, Digest: signed.PayloadDigest, Signature: signed.Signature, PublicKey: signed.PublicKey, Algorithm: signed.Algorithm, KeyID: signed.KeyID}); err != nil {
@@ -145,8 +149,9 @@ func (s *guardEvaluationStore) ReleaseGuardEvaluations(context.Context, string, 
 
 // A benchmark's price is also copied into a campaign candidate's measured
 // evidence and into the Release Guard's comparison of two revisions. Both
-// serve InferCrane's rate only off a managed control plane; the tenant's own
-// price, the measurements, the percentage and the decision always stay.
+// serve InferCrane's rate only off a managed control plane, and the guard's
+// cost percentage leaves with it; the tenant's own price, the measurements
+// and the decision always stay.
 func TestCopiesOfABenchmarkPriceWithholdInferCranesRate(t *testing.T) {
 	evidence := `{"benchmark_id":"bench-operator","ttft_p95_ms":180,"cost":{"available":true,"hourly":0.83,"source":"https://api.runpod.io/graphql","price_origin":"operator_catalog"}}`
 	campaign := domain.OptimizationCampaign{ID: "campaign-1", Candidates: []domain.OptimizationCandidateRun{{ID: "candidate-1", DeploymentSpecJSON: `{}`, PredictedEvidenceJSON: `{}`, ActualEvidenceJSON: evidence}}}
@@ -169,7 +174,7 @@ func TestCopiesOfABenchmarkPriceWithholdInferCranesRate(t *testing.T) {
 		response := httptest.NewRecorder()
 		(API{Store: store, APIKey: "secret", ManagedDeployments: policy}).Handler().ServeHTTP(response, request)
 		body := response.Body.String()
-		if response.Code != http.StatusOK || states(body) != !managed || !strings.Contains(body, `"sourced_hourly_cost":0.44`) || !strings.Contains(body, "88.6%") || !strings.Contains(body, `"decision":"REJECT"`) || strings.Contains(body, pricewithheld.Marker) != managed {
+		if response.Code != http.StatusOK || states(body) != !managed || !strings.Contains(body, `"sourced_hourly_cost":0.44`) || strings.Contains(body, "88.6%") != !managed || strings.Contains(body, pricewithheld.GuardCostText) != managed || !strings.Contains(body, `"decision":"REJECT"`) || strings.Contains(body, pricewithheld.Marker) != managed {
 			t.Fatalf("managed=%v deployment: %d %s", managed, response.Code, body)
 		}
 	}

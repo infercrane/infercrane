@@ -77,11 +77,17 @@ evaluation snapshots the exact policy, active and candidate metrics, reason code
 identities. Repeating an explanation therefore produces the same answer from stored evidence.
 
 Each side's sourced hourly cost records where its price came from (`sourced_hourly_cost_origin`). On
-a control plane that sells managed compute, a price that is not yours is InferCrane's rate, and no
-served evaluation states it. That covers the deployment view and the evaluate operation's result:
-the side shows `sourced_hourly_cost_withheld: infercrane_rate` instead, and a cost reason drops both
-dollar figures but keeps its percentage limit and message. An evaluation recorded before the origin
-counts as not yours. The decision is unchanged ([Benchmarking](/features/benchmarking)).
+a control plane that sells managed compute, a price that is not yours is the compute provider's list
+price, not what you pay InferCrane. The deployment view, the evaluate operation's result and inference
+passports leave it out, and fail closed:
+
+- the side shows `sourced_hourly_cost_withheld: infercrane_rate` and keeps only its measurements;
+- a cost reason keeps its code but not its dollar figures or its percentage, which would give the price
+  away, and its message says the comparison is not shown;
+- an evaluation recorded before the origin counts as not yours.
+
+Operation results stored before this version keep the figures. The decision is unchanged
+([Benchmarking](/features/benchmarking)).
 
 `infercrane rollout inspect DEPLOYMENT` renders the latest persisted active/candidate comparison as
 a metric table and shows unavailable measurements explicitly. JSON output retains the complete
