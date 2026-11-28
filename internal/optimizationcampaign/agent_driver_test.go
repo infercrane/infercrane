@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -29,11 +30,15 @@ type agentStore struct {
 	benchmarks map[string]domain.BenchmarkResult
 	evidence   map[string]domain.QualityEvidence
 	guards     []domain.AgentReleaseGuardEvaluation
+	guardErr   error
 }
 
 func (s *agentStore) RecordAgentReleaseGuardEvaluation(_ context.Context, value domain.AgentReleaseGuardEvaluation) (domain.AgentReleaseGuardEvaluation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.guardErr != nil {
+		return value, s.guardErr
+	}
 	for _, existing := range s.guards {
 		if existing.CandidateID == value.CandidateID && existing.BenchmarkID == value.BenchmarkID {
 			if existing.Decision != value.Decision {
@@ -647,6 +652,40 @@ func TestAgentRunGuardAppliesReleaseGuard(t *testing.T) {
 	candidate.BenchmarkID = row.ID
 	if guarded, err = run.driver.Guard(t.Context(), candidate.ID, candidate); err != nil || guarded.Decision != "REJECT" || !strings.HasPrefix(guarded.FailureCode, "release_guard_") {
 		t.Fatalf("slower first token: %+v %v", guarded, err)
+	}
+}
+
+// A guard decision the store refuses for good fails the setup once instead
+// of retrying forever: another decision already stored on the measurement,
+// or a row naming another setup or measurement than the candidate's. A store
+// that could not be reached is tried again.
+func TestAgentRunGuardRecordRefusalsFailOnce(t *testing.T) {
+	run := newAgentRun(t, "throughput", "--max-num-seqs", "256")
+	result, err := run.measure(t, run.setup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := run.store.candidate(run.setup.ID)
+	candidate.BenchmarkID = result.BenchmarkID
+	for _, test := range []struct {
+		name      string
+		err       error
+		permanent bool
+	}{
+		{"another decision on the measurement", fmt.Errorf("%w: decision already stored", domain.ErrConflict), true},
+		{"another setup or measurement", domain.ErrNotFound, true},
+		{"the store unreachable", errors.New("connection reset by peer"), false},
+	} {
+		run.store.guardErr = test.err
+		_, guardErr := run.driver.Guard(t.Context(), candidate.ID, candidate)
+		code, permanent := permanentCandidateFailure(guardErr)
+		var failure operations.Failure
+		if guardErr == nil || permanent != test.permanent || !errors.As(guardErr, &failure) || !errors.Is(guardErr, test.err) {
+			t.Fatalf("%s: %v (permanent %v)", test.name, guardErr, permanent)
+		}
+		if test.permanent && code != "optimization_release_guard_record_refused" || !test.permanent && failure.Code != "optimization_release_guard_record_failed" {
+			t.Fatalf("%s: code %q / %q", test.name, code, failure.Code)
+		}
 	}
 }
 
