@@ -39,7 +39,7 @@ var publicCommandSpecs = []commandSpec{
 	{use: "benchmark DEPLOYMENT [flags]", short: "Measure a deployment's speed", section: "optimize", suggestFor: []string{"bench", "perf"}},
 	{use: "profile ENDPOINT [flags]", short: "See where GPU time goes", section: "optimize", suggestFor: []string{"trace", "profiler"}},
 	{use: "recommend DEPLOYMENT [flags]", short: "Suggest a better setup from measured results", section: "legacy"},
-	{use: "migrate ACTION ENDPOINT [flags]", short: "Test your model against a closed API, then switch", section: "optimize", suggestFor: []string{"migration", "switch"}},
+	{use: "migrate ACTION ENDPOINT [flags]", short: "Test a model against what you serve, then switch", section: "optimize", suggestFor: []string{"migration", "switch"}},
 
 	{use: "inbox [flags]", short: "See what needs your attention", section: "observe", suggestFor: []string{"alerts", "issues"}},
 	{use: "observe ENDPOINT_OR_DEPLOYMENT [flags]", short: "Watch health, traffic, and recent events", section: "observe", suggestFor: []string{"watch", "monitor", "top"}},

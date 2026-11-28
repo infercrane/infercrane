@@ -17,9 +17,10 @@ import (
 
 const migrateUsage = "usage: infercrane migrate capture ENDPOINT [--binding NAME] | migrate price ENDPOINT BINDING --authority list_price|contract --input-usd N --output-usd N [--cached-input-usd N] --valid-until DATE | migrate verdicts RUN | migrate canary ENDPOINT --verdict ID | migrate primary ENDPOINT | migrate rollback ENDPOINT"
 
-// migrateCommand runs the migration Proof from a closed API: capture its
-// traffic, record its price, read the verdicts a migration run signed, and
-// switch the endpoint in stages with the closed API as fallback.
+// migrateCommand runs the migration Proof from a baseline, a closed API or a
+// deployment the endpoint serves: capture its traffic, record a closed API's
+// price, read the verdicts a migration run signed, and switch the endpoint in
+// stages with the baseline as fallback.
 func migrateCommand(ctx context.Context, cfg config.Config, args []string) error {
 	if len(args) < 2 {
 		return errors.New(migrateUsage)
