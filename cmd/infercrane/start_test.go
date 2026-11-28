@@ -59,7 +59,7 @@ func TestStartPrintsTheSuggestionInPlainWordsAndWritesItsSpec(t *testing.T) {
 	cfg := config.Config{ControlURL: server.URL, APIKey: "secret"}
 	path := filepath.Join(t.TempDir(), "start.yaml")
 	output, err := captureStdout(t, func() error {
-		return startCommand(context.Background(), cfg, []string{"qwen3-8b", "--gpu", "L4", "--cloud", "runpod", "--peak", "16", "--input-tokens", "50", "--output-tokens", "260", "--ttft-p95-ms", "500", "--budget", "1500", "--closed-model", "gpt-4o-mini", "--spec", path})
+		return startCommand(context.Background(), cfg, []string{"qwen3-8b", "--gpu", "L4", "--cloud", "runpod", "--peak", "16", "--input-tokens", "40", "--output-tokens", "250", "--ttft-p95-ms", "500", "--budget", "1500", "--closed-model", "gpt-4o-mini", "--spec", path})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestStartPrintsTheSuggestionInPlainWordsAndWritesItsSpec(t *testing.T) {
 		t.Fatalf("request %+v", received)
 	}
 	for _, expected := range []string{
-		"For chat traffic: up to 16 requests at once, about 50 tokens in and 260 out, $1,500.00 a month.",
+		"For chat traffic: up to 16 requests at once, about 40 tokens in and 250 out, $1,500.00 a month.",
 		"You use gpt-4o-mini today. InferCrane does not guess", "/features/migration",
 		"Suggested starting setup", "Qwen3 8B on one L4 · vllm 0.34.0", "Measured by InferCrane (2026-11-26)",
 		"Per month   $321.20 on runpod", "Per 1M out  $0.50", "Latency     fits", "--max-model-len 8192",

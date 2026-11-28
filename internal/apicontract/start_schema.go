@@ -79,7 +79,7 @@ func startSchemas() map[string]any {
 				}),
 				"budget": object([]string{"state", "reason"}, map[string]any{"state": state("", "fits", "over", "unknown"), "reason": text}),
 				"latency": object([]string{"state", "reason"}, map[string]any{
-					"state":  state("fits or misses only against a receipt's latency at a load at least the peak and lengths within 4× of the workload's.", "fits", "misses", "unknown"),
+					"state":  state("Sound bounds only: fits when a receipt cell at least as heavy as the workload (load, input and output length) met the target; misses when a cell no heavier missed it; otherwise unknown.", "fits", "misses", "unknown"),
 					"reason": text, "measured_at": measuredAt, "ttft_p95_ms": number, "inter_token_p95_ms": number, "source": text,
 				}),
 			}),

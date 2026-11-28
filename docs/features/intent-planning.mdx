@@ -117,7 +117,7 @@ from the publisher's command.
 | `fit.memory` | `fits`, `does_not_fit`, `unknown` | The model check at the workload's lengths and peak. When one replica does not hold the peak, `replicas` holds it and `fit.memory.concurrency` is one replica's share. |
 | `cost.per_month` | `current`, `not_shown`, `unknown` | A provider's listed price for the whole machine, still valid, × 730 hours × `replicas` |
 | `cost.per_million_output_tokens` | `derived`, `not_shown`, `unknown` | The hourly price over a receipt's measured output speed, at the cell nearest the workload's lengths (within 4×) whose load is at most the peak; `measured_at` names the cell |
-| `fit.latency` | `fits`, `misses`, `unknown` | The receipt's p95 latency at the nearest cell whose load is at least the peak |
+| `fit.latency` | `fits`, `misses`, `unknown` | A receipt's p95 latency as a bound: `fits` when a cell with at least the peak's load and at least the workload's input and output lengths met the target; `misses` when a cell with at most them missed it; otherwise `unknown` |
 | `fit.budget` | `fits`, `over`, `unknown` | `cost.per_month` against `monthly_budget_usd` |
 
 On a control plane that sells managed compute, a provider the caller does not use with its own

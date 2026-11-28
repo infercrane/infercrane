@@ -60,7 +60,7 @@ measured, then the lower known monthly cost, then the more popular model.
 | Memory fit and replicas | InferCrane's [model check](/features/model-catalog#check-any-model-automatically) of the weights and `config.json` at the pinned commit, for one replica at your lengths and peak. When one replica does not hold the peak, the answer gives the replicas that do. | No recorded sizes for the model at that commit |
 | Cost per month | The provider's listed price for the whole machine, still within its validity, times 730 hours and the replicas. The answer names the source and when it was read. | No current price for that GPU in that cloud and region, or only a price for part of the machine |
 | Cost per million output tokens | The hourly price over a receipt's measured output speed, at a load no larger than your peak and lengths within 4× of yours. | No receipt for the setup, or none at a comparable load |
-| Latency | A receipt's p95 latency at a load at least your peak and lengths within 4× of yours. | No receipt with latency at a comparable load. Today only the Qwen3-8B L4 receipt has it. |
+| Latency | A receipt's p95 latency, read only as a bound: a run at least as heavy as your peak and lengths that met your target means yours fits; a run no heavier that missed it means yours misses. | No receipt with latency, or none that bounds your load. Today only the Qwen3-8B L4 receipt has latency. |
 | Budget fit | The monthly cost against your budget. | No budget, or no current price |
 
 On a control plane that sells managed compute, a setup on a cloud you don't use with your own
@@ -107,7 +107,7 @@ Write the suggested setup as a DeploymentSpec, then deploy it in your own accoun
 
 ```bash
 infercrane start qwen3-8b --gpu L4 --cloud runpod \
-  --peak 16 --input-tokens 50 --output-tokens 260 --spec start.yaml
+  --peak 16 --input-tokens 40 --output-tokens 250 --spec start.yaml
 infercrane deploy start.yaml --wait
 ```
 

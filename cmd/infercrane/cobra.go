@@ -156,7 +156,7 @@ var commandExamples = map[string]string{
   infercrane start --closed-model gpt-4o-mini --peak 8 --input-tokens 1200 --output-tokens 400
 
   # Write the suggested setup, then deploy it
-  infercrane start qwen3-8b --gpu L4 --peak 16 --input-tokens 50 --output-tokens 260 --spec start.yaml
+  infercrane start qwen3-8b --gpu L4 --peak 16 --input-tokens 40 --output-tokens 250 --spec start.yaml
   infercrane deploy start.yaml --wait`,
 	"models": `  # Reviewed starting points
   infercrane models qwen

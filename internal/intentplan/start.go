@@ -580,53 +580,76 @@ func contextTokensOver(value string, contextTokens int) bool {
 	return err == nil && limit > 0 && contextTokens > limit
 }
 
-// latencyFit compares the target with the receipt's latency at the cell
-// nearest the workload's shape whose load is at least the peak: a lighter
-// cell would understate latency.
+// latencyFit compares the target with a receipt's measured latency, using
+// only sound bounds: latency grows with load and with request length. A cell
+// measured at no less load and no shorter lengths than the workload that met
+// the target says the workload meets it; a cell at no more load and no longer
+// lengths that missed it says the workload misses it. Anything else is
+// unknown.
 func latencyFit(setup curatedrecipe.Starting, workload StartWorkload) LatencyFit {
 	if workload.LatencyTarget == nil {
 		return LatencyFit{State: FitUnknown, Reason: "No latency target was given."}
 	}
-	var best *curatedrecipe.MeasuredPoint
+	target := workload.LatencyTarget
+	// within reports whether every targeted figure was measured and inside
+	// the target, and whether any measured one was outside it.
+	within := func(point curatedrecipe.MeasuredPoint) (bool, bool) {
+		inside, outside := true, false
+		check := func(goal int, measured *float64) {
+			if goal == 0 {
+				return
+			}
+			if measured == nil {
+				inside = false
+				return
+			}
+			if *measured > float64(goal) {
+				inside, outside = false, true
+			}
+		}
+		check(target.TTFTP95MS, point.TTFTP95MS)
+		check(target.TPOTP95MS, point.InterTokenP95MS)
+		return inside, outside
+	}
+	var meets, misses *curatedrecipe.MeasuredPoint
 	for index := range setup.Profile.Starting.Measured {
 		point := &setup.Profile.Starting.Measured[index]
-		if point.TTFTP95MS == nil && point.InterTokenP95MS == nil || point.Concurrency < workload.PeakConcurrentRequests || !shapeNear(*point, workload) {
-			continue
+		inside, outside := within(*point)
+		heavier := point.Concurrency >= workload.PeakConcurrentRequests && point.InputTokens >= workload.InputTokens && point.OutputTokens >= workload.OutputTokens
+		lighter := point.Concurrency <= workload.PeakConcurrentRequests && point.InputTokens <= workload.InputTokens && point.OutputTokens <= workload.OutputTokens
+		if heavier && inside && (meets == nil || point.Concurrency < meets.Concurrency) {
+			meets = point
 		}
-		if best == nil || shapeDistance(*point, workload) < shapeDistance(*best, workload) || shapeDistance(*point, workload) == shapeDistance(*best, workload) && point.Concurrency < best.Concurrency {
-			best = point
+		if lighter && outside && (misses == nil || point.Concurrency > misses.Concurrency) {
+			misses = point
 		}
 	}
-	if best == nil {
-		reason := "No published latency for this setup at your load. The Proof measures it on your traffic."
-		if len(setup.Profile.Starting.Measured) > 0 {
-			reason = "The receipt has no latency at a load at least your peak and lengths within 4× of yours. The Proof measures it on your traffic."
+	checks := func(point curatedrecipe.MeasuredPoint) string {
+		parts := []string{}
+		if target.TTFTP95MS > 0 && point.TTFTP95MS != nil {
+			parts = append(parts, fmt.Sprintf("p95 time to first token %s ms against your %s ms", count(int(math.Round(*point.TTFTP95MS))), count(target.TTFTP95MS)))
 		}
-		return LatencyFit{State: FitUnknown, Reason: reason}
+		if target.TPOTP95MS > 0 && point.InterTokenP95MS != nil {
+			parts = append(parts, fmt.Sprintf("p95 time between tokens %.1f ms against your %s ms", *point.InterTokenP95MS, count(target.TPOTP95MS)))
+		}
+		return strings.Join(parts, "; ")
 	}
-	target := workload.LatencyTarget
-	fit := LatencyFit{State: FitFits, MeasuredAt: measuredAt(*best), TTFTP95MS: best.TTFTP95MS, InterTokenP95MS: best.InterTokenP95MS, Source: setup.Profile.Starting.Source.EvidenceURL}
-	checks := []string{}
-	if target.TTFTP95MS > 0 {
-		if best.TTFTP95MS == nil {
-			return LatencyFit{State: FitUnknown, Reason: "The receipt has no time to first token for this cell."}
-		}
-		if *best.TTFTP95MS > float64(target.TTFTP95MS) {
-			fit.State = FitMisses
-		}
-		checks = append(checks, fmt.Sprintf("p95 time to first token %.0f ms against your %d ms", *best.TTFTP95MS, target.TTFTP95MS))
+	cell := func(point curatedrecipe.MeasuredPoint) string {
+		return fmt.Sprintf("%s requests at once, about %s tokens in and %s out (%s)", count(point.Concurrency), count(point.InputTokens), count(point.OutputTokens), point.Cell)
 	}
-	if target.TPOTP95MS > 0 {
-		if best.InterTokenP95MS == nil {
-			return LatencyFit{State: FitUnknown, Reason: "The receipt has no time between tokens for this cell."}
-		}
-		if *best.InterTokenP95MS > float64(target.TPOTP95MS) {
-			fit.State = FitMisses
-		}
-		checks = append(checks, fmt.Sprintf("p95 time between tokens %.1f ms against your %d ms", *best.InterTokenP95MS, target.TPOTP95MS))
+	source := setup.Profile.Starting.Source.EvidenceURL
+	switch {
+	case meets != nil:
+		return LatencyFit{State: FitFits, MeasuredAt: measuredAt(*meets), TTFTP95MS: meets.TTFTP95MS, InterTokenP95MS: meets.InterTokenP95MS, Source: source,
+			Reason: "Measured inside your target in InferCrane's run at " + cell(*meets) + ", a load at least as heavy as yours: " + checks(*meets) + ". The Proof confirms it on your traffic."}
+	case misses != nil:
+		return LatencyFit{State: FitMisses, MeasuredAt: measuredAt(*misses), TTFTP95MS: misses.TTFTP95MS, InterTokenP95MS: misses.InterTokenP95MS, Source: source,
+			Reason: "Measured outside your target in InferCrane's run at " + cell(*misses) + ", a load no heavier than yours: " + checks(*misses) + ". The Proof measures it on your traffic."}
+	case len(setup.Profile.Starting.Measured) == 0:
+		return LatencyFit{State: FitUnknown, Reason: "InferCrane has not measured this setup's latency. The Proof measures it on your traffic."}
+	default:
+		return LatencyFit{State: FitUnknown, Reason: "InferCrane's run has no latency at a load that bounds yours: none at least as heavy that met the target, and none no heavier that missed it. The Proof measures it on your traffic."}
 	}
-	fit.Reason = fmt.Sprintf("Measured by InferCrane at %d requests at once (%s, about %d input and %d output tokens): %s. The receipt's prompts are not yours; the Proof measures yours.", best.Concurrency, best.Cell, best.InputTokens, best.OutputTokens, strings.Join(checks, "; "))
-	return fit
 }
 
 func measuredAt(point curatedrecipe.MeasuredPoint) *MeasuredAt {

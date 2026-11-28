@@ -17189,7 +17189,7 @@
                     "type": "string"
                   },
                   "state": {
-                    "description": "fits or misses only against a receipt's latency at a load at least the peak and lengths within 4× of the workload's.",
+                    "description": "Sound bounds only: fits when a receipt cell at least as heavy as the workload (load, input and output length) met the target; misses when a cell no heavier missed it; otherwise unknown.",
                     "enum": [
                       "fits",
                       "misses",
