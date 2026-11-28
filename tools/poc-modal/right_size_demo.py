@@ -13,6 +13,12 @@ reading the demonstration's 8B must agree with.
 It writes, in DIR: requests.jsonl and grades.jsonl (the inputs of `infercrane evaluation
 set build`), items.json (the 500 items as a task set, for the reading), teacher-answers.json,
 reference-reading.json, and inputs.json with every file's sha256. No text leaves the laptop.
+
+The run needs no file outside the repository: requests.jsonl, grades.jsonl,
+reference-reading.json (rung 1's reading by value, 1 or 0 for each item) and inputs.json are
+committed in right-size-demo-2026-11-28/ next to this file. items.json and
+teacher-answers.json only computed the reading; their digests stay in inputs.json.
+`check_inputs` refuses a folder whose files differ from that record.
 """
 
 from __future__ import annotations
@@ -30,6 +36,9 @@ SEED = 20261126
 ITEMS = 500
 SOURCE_SET = "gsm8k-test-1000"
 DEMO_SET = "gsm8k-500"
+# The run's inputs, committed with the rules; the files the driver reads from them.
+COMMITTED = ROOT / "tools" / "poc-modal" / "right-size-demo-2026-11-28"
+CARRIED = ("requests.jsonl", "grades.jsonl", "reference-reading.json")
 
 
 def sha256(path: Path) -> str:
@@ -76,6 +85,28 @@ def prepare(task_set: Path, teacher_answers: Path, out: Path, reading: list[str]
               "files": files, "reference_share_right": json.loads(done.stdout)["share_right"]}
     (out / "inputs.json").write_text(json.dumps(inputs, indent=1) + "\n")
     return inputs
+
+
+def check_inputs(directory: Path = COMMITTED) -> float:
+    """Checks the run's inputs against their record (inputs.json) before anything starts: every
+    file the driver reads has its recorded digest, the three hold the same items in the same
+    order, and the reference share is rung 1's reading recomputed from its 1 or 0 per item.
+    Returns that share."""
+    record = json.loads((directory / "inputs.json").read_text())
+    for name in CARRIED:
+        if sha256(directory / name) != record["files"][name]:
+            raise ValueError(f"{name} does not match its recorded digest")
+    requests = [json.loads(line)["id"] for line in (directory / "requests.jsonl").read_text().splitlines()]
+    grades = [json.loads(line)["id"] for line in (directory / "grades.jsonl").read_text().splitlines()]
+    scores = json.loads((directory / "reference-reading.json").read_text())["scores"]
+    if requests != grades or len(set(requests)) != len(requests) or set(requests) != set(scores) or len(requests) != record["items"]:
+        raise ValueError("requests, grades and the reading do not hold the same items")
+    if any(score not in (0, 1) for score in scores.values()):
+        raise ValueError("the reading holds a score other than 1 or 0")
+    share = sum(scores.values()) / len(scores)
+    if abs(share - float(record["reference_share_right"])) > 1e-9:
+        raise ValueError(f"the reading's {sum(scores.values())} of {len(scores)} right is not the recorded share {record['reference_share_right']}")
+    return share
 
 
 def consistent(reference: dict, measured: dict, items: list[str], tolerance: float = 0.02) -> dict:

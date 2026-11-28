@@ -92,6 +92,55 @@ class InputsTest(unittest.TestCase):
         self.assertFalse(right_size_demo.consistent(reference, {"i0": 1.0}, items)["pass"])
         self.assertFalse(right_size_demo.consistent(reference, reference, [])["pass"])
 
+    def test_the_committed_inputs_hold_rung_1s_reading_by_value(self) -> None:
+        self.assertEqual(right_size_demo.check_inputs(), 0.914)
+        scores = json.loads((right_size_demo.COMMITTED / "reference-reading.json").read_text())["scores"]
+        self.assertEqual((len(scores), sum(scores.values())), (500, 457))
+
+    def test_inputs_that_differ_from_their_record_are_refused(self) -> None:
+        def copy(root: Path) -> Path:
+            folder = root / "inputs"
+            folder.mkdir()
+            for name in (*right_size_demo.CARRIED, "inputs.json"):
+                (folder / name).write_bytes((right_size_demo.COMMITTED / name).read_bytes())
+            return folder
+
+        def record(folder: Path, **changes: object) -> None:
+            document = json.loads((folder / "inputs.json").read_text())
+            document["files"] |= {name: right_size_demo.sha256(folder / name) for name in right_size_demo.CARRIED}
+            (folder / "inputs.json").write_text(json.dumps(document | changes))
+
+        with tempfile.TemporaryDirectory() as root:
+            folder = copy(Path(root))
+            grades = (folder / "grades.jsonl").read_text().splitlines()
+            (folder / "grades.jsonl").write_text("\n".join([grades[0].replace('"18"', '"19"'), *grades[1:]]) + "\n")
+            with self.assertRaisesRegex(ValueError, "grades.jsonl does not match"):
+                right_size_demo.check_inputs(folder)
+            # Re-recorded, but in another order than the requests.
+            (folder / "grades.jsonl").write_text("\n".join([grades[1], grades[0], *grades[2:]]) + "\n")
+            record(folder)
+            with self.assertRaisesRegex(ValueError, "same items"):
+                right_size_demo.check_inputs(folder)
+            (folder / "grades.jsonl").write_text("\n".join(grades) + "\n")
+            record(folder, reference_share_right=0.92)
+            with self.assertRaisesRegex(ValueError, "457 of 500 right is not the recorded share 0.92"):
+                right_size_demo.check_inputs(folder)
+            reading = json.loads((folder / "reference-reading.json").read_text())
+            reading["scores"]["gsm8k.test.00000"] = 0.5
+            (folder / "reference-reading.json").write_text(json.dumps(reading))
+            record(folder)
+            with self.assertRaisesRegex(ValueError, "other than 1 or 0"):
+                right_size_demo.check_inputs(folder)
+
+    def test_the_driver_checks_its_inputs_before_anything_starts(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            for name in (*right_size_demo.CARRIED, "inputs.json"):
+                (folder / name).write_bytes((right_size_demo.COMMITTED / name).read_bytes())
+            (folder / "requests.jsonl").write_text("")
+            with mock.patch.object(poc_modal, "require_tools", side_effect=AssertionError("started")), self.assertRaises(SystemExit):
+                poc_modal.run_migration(8.0, None, "Qwen/Qwen3-8B", folder)
+
 
 def verdict(identity: str, candidate: str, result: str = "PASS", binding: str = "bind-8b", revision: str | None = None, reference: float | None = 0.914) -> dict:
     return {"id": identity, "candidate_id": candidate, "binding_id": binding, "revision_id": revision or f"rev-{candidate}", "verdict": result, "reference_score": reference}

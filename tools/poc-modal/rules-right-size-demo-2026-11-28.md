@@ -5,7 +5,8 @@ next to the harness at the commit the run uses, so a receipt can name both. Once
 starts, any change goes under "Changes after launch" and nothing above that heading changes.
 
 Internal: the inputs come from the right-size ladder's rung 1, whose records are not published.
-This file and `right_size_demo.py` stay on a local branch until publication is cleared.
+This file, `right_size_demo.py` and `right-size-demo-2026-11-28/` stay on a local branch until
+publication is cleared.
 
 ## Question
 
@@ -28,18 +29,25 @@ PASS? A refusal is as good an outcome as a pass. A wrong verdict or an unsigned 
 
 ## Inputs (made at $0 by `right_size_demo.py prepare`)
 
-| File | sha256 |
-|---|---|
-| Source: rung 1's prepared `gsm8k-test-1000` set | `088074313534a676c969790d7b1a525c398bfe16a467a34366bc4977b0294898` |
-| Source: rung 1's 8B answers (`teach-answers.json`) | `643ea2b56aa268adbd681a1b1536a467ff9649c79454a3a1797ca090b252cf4a` |
-| `requests.jsonl` | `276809ef44658f2cf51bb6e0fa9c06c0801636c6d18198a011cde85e75f49b9b` |
-| `grades.jsonl` | `2a77c36a8c2ea6c2ec7577aa26fbd6eedf5de17b711b2b0995b166b50955391a` |
-| `items.json` | `34fd13a1e9190e2363c4d52a982e5721e0092247f4871741c73b60bea0e8f327` |
-| `teacher-answers.json` | `c251760e25bbe49a4d94272b59bb8f5795ab34ff922b0200f22e752a682a7cfa` |
-| `reference-reading.json` | `5cc0974694dd7d1a88c35c4fedc2585527c4c319e25703537744b8a67d563c10` |
+The run reads only files committed in `tools/poc-modal/right-size-demo-2026-11-28/`, next to this
+file. Before anything starts, the driver checks them against the record there (`inputs.json`)
+and refuses a folder that differs.
+
+| File | In the repository | sha256 |
+|---|---|---|
+| `requests.jsonl` | Yes: the 500 prompts, rung 1's exact text | `276809ef44658f2cf51bb6e0fa9c06c0801636c6d18198a011cde85e75f49b9b` |
+| `grades.jsonl` | Yes: each item's GSM8K answer | `2a77c36a8c2ea6c2ec7577aa26fbd6eedf5de17b711b2b0995b166b50955391a` |
+| `reference-reading.json` | Yes: rung 1's reading by value, 1 or 0 for each item | `5cc0974694dd7d1a88c35c4fedc2585527c4c319e25703537744b8a67d563c10` |
+| `inputs.json` | Yes: this table's digests and the reference share | |
+| `items.json` | No: it only computed the reading | `34fd13a1e9190e2363c4d52a982e5721e0092247f4871741c73b60bea0e8f327` |
+| `teacher-answers.json` | No: rung 1's 8B answers to the 500, which only computed the reading | `c251760e25bbe49a4d94272b59bb8f5795ab34ff922b0200f22e752a682a7cfa` |
+| Source: rung 1's prepared `gsm8k-test-1000` set | No | `088074313534a676c969790d7b1a525c398bfe16a467a34366bc4977b0294898` |
+| Source: rung 1's 8B answers (`teach-answers.json`) | No | `643ea2b56aa268adbd681a1b1536a467ff9649c79454a3a1797ca090b252cf4a` |
 
 The reference reading is rung 1's 8B answers, graded by the product's own grader
-(`go run ./tools/poc-modal/reading`): 0.914 right on the 500 items. The builder on the evals
+(`go run ./tools/poc-modal/reading`): 457 of the 500 items right, 0.914. `reference-reading.json`
+holds the 1 or 0 for each item, so the Consistent gate can be checked from the repository alone.
+The driver recomputes the share from it and refuses a record that says otherwise. The builder on the evals
 branch turns these inputs into a set with digest
 `sha256:1e933c5c26c9f78499194b8ff81c528153f6237aee306746fe440bb4d1ac17fa`. The run records the
 digest it uploads. If the builder at the run's commit gives another digest, record it under
@@ -86,7 +94,7 @@ Nobody chooses the margin, the seed, or the interval after the run.
 1. The evals PR and the open-model baseline PR are merged. The run uses core main at a named
    commit with this file and the harness on top, from a detached worktree.
 2. Done: `models.py` stages Qwen3-4B at the pinned commit.
-3. Done: the inputs above, the reading tool, the driver, and offline tests
+3. Done: the inputs above, committed; the reading tool, the driver, and offline tests
    (`test_right_size_demo.py`).
 4. Each remote server has its own Modal timeout as a wall limit, so a sleeping laptop cannot leave
    a GPU running past it. The broker's `--budget-usd 8` stops new leases at the cap. The client

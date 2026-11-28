@@ -62,6 +62,7 @@ sys.path.insert(0, str(HERE))
 import corpus as prompt_corpus  # noqa: E402
 import models  # noqa: E402
 import poc  # noqa: E402
+import right_size_demo  # noqa: E402
 
 ROOT = poc.ROOT
 MODAL_CLIENT = "modal==1.6.4"
@@ -1680,10 +1681,14 @@ def try_switch(campaign: str, endpoint: str, baseline_id: str, verdicts: list[di
 def run_migration(budget: float, requests_total: int | None, current_model: str, inputs: Path) -> None:
     """The right-size demonstration: the endpoint serves current_model; the migration Proof
     judges the run's model (--model) against it on the demonstration's task set."""
+    try:
+        reference_share = right_size_demo.check_inputs(inputs)
+    except (OSError, KeyError, ValueError) as error:
+        fail(f"the demonstration's inputs in {inputs} do not match their record: {error}")
+    prepared = json.loads((inputs / "inputs.json").read_text())
     require_tools(RUN_TOOLS)
     if not state().get("model_image"):
         fail("run `poc_modal.py up` first")
-    prepared = json.loads((inputs / "inputs.json").read_text())
     candidate_model = MODEL_ID
     if current_model == candidate_model:
         fail("the candidate is a smaller model than the one the endpoint serves; name another with --model")
@@ -1731,7 +1736,7 @@ def run_migration(budget: float, requests_total: int | None, current_model: str,
         candidates = record.get("candidates") or []
         campaign_eval_set = next((str((candidate.get("quality") or {}).get("eval_set") or "") for candidate in candidates if (candidate.get("quality") or {}).get("eval_set")), "")
         switch = try_switch(campaign, endpoint, baseline_id, verdicts)
-        gates = demo_gates(verdicts, candidates, baseline_id, eval_set, campaign_eval_set, float(prepared["reference_share_right"]), switch)
+        gates = demo_gates(verdicts, candidates, baseline_id, eval_set, campaign_eval_set, reference_share, switch)
         result |= {"campaign": campaign, "state": record.get("state"), "eval_set": eval_set, "capture": f"sha256:{digest}", "baseline_binding": binding,
                    "verdicts": verdicts, "candidates": candidates, "gates": gates, "holds": all(gate["pass"] for gate in gates.values()),
                    "consistency_note": "stand-in servers answer no item right, so the consistency gate is read only on GPUs" if RUN["stand_in"] else ""}
@@ -2109,7 +2114,8 @@ def main() -> int:
                         help="with run: after the campaign, serve the current setup again as an endpoint for this many minutes (at most 60) with the run's traffic "
                              "replayed through the gateway, so the dashboard shows a live endpoint; within the broker's cap")
     parser.add_argument("--current-model", choices=sorted(models.MODELS), default="Qwen/Qwen3-8B", help="with migrate: the model the endpoint serves, the migration's baseline")
-    parser.add_argument("--demo-inputs", type=Path, help="with migrate: the directory right_size_demo.py prepare wrote (requests, grades, rung 1's reading)")
+    parser.add_argument("--demo-inputs", type=Path, default=right_size_demo.COMMITTED,
+                        help="with migrate: the inputs right_size_demo.py prepare wrote (requests, grades, rung 1's reading); default the ones committed with the rules")
     parser.add_argument("--stand-in", nargs="?", const="modal", choices=("modal", "local"),
                         help="stand-in servers instead of GPUs, and no measurement. `--stand-in` runs them as CPU containers on Modal, the same path for cents; "
                              "`--stand-in local` runs them on this machine, with no Modal at all (everything but the path through Modal)")
@@ -2170,8 +2176,8 @@ def main() -> int:
         run_campaign(args.budget_usd, args.requests, reuse_capture=False, planner_only=True)
         return 0
     if args.command == "migrate":
-        if not args.demo_inputs or not (args.demo_inputs / "inputs.json").is_file():
-            fail("migrate needs --demo-inputs, the directory `right_size_demo.py prepare` wrote")
+        if not (args.demo_inputs / "inputs.json").is_file():
+            fail(f"{args.demo_inputs} holds no inputs.json from `right_size_demo.py prepare`")
         run_migration(args.budget_usd, args.requests, args.current_model, args.demo_inputs.resolve())
         return 0
     {"choose-model": choose_model, "download": download, "dry": dry, "stop-gpus": stop_gpus, "down": down}.get(args.command, lambda: run_campaign(args.budget_usd, args.requests, args.reuse_capture))()
