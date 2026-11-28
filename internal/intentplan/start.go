@@ -662,7 +662,7 @@ func (p Planner) priceSetup(sized *Setup, planned Plan, workload StartWorkload) 
 		hourly := *price.HourlyUSDPerReplica
 		monthly := math.Round(hourly*HoursPerMonth*float64(sized.Replicas)*100) / 100
 		sized.Cost.PerMonth = MonthlyCost{State: CostCurrent, USD: &monthly, HourlyUSD: &hourly, Hours: HoursPerMonth, Replicas: sized.Replicas, Provider: sized.Provider, Region: price.regionOr(sized.Region), Source: price.Source, ObservedAt: price.ObservedAt, ValidUntil: price.ValidUntil,
-			Reason: fmt.Sprintf("%s's listed price of $%.2f an hour for %s, for %d replica(s) over %d hours. Stock, quota, discounts, and your invoice are separate.", sized.Provider, hourly, gpuCountLabel(sized.GPUCount, sized.GPU), sized.Replicas, HoursPerMonth)}
+			Reason: fmt.Sprintf("%s's listed price of $%.2f an hour for %s, for %s over %d hours. Stock, quota, discounts, and your invoice are separate.", sized.Provider, hourly, gpuCountLabel(sized.GPUCount, sized.GPU), replicasLabel(sized.Replicas), HoursPerMonth)}
 		sized.Cost.PerMillionOutputTokens = tokenCost(*sized, hourly, workload)
 	}
 	sized.Fit.Budget = budgetFit(sized.Cost.PerMonth, workload.MonthlyBudgetUSD)
@@ -767,4 +767,11 @@ func chooseStart(candidates []startCandidate, distinctModels bool) []startCandid
 		chosen = append(chosen, candidate)
 	}
 	return chosen
+}
+
+func replicasLabel(count int) string {
+	if count == 1 {
+		return "1 replica"
+	}
+	return fmt.Sprintf("%d replicas", count)
 }
