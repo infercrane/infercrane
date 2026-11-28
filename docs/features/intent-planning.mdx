@@ -31,8 +31,11 @@ When no provider is named, InferCrane ranks compatible registered providers only
 exact, fresh USD quote for the reviewed GPU count and region. The quote must be a complete instance
 total from an accepted provider, contract, or measured-invoice authority. Connection state does not
 change that ranking: a cheaper unconnected provider is returned with a `provider_connection`
-remediation. If no comparable quote exists, selection falls back to the reviewed profile hint or one
-unambiguous ready provider.
+remediation. On a control plane that sells managed compute, only shown prices are ranked (see
+[managed compute prices](#managed-compute-prices)); when none is, a provider whose price is
+InferCrane's rate is chosen in a fixed order that no price enters: the profile's cloud hint, then a
+ready provider before one that needs a connection, then provider ID. If no comparable quote exists,
+selection falls back to the reviewed profile hint or one unambiguous ready provider.
 
 The response has one of three statuses:
 
@@ -66,12 +69,111 @@ stable application → endpoint → runtime/model/compute view without requiring
 topology. The returned configuration is still non-mutating; deployment requires a separate
 idempotent request.
 
+## Start from a workload
+
+A team that has never served a model describes its traffic instead of naming a setup. Send
+`workload`, `monthly_budget_usd`, `current_closed_model`, or any of them; `intent` and `model` are
+then optional. [Start from your workload](/start) explains the answer for people;
+`infercrane start` sends the same request.
+
+```bash
+curl -fsS "$INFERCRANE_URL/api/v1/planning/intents" \
+  -H "Authorization: Bearer $INFERCRANE_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "provider": "aws", "region": "us-east-1",
+    "workload": {"kind": "chat", "peak_concurrent_requests": 16, "input_tokens": 800, "output_tokens": 300,
+                 "latency_target": {"ttft_p95_ms": 1500}},
+    "monthly_budget_usd": 1500,
+    "current_closed_model": "gpt-4o-mini"
+  }'
+```
+
+| Field | Bounds |
+| --- | --- |
+| `workload.kind` | `chat` (default), `agent`, `rag`, or `batch`. `agent` keeps only setups whose command turns on tool calling; `batch` plans for throughput. |
+| `workload.peak_concurrent_requests` | 1 to 1,024 |
+| `workload.input_tokens`, `workload.output_tokens` | At least 1 each, together at most 1,048,576 |
+| `workload.latency_target` | `ttft_p95_ms` (1 to 600,000), `tpot_p95_ms` (1 to 60,000), or both |
+| `monthly_budget_usd` | More than 0, at most 10,000,000 |
+| `current_closed_model` | At most 128 characters |
+
+`context_tokens` and `concurrency` size a plan without a workload. Beside any of the three Start
+fields they are refused with `422 invalid_intent`: send one or the other.
+
+The answer is `plan.start` (schema `infercrane.start/v1`):
+
+- `workload`: the inputs with defaults applied, and `defaults_applied` naming them. Without a
+  workload the defaults are chat, 8 requests at once, 1,024 tokens in, and 256 out.
+- `suggested`: one starting setup, or `null` with `reason`. The suggested setup is also
+  `plan.configuration`, and its draft is the envelope's `deployment_draft`. When nothing is
+  suggested, the plan is `needs_input`, `plan.configuration` and `deployment_draft` are absent (not
+  `null`), and `reason` names what excluded the setups: tool calling, the context limit, or memory.
+- A workload is sized only against starting setups. A named model with no starting setup, in the
+  catalog or outside it, gets the same empty state: `needs_input`, no configuration, no draft, and
+  no replicas, cost, or fit. `reason` says so and names the ways forward: plan the model without
+  `workload`, `monthly_budget_usd`, and `current_closed_model` to use its reviewed configuration
+  (or, outside the catalog, its automatic check), or start from a model that has a starting setup.
+  A Start request reads nothing from Hugging Face.
+- `alternatives`: up to two more, from other models when no `model` was named.
+- `not_suggested`: every other starting setup that matched, with the reason.
+- `closed_model`: for `current_closed_model`, `open_equivalent` is always `unknown` and `next_step`
+  is `migration_proof`.
+
+Latency and the cost per million output tokens on the caller's GPUs are never stated: InferCrane's
+runs were made on Modal, without the caller's runtime, router, and provider (see the invariants on
+performance claims). Where a run is comparable with the workload, `reference` reports it: the cell
+(`measured_at`), where it ran (`ran_on`), how it was measured (`measurement`), its figures, and a
+plain `statement` about that run. Without one, the reason says there is no reference, and names the
+nearest measured cell when the run recorded its request lengths; the Qwen3.8 27B FP8 run replayed a
+chat trace without them, so it is never a reference. `performance_claims` stays `false`.
+
+Each setup carries `model` (pinned commit and license note), `engine` (release, image digest,
+arguments, environment), `gpu`, `gpu_count`, `replicas`, `source`, `fit`, `cost`,
+`deployment_draft`, `missing`, and `limitations`. `source.kind` is `measured_by_infercrane`, with
+`receipt_url`, `evidence_url`, `measured_image` (the digest the receipt ran) and
+`measured_image_note`, or `publisher_documented`, with `differences` listing every change from the
+publisher's command.
+
+| Figure | States | Computed from |
+| --- | --- | --- |
+| `fit.memory` | `fits`, `does_not_fit`, `unknown` | The model check at the workload's lengths and peak. When one replica does not hold the peak, `replicas` holds it and `fit.memory.concurrency` is one replica's share. |
+| `cost.per_month` | `current`, `not_shown`, `unknown` | A provider's listed price for the whole machine, still valid, × 730 hours × `replicas` |
+| `cost.per_million_output_tokens` | `not_shown`, `unknown` | Never stated. `reference`, when present, is the fastest receipt cell the workload is at least as fast as (load at most one copy's smallest share of the peak, prompt at least the workload's, answer at most the workload's, total context at least the workload's), with its speed only, never a dollar figure. No reference above the heaviest load the receipt measured, where a server can be overloaded |
+| `fit.latency` | `unknown` | Never stated. `reference`, when present, is a receipt cell at least as heavy as one copy's largest share (load, prompt, answer) that was inside the target in that run, or one no heavier than its smallest share that was outside it; `inside_target` says which, as a fact about that run |
+| `fit.budget` | `fits`, `over`, `unknown` | `cost.per_month` against `monthly_budget_usd` |
+
+Setups are ordered: with a price (shown or not) before without one, then within budget, then
+measured before documented, then the lower known monthly cost, then catalog popularity. A setup's
+provider, when none is named, is chosen as for any plan. A setup is never suggested
+when it does not hold the workload in memory, when the workload's requests are longer than its
+context limit or the model's own context length, or, for agent traffic, when its command does not
+turn on tool calling (`--enable-auto-tool-choice` with a `--tool-call-parser`).
+
+## Managed compute prices
+
+On a control plane that sells managed compute, a provider the caller does not use with its own
+account (a workspace-owned provider or a verified compute connection) runs on InferCrane's compute.
+Its price is InferCrane's rate, which no plan shows: `plan.evidence.price` and, for a starting
+setup, `cost.per_month` and `cost.per_million_output_tokens` read `not_shown` with the reason
+"priced at InferCrane's rate, not shown", and the budget fit is `unknown`. Such a price ranks
+nothing: with no provider named, the provider comes from the fixed order above, so the plan is the
+same whatever InferCrane's rate is.
+
+To tell the two apart, the control plane reads the workspace's verified compute connections, once
+per request at most, and only when a provider that the workspace does not own has a current price
+for the plan's GPU. Without such a price, or off a managed plane, it reads nothing. If the read
+fails, no connection counts as the caller's own, so no price at InferCrane's rate is shown by
+mistake.
+
 ## Evidence boundary
 
 The plan combines only these facts:
 
 - immutable identities and starting profiles from the reviewed model recipe catalog, or, for a model
   outside it, what the automatic check read from Hugging Face at one commit;
+- for a starting setup, its source: the publisher's documented command, or a public receipt's
+  measured figures;
 - registered runtime/provider compatibility;
 - configured compute-connection readiness; and
 - a current exact provider catalog observation for one replica, when one exists.

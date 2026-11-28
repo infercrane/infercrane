@@ -1,0 +1,134 @@
+---
+title: Start from your workload
+description: Describe your traffic, latency target, and budget, and get a starting setup for an open model in your own cloud, with the source of every number.
+sidebarTitle: Start from your workload
+---
+
+# Start from your workload
+
+Never served an open model? Tell InferCrane what your traffic looks like, how fast it must answer,
+what you can spend, and which cloud you use. It suggests a starting setup, which is an open model, a
+GPU, and the engine command, plus up to two alternatives. Each number says where it comes from: a
+public receipt, the model publisher's documented command, a provider's listed price, or InferCrane's
+model check. A number without a source is shown as `unknown`, with the reason.
+
+A suggested setup is a starting point. The Proof on your own traffic confirms or refuses it.
+
+```bash
+infercrane start --peak 16 --input-tokens 800 --output-tokens 300 \
+  --ttft-p95-ms 1500 --budget 1500 --cloud aws --region us-east-1
+```
+
+Use it when you are choosing your first open model and GPU, or when you are leaving a closed API and
+want a setup to run the migration Proof with. Planning changes nothing: it starts no machine and
+reserves no capacity.
+
+## What you describe
+
+| Input | Flag | Meaning |
+| --- | --- | --- |
+| Model | `MODEL` (optional) | A catalog name or Hugging Face repository. Leave it out to get setups across models. |
+| Kind of traffic | `--kind` | `chat` (default), `agent`, `rag`, or `batch`. Agent traffic gets only setups whose command turns on tool calling. |
+| Peak | `--peak` | The most requests in flight at once. |
+| Lengths | `--input-tokens`, `--output-tokens` | Typical prompt and answer lengths in tokens. |
+| Latency target | `--ttft-p95-ms`, `--tpot-p95-ms` | p95 time to first token and p95 time between tokens. Optional. |
+| Budget | `--budget` | Monthly budget in US dollars. Optional. |
+| Closed model today | `--closed-model` | For example `gpt-4o-mini`. See [leaving a closed API](#leaving-a-closed-api). |
+| Cloud | `--cloud`, `--region`, `--gpu` | Where you deploy, and optionally one GPU type. |
+
+## What you get
+
+One suggested setup and up to two alternatives. When you name no model, the alternatives come from
+other models. Each setup shows:
+
+- the model, pinned by commit, and whether its license allows serving it in your own account;
+- the GPU, the replicas, and the vLLM 0.34.0 command, pinned by image digest, with every change from
+  the publisher's command written out;
+- whether one replica holds your peak in memory, the cost per month, and whether it fits your
+  budget;
+- for latency and the cost per million output tokens, what one of InferCrane's own runs measured,
+  as a reference from another machine, when that run is comparable with your workload;
+- a deployment draft, once the cloud and region are known and connected.
+
+Setups that were not suggested are listed with the reason, for example a context limit shorter than
+your requests or a command that does not turn on tool calling. When no setup holds your workload,
+nothing is suggested and there is no deployment draft; the answer says what stopped them. A model
+you name that has no starting setup yet is not sized for your workload: plan it without a workload,
+budget, or closed model to use its reviewed configuration, or start from one of the models below. The order
+puts setups with a current price first, then setups within budget, then setups InferCrane measured,
+then the lower known monthly cost, then the more popular model.
+
+## Where each number comes from
+
+| Number | Source | When it is `unknown` |
+| --- | --- | --- |
+| Memory fit and replicas | InferCrane's [model check](/features/model-catalog#check-any-model-automatically) of the weights and `config.json` at the pinned commit, for one replica at your lengths and peak. When one replica does not hold the peak, the answer gives the replicas that do. | No recorded sizes for the model at that commit |
+| Cost per month | The provider's listed price for the whole machine, still within its validity, times 730 hours and the replicas. The answer names the source and when it was read. | No current price for that GPU in that cloud and region, or only a price for part of the machine |
+| Cost per million output tokens | Needs your GPUs' speed, so it is `unknown` until the Proof measures it. A comparable run of InferCrane's is shown as a reference: its speed, with no dollar figure. | Always; the reference is shown only when a run is comparable |
+| Latency | Your GPUs' latency is `unknown` until the Proof measures it. A comparable run of InferCrane's is shown as a reference, with whether that run was inside the target you set. | Always; the reference is shown only when a run is comparable |
+| Budget fit | The monthly cost against your budget. | No budget, or no current price |
+
+On a control plane that sells managed compute, a setup on a cloud you don't use with your own
+account would run on InferCrane's compute. Its price is InferCrane's rate, which is not shown: the
+cost reads "priced at InferCrane's rate, not shown", and the budget fit is unknown. That price
+chooses nothing: with no cloud named, the cloud comes from a fixed order that no price enters.
+
+InferCrane's runs were made on Modal, for example on one L4 with no router, not on your cloud,
+router, or GPUs, and machines of one GPU type differ by several percent. So a run is never a claim
+about your deployment, only a reference, and the answer says where it ran: "In InferCrane's run on
+one L4 on Modal, no router, with 16 requests at once, about 43 tokens in and 264 out (short chat),
+the first token arrived in 218 ms at the 95th percentile, inside the target you set. Your servers
+may differ; the Proof measures them." A run is shown only when it is comparable: for latency, one at
+least as heavy as your workload (load, prompt, and answer length) or one no heavier that was outside
+the target you set; for cost, one your workload is at least as fast as (a load no heavier, prompts at least as
+long, answers no longer), measured at no more than the heaviest load the run reached.
+
+Memory says whether the requests fit. It does not say whether one replica serves them fast enough;
+that is what the Proof measures on your traffic. Provider stock, quota, discounts, and your invoice
+are separate from a listed price.
+
+## Starting setups
+
+These are the most downloaded Qwen, GLM, and DeepSeek models on Hugging Face, read on 28 November
+2026, that fit one common GPU. Each runs on vLLM 0.34.0 at a pinned commit. Every license is
+Apache-2.0 or MIT, and each allows serving the model in your own account.
+
+| Model | GPU | Source |
+| --- | --- | --- |
+| Qwen3.8 27B FP8 | H100 | Measured by InferCrane ([receipt](/testing/qwen38-27b-fp8-h100-campaign-2026-11-23)): the publisher's vLLM command plus `--max-num-seqs 512`, on vLLM's Rust front end |
+| Qwen3 8B | L4 | Measured by InferCrane ([receipt](/testing/qwen3-8b-fp8-l4-confirmation-2026-11-26)): vLLM's defaults with an 8,192-token context, BF16 weights |
+| Qwen3 8B | A10G, L40S, H100 | Publisher's documented command; on A10G with an 8,192-token context |
+| Qwen3.5 9B | L40S, H100 | Publisher's documented command, with tool calling |
+| GLM-4.7 Flash | H100 | Publisher's documented command on one GPU instead of four |
+| DeepSeek R1 0528 Qwen3 8B | L40S, H100 | Publisher's documented command (the card says to run it like Qwen3 8B) |
+
+A measured setup is measured on the receipt's prompts and load, not yours. A documented setup is
+one InferCrane has not measured: its memory fit is InferCrane's estimate, and its speed is unknown.
+
+## Leaving a closed API
+
+Pass the closed model you use today:
+
+```bash
+infercrane start --closed-model gpt-4o-mini --peak 8 --input-tokens 1200 --output-tokens 400
+```
+
+InferCrane does not guess which open model matches a closed one. The answer still suggests starting
+setups, and points to the [migration Proof](/features/migration), which runs candidate setups on a
+copy of your traffic and decides.
+
+## Deploy and prove
+
+Write the suggested setup as a DeploymentSpec, then deploy it in your own account:
+
+```bash
+infercrane start qwen3-8b --gpu L4 --cloud runpod \
+  --peak 16 --input-tokens 40 --output-tokens 250 --spec start.yaml
+infercrane deploy start.yaml --wait
+```
+
+Then prove it on your own traffic: the [Proof report](/features/proof-report) shows what was measured,
+on fresh servers, and what was refused.
+
+From the API, send the same inputs to `POST /api/v1/planning/intents`; see
+[start from a workload](/features/intent-planning#start-from-a-workload).
