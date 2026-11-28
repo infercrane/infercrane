@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -492,6 +493,7 @@ func (s CatalogSource) Propose(_ context.Context, request Request) (Proposal, er
 	proposal := Proposal{SchemaVersion: SchemaVersion, AlgorithmVersion: AlgorithmVersion, Input: request, InputDigest: hex.EncodeToString(sum[:]), Mutation: "none", SelectionBoundary: "configuration candidates only; benchmark, quality, cost, and Release Guard evidence are required before qualification"}
 	applyWorkloadBoundary(&proposal)
 	applyObjectiveMetric(&proposal)
+	proposal.Warnings = append(proposal.Warnings, prerequisiteWarnings(s.Integrations, request)...)
 	if request.Diagnosis != nil {
 		// Plan every candidate first so the diagnosis ranks the whole set
 		// before the requested bound cuts it.
@@ -510,7 +512,11 @@ func (s CatalogSource) Propose(_ context.Context, request Request) (Proposal, er
 			return proposal, err
 		}
 	}
-	return applyUnruledTechniques(proposal)
+	if proposal, err = applyUnruledTechniques(proposal); err != nil {
+		return proposal, err
+	}
+	proposal.Warnings = append(proposal.Warnings, undeployableWarnings(s.Integrations, proposal.Candidates)...)
+	return proposal, nil
 }
 
 const (
@@ -530,7 +536,7 @@ func (s CatalogSource) proposeReviewed(proposal Proposal) (Proposal, error) {
 	if !ok {
 		return s.proposeGeneric(proposal)
 	}
-	compatibility := matchingCompatibility(s.Integrations.Compatibility, request)
+	compatibility := matchingCompatibility(s.Integrations, request)
 	if len(compatibility) == 0 {
 		proposal.Missing = []string{"qualified_provider_runtime_compatibility"}
 		return proposal, nil
@@ -871,7 +877,7 @@ func (s CatalogSource) proposeGeneric(proposal Proposal) (Proposal, error) {
 	if entry, found := findRecipe(s.Recipes, model); found {
 		model = entry.Model
 	}
-	compatibility := matchingCompatibility(s.Integrations.Compatibility, request)
+	compatibility := matchingCompatibility(s.Integrations, request)
 	if len(compatibility) == 0 {
 		proposal.Missing = []string{"qualified_provider_runtime_compatibility"}
 		return proposal, nil
@@ -995,7 +1001,7 @@ func (s CatalogSource) expandCheckpointCandidates(baselines []Candidate, request
 			revision = entry.Revision
 		}
 	}
-	for _, compatible := range matchingCompatibility(s.Integrations.Compatibility, request) {
+	for _, compatible := range matchingCompatibility(s.Integrations, request) {
 		if compatible.Runtime != "vllm" && compatible.Runtime != "sglang" {
 			continue
 		}
@@ -1228,11 +1234,7 @@ func buildGenericCandidate(model, revision string, compatible integration.Runtim
 func genericRuntimeArgs(compatible integration.RuntimeCompatibility, request Request) []string {
 	args := []string{}
 	sglang := compatible.Runtime == "sglang"
-	if request.MaxModelLen > 0 {
-		flag := "--max-model-len"
-		if sglang {
-			flag = "--context-length"
-		}
+	if flag := optimizationcapability.ContextLengthFlag(compatible.Runtime); request.MaxModelLen > 0 && flag != "" {
 		args = append(args, flag, strconv.Itoa(request.MaxModelLen))
 	}
 	if request.GPUCount > 1 && compatible.Adapter != "kubernetes-dynamo" {
@@ -1245,7 +1247,22 @@ func genericRuntimeArgs(compatible integration.RuntimeCompatibility, request Req
 	return args
 }
 
-func matchingCompatibility(entries []integration.RuntimeCompatibility, request Request) []integration.RuntimeCompatibility {
+// matchingCompatibility returns the entries a proposal may use: the request's
+// provider and runtimes, a qualified state (simulated only when asked), for an
+// entry narrowed to one qualified tuple the request's GPU and the runtime's
+// pinned version, an adapter whose prerequisite is known to be there
+// (prerequisiteKnown), and for an agent's endpoint an adapter whose setups are
+// plain servers (agentEndpoint). One entry per runtime, adapter, and mode
+// remains.
+func matchingCompatibility(integrations integration.Snapshot, request Request) []integration.RuntimeCompatibility {
+	offered, _ := filterCompatibility(integrations, request)
+	return offered
+}
+
+// filterCompatibility also returns the entries that matched the request but
+// were withheld: their adapter's prerequisite is not known to be there, or the
+// plan is for an agent's endpoint and their setups are not plain servers.
+func filterCompatibility(integrations integration.Snapshot, request Request) (offered, withheld []integration.RuntimeCompatibility) {
 	allowedRuntime := func(value string) bool {
 		if len(request.Runtimes) == 0 {
 			return true
@@ -1258,7 +1275,7 @@ func matchingCompatibility(entries []integration.RuntimeCompatibility, request R
 		return false
 	}
 	var out []integration.RuntimeCompatibility
-	for _, entry := range entries {
+	for _, entry := range integrations.Compatibility {
 		if request.Provider != entry.Cloud && request.Provider != entry.Adapter || !allowedRuntime(entry.Runtime) {
 			continue
 		}
@@ -1268,9 +1285,123 @@ func matchingCompatibility(entries []integration.RuntimeCompatibility, request R
 		if entry.State != integration.QualificationLocal && entry.State != integration.QualificationReal && !(request.IncludeSimulated && entry.State == integration.QualificationSimulated) {
 			continue
 		}
+		if !entry.Applies(request.GPU, runtimeVersion(integrations.Runtimes, entry.Runtime)) {
+			continue
+		}
+		if !prerequisiteKnown(integrations.Providers, entry, request) || agentEndpoint(request) && !plainServerAdapter(integrations.Providers, entry.Adapter) {
+			withheld = append(withheld, entry)
+			continue
+		}
 		out = append(out, entry)
 	}
-	return out
+	return integration.Strongest(out), withheld
+}
+
+// prerequisiteKnown reports whether a setup on the entry's adapter can be
+// offered. An adapter that needs software beside its cloud, such as
+// kubernetes-dynamo with NVIDIA Dynamo, is offered only when the request names
+// the adapter, or the control plane is configured to run the entry's runtime
+// through that software. Asking for the cloud says nothing about what else
+// runs in it. The CLI plans from the catalog alone, which configures nothing.
+func prerequisiteKnown(providers []integration.ProviderProfile, entry integration.RuntimeCompatibility, request Request) bool {
+	if request.Provider == entry.Adapter || request.ProviderAdapter == entry.Adapter {
+		return true
+	}
+	return providerProfile(providers, entry.Adapter).PrerequisiteConfigured(entry.Runtime)
+}
+
+// agentEndpoint reports whether the plan is for an endpoint an InferCrane
+// agent serves: the control API recorded its starting setup as declared for
+// that endpoint. The agent measures every setup there and starts plain servers
+// only, so a setup it would start as something else is never offered.
+func agentEndpoint(request Request) bool {
+	return request.StartingSetup != nil && request.StartingSetup.Endpoint != ""
+}
+
+// plainServerAdapter reports, from the adapter's provider profile, whether a
+// setup on it is a plain server. An adapter without a profile is not known to
+// be one.
+func plainServerAdapter(providers []integration.ProviderProfile, adapter string) bool {
+	for _, profile := range providers {
+		if profile.Adapter == adapter {
+			return profile.PlainServer()
+		}
+	}
+	return false
+}
+
+// prerequisiteWarnings says, once per adapter, which setups the planner left
+// out and why: their adapter's prerequisite is not known to be there, and how
+// to plan them (a control plane that knows its own configuration names the
+// settings; the catalog can only say to name the adapter), or, for an agent's
+// endpoint, they are not plain servers.
+func prerequisiteWarnings(integrations integration.Snapshot, request Request) []string {
+	_, withheld := filterCompatibility(integrations, request)
+	runtimes := map[string][]string{}
+	for _, entry := range withheld {
+		if !slices.Contains(runtimes[entry.Adapter], entry.Runtime) {
+			runtimes[entry.Adapter] = append(runtimes[entry.Adapter], entry.Runtime)
+		}
+	}
+	warnings := []string{}
+	for _, adapter := range slices.Sorted(maps.Keys(runtimes)) {
+		profile := providerProfile(integrations.Providers, adapter)
+		slices.Sort(runtimes[adapter])
+		if agentEndpoint(request) {
+			warnings = append(warnings, fmt.Sprintf("Setups on %s (%s) were left out: the endpoint's InferCrane agent starts plain servers only, and they need %s.", adapter, strings.Join(runtimes[adapter], ", "), profile.Prerequisite.Name))
+			continue
+		}
+		leftOut := fmt.Sprintf("Setups on %s (%s) were left out: they need %s", adapter, strings.Join(runtimes[adapter], ", "), profile.Prerequisite.Name)
+		if gap := profile.PrerequisiteGap(runtimes[adapter]...); gap != "" {
+			warnings = append(warnings, fmt.Sprintf("%s, and %s.", leftOut, gap))
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("%s, and InferCrane does not know it runs there. Name provider %s if it does.", leftOut, adapter))
+	}
+	return warnings
+}
+
+// undeployableWarnings says, once per adapter, which proposed setups this
+// control plane cannot deploy because it is known not to run their runtime
+// through the adapter's prerequisite, and which settings would let it. Such a
+// setup is still proposed when the request names its adapter: the operator
+// may be about to set them. Planning from the catalog alone, which cannot
+// know, says nothing.
+func undeployableWarnings(integrations integration.Snapshot, candidates []Candidate) []string {
+	runtimes := map[string][]string{}
+	for _, candidate := range candidates {
+		adapter, runtime := candidate.Deployment.Provider.Adapter, candidate.Deployment.Runtime.Engine
+		if !slices.Contains(runtimes[adapter], runtime) {
+			runtimes[adapter] = append(runtimes[adapter], runtime)
+		}
+	}
+	warnings := []string{}
+	for _, adapter := range slices.Sorted(maps.Keys(runtimes)) {
+		profile := providerProfile(integrations.Providers, adapter)
+		var missing []string
+		for _, runtime := range runtimes[adapter] {
+			if profile.PrerequisiteMissing(runtime) {
+				missing = append(missing, runtime)
+			}
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		slices.Sort(missing)
+		warnings = append(warnings, fmt.Sprintf("Setups on %s (%s) will fail to deploy: %s.", adapter, strings.Join(missing, ", "), profile.PrerequisiteGap(missing...)))
+	}
+	return warnings
+}
+
+// providerProfile is the adapter's profile, or the zero profile, which needs
+// nothing beside its cloud, for an adapter the snapshot does not list.
+func providerProfile(providers []integration.ProviderProfile, adapter string) integration.ProviderProfile {
+	for _, profile := range providers {
+		if profile.Adapter == adapter {
+			return profile
+		}
+	}
+	return integration.ProviderProfile{}
 }
 
 func matchingProfiles(entries []curatedrecipe.ServingProfile, request Request) []curatedrecipe.ServingProfile {

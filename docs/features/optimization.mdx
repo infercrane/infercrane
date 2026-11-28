@@ -229,13 +229,17 @@ what to collect, such as serving-engine metrics, before planning again.
 
 The starting setup is on the provider adapter the request names, not on what the diagnosed
 endpoint runs: the plan does not read the endpoint's own setup. `--provider kubernetes` names the
-plain Kubernetes adapter, so the plan starts from a plain server, and the Dynamo serving graph the
-same cloud also offers comes after it. To plan for an endpoint served by a Dynamo serving graph,
-name it: `--provider kubernetes-dynamo`. A request that names the wrong adapter plans from the
-wrong kind of server. A provider that names only a cloud with several adapters, such as
-`--provider runpod`, names none of them; between adapters with equal qualification evidence and
-equal reusable artifacts the plan then starts from the first in name order (`runpod-pods`). Either
-way one request plans from the same kind of server for every `--profile`.
+plain Kubernetes adapter, so the plan starts from a plain server. A Dynamo serving graph on the
+same cloud comes after it, and only when the control plane runs
+[NVIDIA Dynamo](/integrations/dynamo#optimization-setups). To plan for an endpoint served by a
+Dynamo serving graph, name it: `--provider kubernetes-dynamo`. A request that names the wrong
+adapter plans from the wrong kind of server. A provider that names only a cloud with several
+adapters, such as `--provider runpod`, names none of them; between adapters with equal
+qualification evidence and equal reusable artifacts the plan then starts from the first in name
+order (`runpod-pods`). Either way one request plans from the same kind of server for every
+`--profile`. A plan for an endpoint an InferCrane agent serves, with its setup declared, never holds
+a Dynamo setup, even when the request names the adapter: the agent starts plain servers only. The
+proposal warns which setups it left out.
 
 | Diagnosis | Tried, in order | vLLM flags (SGLang) |
 |---|---|---|
@@ -902,7 +906,10 @@ cluster. The control plane judges them by the same rules as above: interleaved r
 window on a new server for a gain, the answer check with the 1-point rule for setups that change
 answers, the ranking, and Release Guard. Rolling the winner out is a guarded rollout on the
 agent's data plane, with an automatic rollback window, when the agent serves the endpoint's
-traffic. What such a run can and cannot measure, and how the rollout works, is in
+traffic. The agent starts every setup as a plain server: one engine container from a pinned image,
+with its arguments, on its GPUs. A setup that is not one, such as a Dynamo serving graph, is
+refused before any GPU starts, with the reason, and never measured as something else. What such a
+run can and cannot measure, and how the rollout works, is in
 [the agent page](/architecture/agent#optimization-runs-on-an-agent%E2%80%99s-endpoint).
 
 Rolling out with `optimize activate` is itself a durable, idempotent operation. A new-endpoint run
@@ -2093,8 +2100,13 @@ only as unmeasured setups chosen by the
 [diagnosis rules](#choose-setups-from-the-endpoint-diagnosis). It never enables LMCache,
 disaggregated serving, FlashInfer, or TensorRT-LLM. Those mechanisms are version- and
 workload-specific and require their own compatibility and qualification evidence.
-Use `--include-simulated` only for development exploration; simulated candidates are excluded by
-default.
+Simulated candidates are excluded by default. A provider and runtime that are not yet qualified on a
+real cluster for your GPU need `--include-simulated`; the proof still measures every setup it runs,
+so a simulated entry only decides what is proposed, never what is claimed. A real-cluster
+qualification can cover one exact tuple: Kubernetes with vLLM 0.34.0 at its pinned image is
+qualified on one NVIDIA A10G (EKS, 27 Nov 2026), so a proposal for `--gpu NVIDIA-A10G` needs no
+flag, while every other GPU, a time-sliced label such as `NVIDIA-A10G-SHARED`, and every other
+engine version still do.
 
 ## Upstream composition boundaries
 

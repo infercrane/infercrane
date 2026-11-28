@@ -82,7 +82,7 @@ type Store interface {
 	RequestOperationCancel(context.Context, string) error
 	EnqueueOperation(context.Context, domain.Operation) (domain.Operation, bool, error)
 	SubmitCloudDeployment(context.Context, domain.Deployment, domain.Operation) (domain.Deployment, domain.Operation, bool, error)
-	SubmitDeploymentDelete(context.Context, string, string, string, domain.Operation) (domain.Operation, bool, error)
+	SubmitDeploymentDeleteCancelling(context.Context, string, string, string, domain.Operation, []string) (store.DeploymentDeletion, error)
 	ResolveForTenant(context.Context, string, string) (domain.ResolvedDeployment, error)
 	EventsForTenant(context.Context, string, string) ([]domain.Event, error)
 	RequestStats(context.Context, string, time.Duration) (domain.RequestStats, error)
@@ -1483,6 +1483,14 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 	if request.Intent == optimizationcampaign.IntentNewEndpoint && targets != 0 || request.Intent == optimizationcampaign.IntentEvolveEndpoint && targets != 1 {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_intent", "new_endpoint cannot name a target; evolve_endpoint requires target_deployment, or target_endpoint for an endpoint an agent serves")
 		return
+	}
+	// The control plane deploys every setup of a run but an agent's, which
+	// the agent starts in its own cluster.
+	if request.TargetEndpoint == "" {
+		if refused := a.proposalPrerequisiteRefusal(request.Proposal); refused != "" {
+			writeError(w, http.StatusUnprocessableEntity, "prerequisite_not_configured", refused)
+			return
+		}
 	}
 	agentID := ""
 	if request.TargetEndpoint != "" {
@@ -5526,14 +5534,11 @@ func (a API) recommendDeployment(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		for _, compatibility := range a.Integrations.Compatibility {
-			if compatibility.Runtime == row.Runtime && compatibility.Cloud == row.Provider && string(compatibility.Mode) == row.ComputeMode {
-				row.QualificationState = string(compatibility.State)
-				row.Qualified = runtimeVersionQualified && (compatibility.State == integration.QualificationReal || compatibility.State == integration.QualificationLocal)
-				if !runtimeVersionQualified {
-					row.QualificationState = "runtime-version-mismatch"
-				}
-				break
+		if compatibility, found := integration.SelectCompatibility(a.Integrations.Compatibility, row.Runtime, row.Provider, integration.ComputeMode(row.ComputeMode), row.GPU, row.RuntimeVersion); found {
+			row.QualificationState = string(compatibility.State)
+			row.Qualified = runtimeVersionQualified && (compatibility.State == integration.QualificationReal || compatibility.State == integration.QualificationLocal)
+			if !runtimeVersionQualified {
+				row.QualificationState = "runtime-version-mismatch"
 			}
 		}
 		if capacity, capacityErr := store.LatestCapacityEvidence(r.Context(), principal.TenantID, row.Provider, row.Runtime, row.ComputeMode, row.Region, row.GPU, row.GPUCount); capacityErr == nil {
@@ -5629,7 +5634,17 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	operation, created, err := a.Store.SubmitDeploymentDelete(r.Context(), principal.TenantID, resolved.Deployment.Name, resolved.Deployment.ID, domain.Operation{Kind: deleteKind, IdempotencyKey: key, RequestJSON: string(encoded)})
+	// A serverless deploy cancelled before its endpoint registered a target
+	// still needs the serverless cleanup.
+	if open, openErr := a.Store.ActiveOperationForResource(r.Context(), principal.TenantID, "deployment", resolved.Deployment.Name); openErr == nil && open.Kind == workflows.ServerlessConvergeKind {
+		deleteKind = workflows.ServerlessDeleteKind
+	}
+	deletion, err := a.Store.SubmitDeploymentDeleteCancelling(r.Context(), principal.TenantID, resolved.Deployment.Name, resolved.Deployment.ID, domain.Operation{Kind: deleteKind, IdempotencyKey: key, RequestJSON: string(encoded)}, workflows.DeleteCancelsKinds())
+	var open *store.OpenOperationError
+	if errors.As(err, &open) {
+		writeError(w, http.StatusConflict, "unresolved_operation", unresolvedOperationMessage(open))
+		return
+	}
 	if errors.Is(err, domain.ErrConflict) {
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 		return
@@ -5638,8 +5653,26 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "deletion could not be submitted")
 		return
 	}
-	w.Header().Set("Location", "/api/v1/operations/"+operation.ID)
-	writeJSON(w, http.StatusAccepted, map[string]any{"operation": operationResponse(operation), "created": created})
+	response := map[string]any{"operation": operationResponse(deletion.Operation), "created": deletion.Created}
+	if cancelled := deletion.Cancelled; cancelled != nil {
+		// Recorded as operation cancel records it.
+		_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: principal.TenantID, Actor: principal.Name, Action: "operation.cancel", ResourceType: "operation", ResourceName: cancelled.ID, Outcome: "accepted", Payload: `{"cancelled_by":"deployment.delete"}`})
+		response["cancelled_operation"] = operationResponse(*cancelled)
+	}
+	w.Header().Set("Location", "/api/v1/operations/"+deletion.Operation.ID)
+	writeJSON(w, http.StatusAccepted, response)
+}
+
+// unresolvedOperationMessage says why a delete left the deployment's
+// unfinished operation alone, and what to do instead.
+func unresolvedOperationMessage(open *store.OpenOperationError) string {
+	switch {
+	case open.Running && open.Status == "cancelling":
+		return fmt.Sprintf("Operation %s (%s) is being cancelled, and a worker is running its cleanup now. Nothing was changed. Follow it with infercrane operation watch %s, and delete again if the deployment is still listed afterwards.", open.ID, open.Kind, open.ID)
+	case open.Running:
+		return fmt.Sprintf("Operation %s (%s) is running on a worker right now, so deleting now could race the provider calls it is making. Nothing was changed. Delete again when it waits between attempts, usually within a minute, or cancel it with infercrane operation cancel %s.", open.ID, open.Kind, open.ID)
+	}
+	return fmt.Sprintf("Operation %s (%s) is still %s. Delete cancels an unfinished deploy by itself, but not other changes to a deployment that may be serving traffic. Nothing was changed. Wait for it, or cancel it with infercrane operation cancel %s, then delete again.", open.ID, open.Kind, open.Status, open.ID)
 }
 
 func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
@@ -5694,6 +5727,9 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 	} else if request.ProviderAdapter == "" {
 		request.ProviderAdapter = a.DefaultProviderAdapters[request.Cloud]
 	}
+	// Validation fills in a built-in runtime's own workload, so whether the
+	// request brought its own image is read before it.
+	builtInImage := request.Workload.Empty()
 	if err := request.Validate(); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", err.Error())
 		return
@@ -5708,6 +5744,10 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "compute_connection_required", "this control plane has no ready compute connection for "+request.Cloud)
 			return
 		}
+	}
+	if refused := a.prerequisiteRefusal(request.ProviderAdapter, request.Runtime); refused != "" {
+		writeError(w, http.StatusUnprocessableEntity, "prerequisite_not_configured", refused)
+		return
 	}
 	if failure := a.validateModelImports(r.Context(), principal.TenantID, request.Model, request.ModelRevision, request.ModelAdapters); failure != nil {
 		writeError(w, failure.Status, failure.Code, failure.Message)
@@ -5731,6 +5771,7 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	contextFit := a.fitContextLength(r.Context(), principal.TenantID, &request, builtInImage)
 	request.Actor, request.TenantID = principal.Name, principal.TenantID
 	if request.ComputeMode == "" {
 		request.ComputeMode = "elastic"
@@ -5791,6 +5832,9 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 	response := map[string]any{"deployment": deploymentResponse(deployment), "operation": operationResponse(operation), "created": created}
+	if contextFit != nil {
+		response["context_length"] = contextFit
+	}
 	if managedReservation.ID != "" {
 		response["billing"] = map[string]any{"funding_mode": "prepaid", "reservation": managedReservation, "reservation_is_charge": false}
 	}

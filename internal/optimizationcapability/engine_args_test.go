@@ -122,3 +122,61 @@ func TestDeploymentSpecListsEveryReviewedEngineArgument(t *testing.T) {
 		}
 	}
 }
+
+func TestContextLengthFlagIsAReviewedFlagOfItsRuntime(t *testing.T) {
+	for _, runtime := range []string{"vllm", "sglang", " VLLM "} {
+		flag := ContextLengthFlag(runtime)
+		if flag == "" || ValidateEngineArgs(runtime, []string{flag, "8192"}) != nil {
+			t.Fatalf("%q: context flag %q is not reviewed", runtime, flag)
+		}
+	}
+	if flag := ContextLengthFlag("custom-oci"); flag != "" {
+		t.Fatalf("custom image got a context flag %q", flag)
+	}
+}
+
+func TestContextLengthReadsEitherRuntimesFlag(t *testing.T) {
+	for _, test := range []struct {
+		args  []string
+		value string
+		set   bool
+	}{
+		{nil, "", false},
+		{[]string{"--enable-prefix-caching", "--max-num-batched-tokens", "2048"}, "", false},
+		{[]string{"--enable-prefix-caching", "--max-model-len", "8192"}, "8192", true},
+		{[]string{"--max-model-len=16384"}, "16384", true},
+		{[]string{"--context-length", "32768", "--tp-size", "2"}, "32768", true},
+		{[]string{"--max-model-len"}, "", true},
+	} {
+		value, set := ContextLength(test.args)
+		if value != test.value || set != test.set {
+			t.Fatalf("%v: got (%q, %t), want (%q, %t)", test.args, value, set, test.value, test.set)
+		}
+	}
+}
+
+func TestTensorParallelSizeReadsEachRuntimesFlag(t *testing.T) {
+	for _, test := range []struct {
+		runtime string
+		args    []string
+		size    int
+		ok      bool
+	}{
+		{"vllm", nil, 1, true},
+		{"vllm", []string{"--enable-prefix-caching", "--max-num-batched-tokens", "2048"}, 1, true},
+		{"vllm", []string{"--tensor-parallel-size", "2"}, 2, true},
+		{"vllm", []string{"-tp=4", "--enable-prefix-caching"}, 4, true},
+		{"vllm", []string{"-tp", "2", "--tensor-parallel-size", "4"}, 4, true},
+		{"vllm", []string{"--tp-size", "2"}, 1, true},
+		{" SGLang ", []string{"--tp-size", "2"}, 2, true},
+		{"sglang", []string{"--tp=8"}, 8, true},
+		{"vllm", []string{"--tensor-parallel-size"}, 0, false},
+		{"vllm", []string{"--tensor-parallel-size", "two"}, 0, false},
+		{"sglang", []string{"--tp-size", "0"}, 0, false},
+	} {
+		size, ok := TensorParallelSize(test.runtime, test.args)
+		if size != test.size || ok != test.ok {
+			t.Fatalf("%s %v: got (%d, %t), want (%d, %t)", test.runtime, test.args, size, ok, test.size, test.ok)
+		}
+	}
+}

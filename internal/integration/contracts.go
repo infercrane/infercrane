@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -97,6 +98,93 @@ type ProviderProfile struct {
 	Modes           []ComputeMode   `json:"modes"`
 	Capabilities    []Capability    `json:"capabilities"`
 	Qualification   []Qualification `json:"qualification"`
+	// Prerequisite is software the adapter needs beside its cloud. The zero
+	// value means the cloud alone is enough.
+	Prerequisite Prerequisite `json:"prerequisite,omitzero"`
+}
+
+// Prerequisite names software an operator installs beside a cloud before an
+// adapter can serve anything there, such as NVIDIA Dynamo in a Kubernetes
+// cluster. The catalog declares the name only, because it cannot know what a
+// cluster runs. The control plane runs a runtime through it with an image the
+// operator configures: ConfiguredRuntimes lists the runtimes it has one for,
+// and Settings names, for each runtime it could run, the settings that
+// configure that image (Registry.ConfigurePrerequisite). It is operator
+// configuration, not qualification evidence.
+type Prerequisite struct {
+	Name               string              `json:"name"`
+	ConfiguredRuntimes []string            `json:"configured_runtimes,omitempty"`
+	Settings           map[string][]string `json:"settings,omitempty"`
+}
+
+// Known reports whether the prerequisite carries a control plane's own
+// configuration, so a runtime outside ConfiguredRuntimes is known not to run
+// through it there. Only composition records settings; the catalog's
+// declaration alone is not known.
+func (p Prerequisite) Known() bool { return len(p.Settings) > 0 }
+
+// PrerequisiteConfigured reports whether the control plane runs the runtime
+// through the adapter's prerequisite. An adapter without one needs nothing
+// more than its cloud.
+func (p ProviderProfile) PrerequisiteConfigured(runtime string) bool {
+	return p.Prerequisite.Name == "" || slices.Contains(p.Prerequisite.ConfiguredRuntimes, runtime)
+}
+
+// PrerequisiteMissing reports whether this control plane is known not to run
+// the runtime through the adapter's prerequisite, so a setup on the adapter
+// with that runtime cannot deploy here. A catalog profile never reports one
+// missing: the catalog cannot know.
+func (p ProviderProfile) PrerequisiteMissing(runtime string) bool {
+	return p.Prerequisite.Known() && !p.PrerequisiteConfigured(runtime)
+}
+
+// PrerequisiteGap says what this control plane lacks to run these runtimes
+// through the adapter's prerequisite and which settings supply it, such as
+// "this control plane has no NVIDIA Dynamo image configured for sglang (set
+// A and B)". It covers the runtimes known to be missing and is empty when
+// none is.
+func (p ProviderProfile) PrerequisiteGap(runtimes ...string) string {
+	var missing []string
+	for _, runtime := range runtimes {
+		if p.PrerequisiteMissing(runtime) && !slices.Contains(missing, runtime) {
+			missing = append(missing, runtime)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	slices.Sort(missing)
+	var settings []string
+	for _, runtime := range missing {
+		settings = append(settings, p.Prerequisite.Settings[runtime]...)
+	}
+	gap := fmt.Sprintf("this control plane has no %s image configured for %s", p.Prerequisite.Name, strings.Join(missing, " or "))
+	if len(settings) > 0 {
+		gap += " (set " + joinAnd(settings) + ")"
+	}
+	return gap
+}
+
+// joinAnd lists items in a sentence: "a", "a and b", "a, b, and c".
+func joinAnd(items []string) string {
+	switch len(items) {
+	case 0:
+		return ""
+	case 1:
+		return items[0]
+	case 2:
+		return items[0] + " and " + items[1]
+	}
+	return strings.Join(items[:len(items)-1], ", ") + ", and " + items[len(items)-1]
+}
+
+// PlainServer reports whether a setup on the adapter is a plain server: an
+// engine container from an image, with its arguments, on its GPUs, and nothing
+// beside the cloud. An adapter with a prerequisite serves through that software
+// instead, such as a Dynamo serving graph. An InferCrane agent starts plain
+// servers only, so it cannot reproduce a setup on such an adapter.
+func (p ProviderProfile) PlainServer() bool {
+	return p.Prerequisite.Name == ""
 }
 
 type RuntimeProfile struct {
@@ -184,6 +272,107 @@ type RuntimeCompatibility struct {
 	State    QualificationState `json:"state"`
 	Evidence string             `json:"evidence,omitempty"`
 	Reason   string             `json:"reason,omitempty"`
+	// Accelerators, RuntimeVersion, and Image narrow an entry to the exact
+	// tuple one run qualified. Empty fields cover every value. A narrowed
+	// entry sits beside the adapter's general one and is chosen only where
+	// it applies.
+	Accelerators   []string `json:"accelerators,omitempty"`
+	RuntimeVersion string   `json:"runtime_version,omitempty"`
+	Image          string   `json:"image,omitempty"`
+}
+
+// Applies reports whether the entry covers a GPU and engine version. GPU
+// names compare without vendor prefix, case, or separators, so NVIDIA-A10G
+// and a10g are the same GPU; NVIDIA-A10G-SHARED, a time-sliced label, is not.
+func (c RuntimeCompatibility) Applies(gpu, runtimeVersion string) bool {
+	if c.RuntimeVersion != "" && strings.TrimPrefix(strings.TrimSpace(runtimeVersion), "v") != c.RuntimeVersion {
+		return false
+	}
+	if len(c.Accelerators) == 0 {
+		return true
+	}
+	want := provideridentity.NormalizedAccelerator(gpu)
+	if want == "" {
+		return false
+	}
+	for _, accelerator := range c.Accelerators {
+		if provideridentity.NormalizedAccelerator(accelerator) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (c RuntimeCompatibility) narrowed() bool {
+	return len(c.Accelerators) > 0 || c.RuntimeVersion != "" || c.Image != ""
+}
+
+func (c RuntimeCompatibility) scopeKey() string {
+	accelerators := make([]string, 0, len(c.Accelerators))
+	for _, accelerator := range c.Accelerators {
+		accelerators = append(accelerators, provideridentity.NormalizedAccelerator(accelerator))
+	}
+	sort.Strings(accelerators)
+	return strings.Join(accelerators, ",") + "\x00" + c.RuntimeVersion + "\x00" + c.Image
+}
+
+// QualificationRank orders states by the evidence behind them: real, then
+// local, then simulated, then every other state.
+func QualificationRank(state QualificationState) int {
+	switch state {
+	case QualificationReal:
+		return 0
+	case QualificationLocal:
+		return 1
+	case QualificationSimulated:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// Strongest keeps one entry for each runtime, adapter, and mode: the best
+// qualified, and on a tie the narrowed one. The entries must already apply
+// to the request. Order follows the first entry of each group.
+func Strongest(entries []RuntimeCompatibility) []RuntimeCompatibility {
+	best := map[string]int{}
+	var out []RuntimeCompatibility
+	for _, entry := range entries {
+		key := entry.Runtime + "\x00" + entry.Adapter + "\x00" + string(entry.Mode)
+		index, seen := best[key]
+		if !seen {
+			best[key] = len(out)
+			out = append(out, entry)
+			continue
+		}
+		current := out[index]
+		if rank, held := QualificationRank(entry.State), QualificationRank(current.State); rank < held || rank == held && entry.narrowed() && !current.narrowed() {
+			out[index] = entry
+		}
+	}
+	return out
+}
+
+// SelectCompatibility returns the strongest entry for a runtime on a cloud
+// in a mode that applies to the GPU and engine version.
+func SelectCompatibility(entries []RuntimeCompatibility, runtime, cloud string, mode ComputeMode, gpu, runtimeVersion string) (RuntimeCompatibility, bool) {
+	var applicable []RuntimeCompatibility
+	for _, entry := range entries {
+		if entry.Runtime == runtime && entry.Cloud == cloud && entry.Mode == mode && entry.Applies(gpu, runtimeVersion) {
+			applicable = append(applicable, entry)
+		}
+	}
+	if len(applicable) == 0 {
+		return RuntimeCompatibility{}, false
+	}
+	sort.SliceStable(applicable, func(i, j int) bool {
+		left, right := QualificationRank(applicable[i].State), QualificationRank(applicable[j].State)
+		if left != right {
+			return left < right
+		}
+		return applicable[i].narrowed() && !applicable[j].narrowed()
+	})
+	return applicable[0], true
 }
 
 // CompositionProfile describes a replaceable external system that composes
@@ -336,7 +525,15 @@ func (r *Registry) SetCompatibility(entries ...RuntimeCompatibility) error {
 		if (entry.State == QualificationLocal || entry.State == QualificationReal || entry.State == QualificationSimulated) && entry.Evidence == "" {
 			return errors.New("qualified runtime compatibility requires evidence")
 		}
-		key := entry.Runtime + "\x00" + entry.Adapter + "\x00" + string(entry.Mode)
+		for _, accelerator := range entry.Accelerators {
+			if provideridentity.NormalizedAccelerator(accelerator) == "" {
+				return errors.New("runtime compatibility names an empty accelerator")
+			}
+		}
+		if entry.narrowed() && entry.State != QualificationReal && entry.State != QualificationLocal {
+			return fmt.Errorf("a narrowed runtime compatibility records a qualified run, not state %q", entry.State)
+		}
+		key := entry.Runtime + "\x00" + entry.Adapter + "\x00" + string(entry.Mode) + "\x00" + entry.scopeKey()
 		if _, ok := seen[key]; ok {
 			return fmt.Errorf("duplicate runtime compatibility for %s/%s/%s", entry.Runtime, entry.Cloud, entry.Mode)
 		}
@@ -366,6 +563,9 @@ func (r *Registry) RegisterProvider(profile ProviderProfile) error {
 	profile = normalizeProvider(profile)
 	if err := profile.Validate(); err != nil {
 		return err
+	}
+	if len(profile.Prerequisite.ConfiguredRuntimes) > 0 || len(profile.Prerequisite.Settings) > 0 {
+		return fmt.Errorf("provider %q is registered with a configured prerequisite; only composition configures one", profile.Adapter)
 	}
 	if _, exists := r.providers[profile.Adapter]; exists {
 		return fmt.Errorf("provider adapter %q is already registered", profile.Adapter)
@@ -401,6 +601,51 @@ func (r *Registry) RegisterComposition(profile CompositionProfile) error {
 		return fmt.Errorf("%s composition adapter %q is already registered", profile.Kind, profile.Adapter)
 	}
 	r.compositions[key] = profile
+	return nil
+}
+
+// ConfigurePrerequisite records the control plane's own configuration of an
+// adapter's declared prerequisite: for each runtime it could run through it,
+// the operator settings that configure that runtime's image, and the runtimes
+// those settings configure. Composition calls it from operator settings, also
+// when none is configured, so a setup on the adapter is then known not to
+// deploy; the catalog never does.
+func (r *Registry) ConfigurePrerequisite(adapter string, settings map[string][]string, configured ...string) error {
+	profile, err := r.Provider(adapter)
+	if err != nil {
+		return err
+	}
+	if profile.Prerequisite.Name == "" {
+		return fmt.Errorf("provider adapter %q declares no prerequisite", adapter)
+	}
+	if len(settings) == 0 {
+		return fmt.Errorf("provider adapter %q: a prerequisite's configuration names the settings for each runtime", adapter)
+	}
+	merged := make(map[string][]string, len(profile.Prerequisite.Settings)+len(settings))
+	for runtime, names := range profile.Prerequisite.Settings {
+		merged[runtime] = names
+	}
+	for runtime, names := range settings {
+		if _, err = r.Runtime(runtime); err != nil {
+			return err
+		}
+		if len(names) == 0 {
+			return fmt.Errorf("provider adapter %q: runtime %q names no settings for its prerequisite", adapter, runtime)
+		}
+		merged[runtime] = slices.Clone(names)
+	}
+	runtimes := slices.Clone(profile.Prerequisite.ConfiguredRuntimes)
+	for _, runtime := range configured {
+		if _, named := merged[runtime]; !named {
+			return fmt.Errorf("provider adapter %q: configured runtime %q names no settings for its prerequisite", adapter, runtime)
+		}
+		if !slices.Contains(runtimes, runtime) {
+			runtimes = append(runtimes, runtime)
+		}
+	}
+	slices.Sort(runtimes)
+	profile.Prerequisite.ConfiguredRuntimes, profile.Prerequisite.Settings = runtimes, merged
+	r.providers[adapter] = profile
 	return nil
 }
 
@@ -481,6 +726,14 @@ func (p ProviderProfile) Validate() error {
 			return fmt.Errorf("provider %q declares compute mode %q more than once", p.Adapter, mode)
 		}
 		seen[mode] = struct{}{}
+	}
+	if p.Prerequisite.Name == "" && (len(p.Prerequisite.ConfiguredRuntimes) > 0 || len(p.Prerequisite.Settings) > 0) {
+		return fmt.Errorf("provider %q configures runtimes for an unnamed prerequisite", p.Adapter)
+	}
+	for _, runtime := range p.Prerequisite.ConfiguredRuntimes {
+		if len(p.Prerequisite.Settings[runtime]) == 0 {
+			return fmt.Errorf("provider %q configures runtime %q for its prerequisite without naming its settings", p.Adapter, runtime)
+		}
 	}
 	return validateEvidence(p.Adapter, p.Capabilities, p.Qualification)
 }
@@ -568,6 +821,7 @@ func normalizeProvider(profile ProviderProfile) ProviderProfile {
 	profile.Cloud = strings.TrimSpace(profile.Cloud)
 	profile.ContractVersion = strings.TrimSpace(profile.ContractVersion)
 	profile.AdapterVersion = strings.TrimSpace(profile.AdapterVersion)
+	profile.Prerequisite.Name = strings.TrimSpace(profile.Prerequisite.Name)
 	profile.Modes = append([]ComputeMode(nil), profile.Modes...)
 	profile.Capabilities = append([]Capability(nil), profile.Capabilities...)
 	profile.Qualification = append([]Qualification(nil), profile.Qualification...)

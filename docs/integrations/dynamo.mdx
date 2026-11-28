@@ -119,6 +119,40 @@ infercrane plan infercrane.yaml
 infercrane deploy infercrane.yaml --idempotency-key llama-disaggregated-r1
 ```
 
+## Optimization setups
+
+A `kubernetes-dynamo` setup runs only where Dynamo runs. InferCrane proposes one only when it knows
+Dynamo is there:
+
+- The request names the adapter: `infercrane optimize propose MODEL --provider kubernetes-dynamo`.
+- The control plane that plans has the image and version pair above set for that runtime. Its
+  proposals for `provider kubernetes`, such as one with `--diagnosis-endpoint`, then hold Dynamo
+  setups for those runtimes after the plain Kubernetes ones.
+
+Otherwise a proposal for `provider kubernetes` holds plain Kubernetes setups only, and a warning
+names the Dynamo setups it left out. When the control plane plans, the warning also names the
+settings that would add them.
+
+The control plane deploys a Dynamo setup only for a runtime it has a Dynamo image for. If a request
+names the adapter for another runtime, the control plane still proposes the setup, with a warning
+that it will fail to deploy until that runtime's pair is set, for example
+`INFERCRANE_DYNAMO_SGLANG_IMAGE_DIGEST` and `INFERCRANE_DYNAMO_SGLANG_RUNTIME_VERSION`. A run with
+such a setup, or `infercrane deploy` of one, is refused before anything starts. The error is
+`prerequisite_not_configured` and names the same settings.
+
+`infercrane optimize propose` without `--diagnosis-endpoint` plans on your machine and does not read
+the control plane's settings. Name the adapter there. That proposal cannot warn about a missing
+image, so the control plane refuses the run when you start it instead.
+
+`infercrane integrations --output json` shows what the control plane knows, under `prerequisite` of
+the `kubernetes-dynamo` provider: the runtimes it runs Dynamo with (`configured_runtimes`) and the
+settings for each runtime (`settings`).
+
+An endpoint an InferCrane agent serves cannot measure a Dynamo setup: the agent starts plain servers
+only. A proposal for such an endpoint, with its setup declared, leaves Dynamo setups out with a
+warning, and a run on it refuses one before any GPU starts
+([agent runs](/architecture/agent#optimization-runs-on-an-agent%E2%80%99s-endpoint)).
+
 ## Ownership matrix
 
 | Concern | Owner |
