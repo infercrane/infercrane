@@ -586,11 +586,24 @@ func resolveModel(recipes []curatedrecipe.Entry, explicit, intent string) (curat
 	if query == "" {
 		query = intent
 	}
-	normalizedQuery := normalizeIdentity(query)
-	type match struct {
-		entry curatedrecipe.Entry
-		score int
+	matches := scoreModels(recipes, explicit, query)
+	if len(matches) == 1 || len(matches) > 1 && matches[0].score > matches[1].score {
+		return matches[0].entry, true, nil
 	}
+	return curatedrecipe.Entry{}, false, modelSuggestions(recipes, query)
+}
+
+type modelMatch struct {
+	entry curatedrecipe.Entry
+	score int
+}
+
+// scoreModels scores every catalog model a request names, best first: an
+// explicit model equal to a repository, name, or display name, or an intent
+// that contains one.
+func scoreModels(recipes []curatedrecipe.Entry, explicit, query string) []modelMatch {
+	normalizedQuery := normalizeIdentity(query)
+	type match = modelMatch
 	matches := make([]match, 0, 2)
 	for _, entry := range recipes {
 		score := 0
@@ -612,10 +625,7 @@ func resolveModel(recipes []curatedrecipe.Entry, explicit, intent string) (curat
 		}
 		return matches[i].entry.Name < matches[j].entry.Name
 	})
-	if len(matches) == 1 || len(matches) > 1 && matches[0].score > matches[1].score {
-		return matches[0].entry, true, nil
-	}
-	return curatedrecipe.Entry{}, false, modelSuggestions(recipes, query)
+	return matches
 }
 
 func modelSuggestions(recipes []curatedrecipe.Entry, query string) []Option {

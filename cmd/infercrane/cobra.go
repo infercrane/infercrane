@@ -90,6 +90,7 @@ var publicCommandSpecs = []commandSpec{
 	{use: "recipe create DEPLOYMENT [flags]", short: "Save a deployment's proven setup", section: "legacy"},
 	{use: "recipes [QUERY] [flags]", short: "Find saved setups", section: "legacy"},
 	{use: "replay DEPLOYMENT [flags]", short: "Record your traffic's shape without its content", section: "evidence"},
+	{use: "data list | inspect DIGEST | register MANIFEST | delete DIGEST", short: "See the evaluation and training sets you keep", section: "evidence", suggestFor: []string{"dataset", "datasets"}},
 	{use: "capacity [flags]", short: "Show how reliably GPU capacity was available", section: "evidence"},
 	{use: "telemetry collect dcgm|amd DEPLOYMENT [flags]", short: "Collect GPU metrics from DCGM or AMD's exporter", section: "evidence"},
 	{use: "artifact ACTION ARTIFACT_ID [flags]", short: "Check model caches and request prefetch", section: "evidence"},
@@ -387,7 +388,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 	boolFlag := func(flag, help string) { command.Flags().Bool(flag, false, help) }
 	intFlag := func(flag string, value int, help string) { command.Flags().Int(flag, value, help) }
 	switch name {
-	case "init", "workload", "evaluation", "doctor", "connect", "adopt", "alert", "admission", "async", "plan", "deploy", "apply", "request", "deployments", "endpoints", "endpoint", "environment", "logical-model", "status", "events", "inspect", "explain", "benchmark", "replay", "migrate", "capacity", "artifact", "sandbox", "training", "finops", "autopilot", "session", "burst", "recipe", "recipes", "models", "lab", "optimize", "passport", "recommend", "slo", "delete", "orphans", "operation", "integrations", "observe", "telemetry", "profile", "inbox", "target", "provider", "model-api", "auth", "system", "secret", "external", "rollout", "route", "version", "login", "logout", "whoami":
+	case "init", "workload", "evaluation", "doctor", "connect", "adopt", "alert", "admission", "async", "plan", "deploy", "apply", "request", "deployments", "endpoints", "endpoint", "environment", "logical-model", "status", "events", "inspect", "explain", "benchmark", "replay", "migrate", "capacity", "artifact", "sandbox", "training", "finops", "autopilot", "session", "burst", "recipe", "recipes", "models", "lab", "optimize", "passport", "recommend", "slo", "delete", "orphans", "operation", "integrations", "observe", "telemetry", "profile", "inbox", "target", "provider", "model-api", "auth", "system", "secret", "external", "rollout", "route", "version", "login", "logout", "whoami", "data":
 		stringFlag("output", "human", "output format: human or json")
 	case "logs":
 		stringFlag("output", "human", "output format: human, or json for JSON Lines (one event object per line)")
@@ -840,7 +841,8 @@ func addHelpFlags(command *cobra.Command, name string) {
 func completionFor(command string) func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 	flags := map[string][]string{
 		"workload":    {"--model", "--recipe", "--profile", "--name", "--runtime", "--cloud", "--gpu", "--region", "--tag", "--file", "--platform", "--push", "--force", "--wait", "--detach", "--port", "--output"},
-		"evaluation":  {"--file", "--result", "--key", "--suite", "--suite-version", "--evaluator", "--evaluator-version", "--score", "--passed", "--samples", "--artifact-digest", "--evaluated-at", "--attach", "--output"},
+		"evaluation":  {"--file", "--result", "--key", "--suite", "--suite-version", "--evaluator", "--evaluator-version", "--score", "--passed", "--samples", "--artifact-digest", "--evaluated-at", "--attach", "--traffic", "--grades", "--name", "--version", "--choices", "--max-tokens", "--no-instruction", "--location", "--train-location", "--expires-days", "--out", "--register", "--output"},
+		"data":        {"--output"},
 		"artifact":    {"--provider", "--region", "--location", "--state", "--source", "--ttl", "--idempotency-key", "--output"},
 		"deploy":      {"--name", "--cloud", "--backend", "--provider-adapter", "--runtime", "--gpu", "--max-model-len", "--region", "--compute", "--min", "--max", "--model-secret", "--model-revision", "--adapter", "--wait", "--wait-timeout", "--idempotency-key", "--output"},
 		"apply":       {"--name", "--cloud", "--backend", "--provider-adapter", "--runtime", "--gpu", "--region", "--compute", "--min", "--max", "--wait", "--wait-timeout", "--idempotency-key", "--output"},

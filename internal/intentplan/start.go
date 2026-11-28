@@ -347,15 +347,19 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 	if err != nil {
 		return Plan{}, fmt.Errorf("read runtime model registries: %w", err)
 	}
+	model, tied := startModel(request)
+	if len(tied) > 0 {
+		return tiedModels(result, answer, tied), nil
+	}
 	candidates := []startCandidate{}
-	matchedModel, modelName := request.Model == "", ""
+	matchedModel, modelName := model == "", ""
 	excluded := map[exclusionKind]int{}
 	for _, setup := range curatedrecipe.StartingSetups() {
-		if request.Model != "" && !setupMatchesModel(setup, request.Model) {
+		if model != "" && !setupMatchesModel(setup, model) {
 			continue
 		}
 		matchedModel = true
-		if request.Model != "" {
+		if model != "" {
 			modelName = setup.Entry.DisplayName
 		}
 		if request.GPU != "" && !strings.EqualFold(setup.Profile.GPUHint, request.GPU) && !provideridentity.MatchesGPU("", setup.Profile.GPUHint, request.GPU) {
@@ -386,15 +390,15 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 		p.priceSetup(&candidate.sized, planned, workload)
 	}
 	sort.SliceStable(candidates, func(i, j int) bool { return startLess(candidates[i].sized, candidates[j].sized) })
-	chosen := chooseStart(candidates, request.Model == "")
+	chosen := chooseStart(candidates, model == "")
 	if len(chosen) == 0 {
-		answer.Reason = noSuggestionReason(request, workload, matchedModel, modelName, excluded)
+		answer.Reason = noSuggestionReason(model, request.GPU, workload, matchedModel, modelName, excluded)
 		result.Start = &answer
 		// Nothing is suggested, so the plan has no configuration and no
 		// deployment draft: it is not ready, whatever the model.
 		remediation := "Choose a model with a starting setup, or change the workload."
 		if !matchedModel {
-			remediation = "Choose a model with a starting setup, or plan " + request.Model + " without a workload, budget, or closed model."
+			remediation = "Choose a model with a starting setup, or plan " + model + " without a workload, budget, or closed model."
 		}
 		result.Missing = append(result.Missing, MissingChoice{Field: "model", Prompt: "Which model do you want to start from?", Reason: answer.Reason, Options: startModelOptions(), Remediation: remediation})
 		result.Choices = append(result.Choices, Choice{Field: "model", Label: "Model", Editable: true, Required: true, Options: startModelOptions()})
@@ -421,7 +425,7 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 	}
 	for _, candidate := range candidates {
 		if !chosenID(chosen, candidate.setup.ID()) {
-			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: candidate.setup.ID(), Reason: notListedReason(candidate, chosen, request.Model == "")})
+			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: candidate.setup.ID(), Reason: notListedReason(candidate, chosen, model == "")})
 		}
 	}
 	planned.Start = &answer
@@ -440,23 +444,23 @@ const (
 
 // noSuggestionReason says why nothing was suggested, from what excluded the
 // setups that matched: tool calling, the context limit, or memory.
-func noSuggestionReason(request Request, workload StartWorkload, matchedModel bool, modelName string, excluded map[exclusionKind]int) string {
+func noSuggestionReason(model, gpu string, workload StartWorkload, matchedModel bool, modelName string, excluded map[exclusionKind]int) string {
 	if !matchedModel {
-		return noStartingSetupReason(request.Model)
+		return noStartingSetupReason(model)
 	}
 	subject := "No starting setup"
 	if modelName != "" {
 		subject = "None of " + modelName + "'s starting setups"
 	}
 	onGPU := ""
-	if request.GPU != "" {
-		onGPU = " on " + request.GPU
+	if gpu != "" {
+		onGPU = " on " + gpu
 	}
 	contextTokens := max(workload.InputTokens+workload.OutputTokens, modelcheck.MinContextTokens)
 	tools := "turns on tool calling (--enable-auto-tool-choice with a --tool-call-parser), and agent traffic needs it." + toolCallersSentence()
 	switch {
 	case len(excluded) == 0:
-		return subject + " runs on " + request.GPU + "."
+		return subject + " runs on " + gpu + "."
 	case len(excluded) > 1:
 		parts := []string{}
 		for _, part := range []struct {
@@ -489,6 +493,57 @@ func toolCallersSentence() string {
 		return " Models with a starting setup that does: " + strings.Join(callers, ", ") + "."
 	}
 	return ""
+}
+
+// startModel is the model a Start request names: its model, or else the one
+// its intent names, a catalog model or a Hugging Face repository. A model
+// named only in the intent is still the model asked for, so a Start request
+// never answers it with another model's setup. When the intent names more
+// than one catalog model equally, it returns them instead.
+func startModel(request Request) (string, []curatedrecipe.Entry) {
+	if request.Model != "" || request.Intent == "" {
+		return request.Model, nil
+	}
+	recipes := curatedrecipe.All()
+	if matches := scoreModels(recipes, "", request.Intent); len(matches) > 0 {
+		tied := []curatedrecipe.Entry{}
+		for _, match := range matches {
+			if match.score == matches[0].score {
+				tied = append(tied, match.entry)
+			}
+		}
+		if len(tied) == 1 {
+			return tied[0].Name, nil
+		}
+		return "", tied
+	}
+	for _, field := range strings.Fields(request.Intent) {
+		token := strings.Trim(field, ".,;:!?()[]{}<>\"'`")
+		token = strings.TrimPrefix(strings.TrimPrefix(token, "https://huggingface.co/"), "hf://")
+		if repository, _, found := strings.Cut(token, "@"); found {
+			token = repository
+		}
+		if modelcheck.ValidRepository(token) {
+			return token, nil
+		}
+	}
+	return "", nil
+}
+
+// tiedModels is the answer to an intent that names more than one model
+// equally: nothing is sized until one is chosen.
+func tiedModels(result Plan, answer StartAnswer, tied []curatedrecipe.Entry) Plan {
+	names, options := []string{}, []Option{}
+	for _, entry := range tied {
+		names = append(names, entry.DisplayName)
+		options = append(options, Option{Value: entry.Name, Label: entry.DisplayName, State: "reviewed"})
+	}
+	answer.Reason = "Your request names more than one model (" + strings.Join(names, ", ") + "), so InferCrane can't tell which to size. Choose one."
+	result.Start = &answer
+	result.Missing = append(result.Missing, MissingChoice{Field: "model", Prompt: "Which model do you want to start from?", Reason: answer.Reason, Options: options, Remediation: "Choose one of the models the request names."})
+	result.Choices = append(result.Choices, Choice{Field: "model", Label: "Model", Editable: true, Required: true, Options: options})
+	result.Architecture = baseArchitecture(nil)
+	return result
 }
 
 // noStartingSetupReason is the answer for a named model without a starting
@@ -561,6 +616,18 @@ func (p Planner) startTarget(candidate startCandidate) planTarget {
 		gpuOptions:  []Option{{Value: profile.GPUHint, Label: profile.GPUHint, State: profile.EvidenceClass}},
 		evidence:    "starting setup: " + strings.ToLower(profile.Starting.Source.Label[:1]) + profile.Starting.Source.Label[1:],
 	}
+}
+
+// HasStartingSetup reports whether a model, by catalog name, repository, or
+// display name, has a starting setup: only then does a Start request size it
+// for a workload.
+func HasStartingSetup(model string) bool {
+	for _, setup := range curatedrecipe.StartingSetups() {
+		if setupMatchesModel(setup, model) {
+			return true
+		}
+	}
+	return false
 }
 
 func setupMatchesModel(setup curatedrecipe.Starting, model string) bool {

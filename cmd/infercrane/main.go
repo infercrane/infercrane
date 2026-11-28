@@ -489,6 +489,8 @@ func runLegacy(ctx context.Context, args []string) error {
 		return benchmarkCommand(ctx, cfg, args[1:])
 	case "replay":
 		return replayCommand(ctx, cfg, args[1:])
+	case "data":
+		return dataCommand(ctx, cfg, args[1:])
 	case "migrate":
 		return migrateCommand(ctx, cfg, args[1:])
 	case "capacity":

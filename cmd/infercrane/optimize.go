@@ -109,7 +109,7 @@ func optimizeCommand(ctx context.Context, args []string) error {
 	idempotencyKey := fs.String("idempotency-key", "", "stable safe-retry key for run creation")
 	targetDeployment := fs.String("target-deployment", "", "existing deployment to evolve; omit when qualifying a new endpoint")
 	qualityCheck := fs.String("quality-check", "builtin", "who checks answer quality: builtin (InferCrane compares answers with your current setup) or customer_evidence (wait for your signed evaluation)")
-	evalSet := fs.String("eval-set", "", "digest of an uploaded eval set that replaces the built-in prompts (see: infercrane evaluation set upload)")
+	evalSet := fs.String("eval-set", "", "digest of an eval set that replaces the built-in prompts: one kept beside your agent (Helm executor.evalSets), or one uploaded with infercrane evaluation set upload")
 	diagnosisEndpoint := fs.String("diagnosis-endpoint", "", "endpoint whose recorded bottleneck diagnosis chooses and orders the setups; the control plane reads it and plans")
 	migrateFrom := fs.String("migrate-from", "", "ENDPOINT/BINDING of the closed API this run would replace; makes the run a migration Proof")
 	dialect := fs.String("dialect", "openai-compatible", "how the closed API reads requests: openai or openai-compatible (with --migrate-from)")

@@ -52,6 +52,46 @@ func startServer(t *testing.T, received *intentplan.Request) *httptest.Server {
 	}))
 }
 
+// A model Start does not size gets the reason and the command that does
+// plan it, and the header counts in plain words.
+func TestStartPointsAModelWithoutAStartingSetupToItsCommand(t *testing.T) {
+	var received intentplan.Request
+	server := startServer(t, &received)
+	defer server.Close()
+	cfg := config.Config{ControlURL: server.URL, APIKey: "secret"}
+	for _, test := range []struct {
+		args     []string
+		expected []string
+	}{
+		{[]string{"mistral-7b-instruct", "--cloud", "runpod", "--peak", "4", "--input-tokens", "500", "--output-tokens", "200"}, []string{
+			"No setup suggested. Mistral 7B Instruct has no starting setup yet, so InferCrane can't size it for your workload.",
+			"Next: `infercrane models inspect mistral-7b-instruct` shows its reviewed configuration, or run `infercrane start` with one of the models above.",
+		}},
+		{[]string{"microsoft/phi-4", "--peak", "1", "--input-tokens", "60000", "--output-tokens", "1000", "--budget", "500"}, []string{
+			"For chat traffic: up to 1 request at once, about 60,000 tokens in and 1,000 out, $500.00 a month.",
+			"Next: `infercrane models check microsoft/phi-4` checks it and proposes a setup",
+		}},
+	} {
+		output, err := captureStdout(t, func() error { return startCommand(context.Background(), cfg, test.args) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, expected := range test.expected {
+			if !strings.Contains(output, expected) {
+				t.Fatalf("%v: output is missing %q:\n%s", test.args, expected, output)
+			}
+		}
+	}
+	// A model that has starting setups but none for this workload gets no
+	// such pointer.
+	output, err := captureStdout(t, func() error {
+		return startCommand(context.Background(), cfg, []string{"qwen3-8b", "--kind", "agent", "--peak", "4", "--input-tokens", "500", "--output-tokens", "200"})
+	})
+	if err != nil || strings.Contains(output, "models inspect") || !strings.Contains(output, "None of Qwen3 8B's starting setups turns on tool calling") {
+		t.Fatalf("err=%v output:\n%s", err, output)
+	}
+}
+
 func TestStartPrintsTheSuggestionInPlainWordsAndWritesItsSpec(t *testing.T) {
 	var received intentplan.Request
 	server := startServer(t, &received)
