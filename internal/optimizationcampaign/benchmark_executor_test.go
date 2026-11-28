@@ -11,6 +11,7 @@ import (
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/performanceprofile"
+	"github.com/infercrane/infercrane/internal/pricewithheld"
 	"github.com/infercrane/infercrane/internal/runtimecontract"
 	"github.com/infercrane/infercrane/internal/support"
 )
@@ -82,6 +83,11 @@ func TestBenchmarkExecutorMeasuresExactCandidateRevisionAndPersistsProvenance(t 
 	var cost map[string]any
 	if json.Unmarshal([]byte(row.CostMetadataJSON), &cost) != nil || cost["source"] != "aws-price-list" || cost["revision_id"] != candidate.RevisionID {
 		t.Fatalf("cost provenance missing: %s", row.CostMetadataJSON)
+	}
+	// The setup names no compute connection, so the quote is the operator's:
+	// on a control plane that sells managed compute it is InferCrane's rate.
+	if cost[pricewithheld.OriginKey] != pricewithheld.OriginOperator {
+		t.Fatalf("price origin missing: %s", row.CostMetadataJSON)
 	}
 	if string(store.recorded.WorkloadJSON) == "" || string(store.recorded.RuntimeConfigJSON) == "" {
 		t.Fatal("workload/runtime provenance missing")

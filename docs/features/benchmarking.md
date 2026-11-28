@@ -100,6 +100,19 @@ provider-reported or stale samples remain `null`. Goodput remains `null` without
 Cost metadata becomes available only when fresh, revision-bound `deployment_hourly_rate` evidence
 covers the run; otherwise it contains `available: false` and a reason. None are fabricated.
 
+Cost metadata names where its price came from in `price_origin`: `tenant_recorded` for cost evidence
+you recorded, `tenant_connection` for an optimization run's quote through your own compute connection,
+and `operator_catalog` for a quote from the control plane operator's price catalog. No InferCrane price
+is served. On a control plane that sells managed compute (`INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED=true`,
+InferCrane Cloud), an `operator_catalog` price is InferCrane's, so every reader of the benchmark sees
+`{"available": false, "withheld": "infercrane_rate", "reason": "priced at InferCrane's rate, not shown"}`
+instead: the benchmark history, inference passports (left out before signing, so they verify), the
+Inference Lab (which then neither ranks on nor limits with that price), recommendations (a
+`max_hourly_cost` limit reads `trustworthy_hourly_cost` missing), and the FinOps report's benchmark
+fallback. A row recorded before `price_origin` counts as `tenant_recorded` when its evidence class is
+`measured`, and as `operator_catalog` otherwise. Your own prices, and every price on a self-hosted
+control plane, are served as recorded.
+
 ## What “fast” means
 
 InferCrane does not promise one globally fastest configuration. It measures the exact combination

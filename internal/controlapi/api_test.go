@@ -3512,10 +3512,18 @@ func TestIntegrationsReturnsVersionedCapabilityEvidence(t *testing.T) {
 	}
 }
 
-func TestRecommendationAPIUsesPersistedQualifiedEvidenceAndDisclosesCapacity(t *testing.T) {
+// recommendationStore holds one deployment with one qualified, measured
+// benchmark and a first-token limit, as a recommendation reads it.
+func recommendationStore(t *testing.T) *fakeStore {
+	t.Helper()
 	maxTTFT, measured := 250.0, 200.0
 	observed := time.Now().UTC()
 	store := &fakeStore{resolved: domain.ResolvedDeployment{Deployment: domain.Deployment{ID: "deployment-1", TenantID: "global", Name: "qwen", ActiveRevisionID: "revision-1"}}, artifact: domain.ModelArtifact{ID: "artifact-1", ModelIdentity: "Qwen/Qwen3-8B@commit"}, capacity: domain.CapacityEvidence{ID: "capacity-1", State: "available", Source: "provider.stock", ObservedAt: observed, ExpiresAt: observed.Add(time.Minute)}, sloPolicy: domain.SLOPolicy{DeploymentID: "deployment-1", MaxTTFTP95MS: &maxTTFT}, benchmarks: []domain.BenchmarkResult{{ID: "benchmark-1", DeploymentID: "deployment-1", ModelIdentity: "Qwen/Qwen3-8B@commit", Runtime: "vllm", RuntimeVersion: support.DefaultRuntimeVersion, Provider: "runpod", GPU: "L40S", ComputeMode: "elastic", WorkloadJSON: `{"requests":100,"concurrency":1}`, RequestCount: 100, Succeeded: 100, TTFTP95MS: &measured, CostMetadataJSON: `{"available":false}`}}}
+	return store
+}
+
+func TestRecommendationAPIUsesPersistedQualifiedEvidenceAndDisclosesCapacity(t *testing.T) {
+	store := recommendationStore(t)
 	registry, err := integration.PortableCatalog()
 	if err != nil {
 		t.Fatal(err)
