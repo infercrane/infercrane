@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/apibaseline"
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizer"
 )
 
@@ -106,8 +108,33 @@ func campaignMigration(campaign domain.OptimizationCampaign) *optimizer.Migratio
 	return proposal.Input.Migration
 }
 
+// migrationVerdictReader reads a campaign's signed migration verdicts.
+type migrationVerdictReader interface {
+	MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error)
+}
+
+// LoadMigrationVerdicts reads a campaign's signed migration verdicts for a
+// reader of migration setups. A store without them, or a failed read, leaves
+// them unread, which every reader shows as not known instead of failing.
+func LoadMigrationVerdicts(ctx context.Context, store Store, tenant string, campaign domain.OptimizationCampaign) optimizationcampaign.MigrationVerdicts {
+	reader, ok := store.(migrationVerdictReader)
+	if !ok {
+		return optimizationcampaign.MigrationVerdicts{}
+	}
+	rows, err := reader.MigrationVerdictsForCampaign(ctx, tenant, campaign.ID)
+	if err != nil {
+		slog.Default().Warn("migration verdicts could not be read for a report", "tenant", tenant, "campaign", campaign.ID, "error", err)
+		return optimizationcampaign.MigrationVerdicts{}
+	}
+	return optimizationcampaign.MigrationVerdicts{Rows: rows, Read: true}
+}
+
 func loadCurrentAPI(ctx context.Context, store Store, tenant string, campaign domain.OptimizationCampaign, migration optimizer.MigrationBaseline) (CurrentAPIEvidence, error) {
 	current := CurrentAPIEvidence{Endpoint: migration.Endpoint, Binding: migration.Binding, Now: time.Now().UTC()}
+	// The verdicts come first and on their own: a baseline that no longer
+	// resolves still has the verdicts its setups were judged by.
+	verdicts := LoadMigrationVerdicts(ctx, store, tenant, campaign)
+	current.Verdicts, current.VerdictsUnread = verdicts.Rows, !verdicts.Read
 	reader, ok := store.(CurrentAPIStore)
 	if !ok {
 		current.Reason = "the current API's evidence is not readable here"
@@ -129,9 +156,6 @@ func loadCurrentAPI(ctx context.Context, store Store, tenant string, campaign do
 	}
 	if current.RateCard, err = reader.BindingRateCard(ctx, tenant, baseline.Binding.ID); err != nil {
 		return current, fmt.Errorf("read the current API's rate card: %w", err)
-	}
-	if current.Verdicts, err = reader.MigrationVerdictsForCampaign(ctx, tenant, campaign.ID); err != nil {
-		return current, fmt.Errorf("read the migration verdicts: %w", err)
 	}
 	return current, nil
 }

@@ -1776,6 +1776,9 @@ func (a API) optimizationProofReport(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "an optimization run of the report was not found")
 		return
+	case errors.Is(err, optimizationreport.ErrVerdictsUnread):
+		writeError(w, http.StatusServiceUnavailable, "migration_verdicts_unreadable", "a run's migration verdicts could not be read, so the proof report is not assembled; try again")
+		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal", "the proof report could not be assembled")
 		return
@@ -2105,7 +2108,7 @@ func optimizationCampaignResponse(campaign domain.OptimizationCampaign, quality 
 		if evidence, found := quality.evidence[candidate.QualityEvidenceID]; found {
 			row = &evidence
 		}
-		if made := optimizationreport.CandidateTechnique(campaign, candidate, row); made != nil {
+		if made := optimizationreport.CandidateTechnique(campaign, candidate, row, quality.migrationReading(candidate)); made != nil {
 			view["technique"] = made
 		}
 		candidates = append(candidates, view)

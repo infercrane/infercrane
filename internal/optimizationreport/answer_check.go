@@ -14,8 +14,14 @@ import (
 
 // answerCheck is one setup's own answer check, read from the evidence row it
 // recorded with the same rules the run applied when it gated the setup. It is
-// nil while the setup has not reached its check.
-func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.QualityEvidence) *AnswerCheck {
+// nil while the setup has not reached its check. verdict is the shared reading
+// of a migration setup's signed verdict (migrationReading), which then decides
+// alone; nil for any other setup.
+func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.QualityEvidence, verdict *optimizationcampaign.MigrationVerdictReading) *AnswerCheck {
+	if verdict != nil {
+		row, found := quality[run.QualityEvidenceID]
+		return migrationAnswerCheck(run, row, found, *verdict)
+	}
 	check := &AnswerCheck{Verdict: releaseguard.QualityUnknown}
 	if run.QualityEvidenceID == "" {
 		switch {
@@ -28,7 +34,7 @@ func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.
 		case run.FailureCode == optimizationcampaign.FailureQualityReferenceRateLimited:
 			check.Reason = "the closed API still answered HTTP 429 (rate limited) after the check's retries, so this setup's answers were not checked; raise the key's rate limit and start a new run"
 		case run.FailureCode == optimizationcampaign.FailureQualityReferenceRateLimitWait:
-			check.Reason = "the closed API answered HTTP 429 asking for a longer wait than the check waits, so nothing was retried and this setup's answers were not checked; start a new run once the key's rate limit has reset"
+			check.Reason = "the closed API answered HTTP 429 asking for a longer wait than the check waits, so that prompt was not sent again and this setup's answers were not checked; start a new run once the key's rate limit has reset"
 		case run.FailureCode == optimizationcampaign.FailureQualityReferenceCredentialRefused:
 			check.Reason = "the closed API refused the stored key (HTTP 401 or 403), so this setup's answers were not checked; connect the endpoint again with a key it accepts and start a new run"
 		case answerCheckAhead(run.State):
@@ -93,6 +99,44 @@ func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.
 		check.Verdict, check.Reason = releaseguard.QualityPass, matched
 	}
 	return check
+}
+
+// migrationAnswerCheck is a migration setup's answer check, read by the shared
+// rule (optimizationcampaign.ReadMigrationVerdict) the run's quality step
+// uses: only the recorded verdict says PASS, BLOCK or UNKNOWN, and without
+// one the check is UNKNOWN. The row, when found, adds what was measured: a
+// graded row's share of graded prompts right (not agreement with a reference,
+// so no agreement thresholds), or the customer's evaluator score.
+func migrationAnswerCheck(run domain.OptimizationCandidateRun, row domain.QualityEvidence, found bool, verdict optimizationcampaign.MigrationVerdictReading) *AnswerCheck {
+	check := &AnswerCheck{Verdict: releaseguard.QualityUnknown, EvidenceID: run.QualityEvidenceID}
+	measured := ""
+	if found {
+		score := row.Score
+		check.Score, check.Suite, check.Prompts, check.Source = &score, row.Suite, row.SampleCount, row.Source
+		if check.Source == "" {
+			check.Source = domain.QualityEvidenceSourceCustomer
+		}
+		if row.Evaluator == qualitycheck.GradedEvaluator {
+			measured = fmt.Sprintf("%.1f%% of %d graded prompts right; ", row.Score*100, row.SampleCount)
+		} else {
+			measured = fmt.Sprintf("the signed eval %s scored %.2f; ", row.Suite, row.Score)
+		}
+	}
+	if verdict.Known {
+		check.Verdict = verdict.Verdict
+	}
+	check.Reason = measured + verdict.Words
+	return check
+}
+
+// migrationReading is the shared reading of a finished setup's verdict in a
+// migration report (current is set) or for a graded row; nil otherwise.
+func migrationReading(current *CurrentAPIEvidence, run domain.OptimizationCandidateRun, quality map[string]domain.QualityEvidence) *optimizationcampaign.MigrationVerdictReading {
+	var row *domain.QualityEvidence
+	if found, ok := quality[run.QualityEvidenceID]; ok {
+		row = &found
+	}
+	return optimizationcampaign.MigrationReadingFor(current != nil, run, row, current.migrationVerdicts())
 }
 
 // answerCheckAhead is a setup that has not been measured yet, so its answer

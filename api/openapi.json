@@ -12746,7 +12746,8 @@
                   "baseline_kept",
                   "no_winner",
                   "in_progress",
-                  "cancelled"
+                  "cancelled",
+                  "unknown"
                 ],
                 "type": "string"
               },

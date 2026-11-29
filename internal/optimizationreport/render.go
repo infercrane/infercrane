@@ -408,6 +408,10 @@ func measurementLines(r Report) []string {
 	case BasisReleaseGuard:
 		lines = append(lines, "Answer quality: Release Guard compared signed evals of both setups under your quality policy.")
 	case BasisCampaignGate:
+		if r.CurrentAPI != nil {
+			lines = append(lines, "Answer quality: the winner needed a signed PASS verdict against the baseline. No agreement thresholds apply to this run.")
+			break
+		}
 		lines = append(lines, "Answer quality: the winner's signed eval had to pass. No Release Guard watch band applies to this run.")
 	}
 	if r.SimulatedAccelerator {

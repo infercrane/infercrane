@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -44,6 +45,10 @@ const (
 	OutcomeNoWinner       = "no_winner"
 	OutcomeInProgress     = "in_progress"
 	OutcomeCancelled      = "cancelled"
+	// OutcomeUnknown is a finished migration run whose winner depends on
+	// verdicts that could not be read: no outcome is stated until a later
+	// read has them.
+	OutcomeUnknown = "unknown"
 
 	DecisionImproved     = "improved"
 	DecisionRegressed    = "regressed"
@@ -119,6 +124,9 @@ type Report struct {
 	// ReportDigest must stay the last field: Verify recomputes it from the
 	// report's JSON bytes, where it is the last member.
 	ReportDigest string `json:"report_digest"`
+	// verdictsUnread is set when a migration run's verdicts could not be read
+	// (VerdictsUnread).
+	verdictsUnread bool
 }
 
 // Outcome is the decision in plain words.
@@ -468,7 +476,8 @@ func Assemble(e Evidence) Report {
 		report.Banner = CPUBanner
 	}
 
-	report.Outcome = outcome(campaign, baseline, winner, report.Finished)
+	report.verdictsUnread = e.CurrentAPI != nil && e.CurrentAPI.VerdictsUnread
+	report.Outcome = outcome(campaign, baseline, winner, report.Finished, report.verdictsUnread && campaignJudged(campaign))
 	kind := report.Outcome.Kind
 	report.Metrics = metrics(kind, baseline, winner, report.SimulatedAccelerator, usefulMeasured(objectiveMetric.Name, baseline, winner))
 	report.Quality = quality(campaign, kind, baseline, winner, e)
@@ -476,7 +485,7 @@ func Assemble(e Evidence) Report {
 	report.Monthly = monthly(proposal, proposalOK, kind, report.Metrics, e)
 	report.CurrentAPI = currentAPI(e, report)
 	report.Workload = workload(baseline, winner)
-	report.Candidates = candidateResults(campaign, objectiveMetric.Name, baseline, winner, arms, e.Quality)
+	report.Candidates = candidateResults(campaign, objectiveMetric.Name, baseline, winner, arms, e.Quality, e.CurrentAPI)
 	// A setup a technique made carries the technique and its result, the
 	// same view the campaign's candidate shows (CandidateTechnique).
 	for index := range report.Candidates {
@@ -488,7 +497,7 @@ func Assemble(e Evidence) Report {
 			if row, found := e.Quality[run.QualityEvidenceID]; found {
 				quality = &row
 			}
-			report.Candidates[index].Technique = CandidateTechnique(campaign, run, quality)
+			report.Candidates[index].Technique = CandidateTechnique(campaign, run, quality, migrationReading(e.CurrentAPI, run, e.Quality))
 		}
 	}
 	report.Warnings = warnings(report.Candidates)
@@ -626,6 +635,10 @@ func decidedBeforeCleanup(campaign domain.OptimizationCampaign, arms map[string]
 // releasedWithoutFailure are the failure codes a qualified candidate gets when
 // it is let go without any gate failing it: none when the operator cancelled
 // the run, its approval ending before activation, or execution cancellation.
+// ErrVerdictsUnread means a migration run's verdicts could not be read, so a
+// document that must state a final outcome is not assembled.
+var ErrVerdictsUnread = errors.New("the run's migration verdicts could not be read")
+
 var releasedWithoutFailure = map[string]bool{"": true, "approval_expired_before_activation": true, "execution_cancelled": true}
 
 func qualifiedBeforeCleanup(campaign domain.OptimizationCampaign, run domain.OptimizationCandidateRun, current *arm, e Evidence) bool {
@@ -637,7 +650,13 @@ func qualifiedBeforeCleanup(campaign domain.OptimizationCampaign, run domain.Opt
 	if current == nil || current.bench == nil || run.QualityEvidenceID == "" || !releasedWithoutFailure[run.FailureCode] {
 		return false
 	}
-	if answers, found := e.Quality[run.QualityEvidenceID]; found && !answers.Passed {
+	// A migration setup qualified only on a recorded PASS; its row's flag also
+	// reads passed for an UNKNOWN.
+	if verdict := migrationReading(e.CurrentAPI, run, e.Quality); verdict != nil {
+		if !verdict.Passed() {
+			return false
+		}
+	} else if answers, found := e.Quality[run.QualityEvidenceID]; found && !answers.Passed {
 		return false
 	}
 	ranking, found := e.Rankings[run.LabEvaluationID]
@@ -679,7 +698,26 @@ func released(campaign domain.OptimizationCampaign, winner *arm) string {
 	}
 }
 
-func outcome(campaign domain.OptimizationCampaign, baseline, winner *arm, done bool) Outcome {
+// VerdictsUnread reports a migration run whose verdicts could not be read: its
+// quality and, for a finished run without a live winner, its outcome are not
+// known. Nothing should cache, store or send such a report as final; a later
+// read tries again.
+func (r Report) VerdictsUnread() bool { return r.verdictsUnread }
+
+// campaignJudged reports whether any candidate's check ended with evidence,
+// the only candidates a verdict can qualify.
+func campaignJudged(campaign domain.OptimizationCampaign) bool {
+	for _, run := range campaign.Candidates {
+		if run.QualityEvidenceID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// outcome states what the run decided. verdictsUnknown is set when a
+// finished run's winner would depend on verdicts that could not be read.
+func outcome(campaign domain.OptimizationCampaign, baseline, winner *arm, done, verdictsUnknown bool) Outcome {
 	result := Outcome{}
 	if baseline != nil {
 		result.BaselineCandidateID, result.BaselineLabel = baseline.run.ID, label(baseline)
@@ -693,6 +731,8 @@ func outcome(campaign domain.OptimizationCampaign, baseline, winner *arm, done b
 		result.Kind = OutcomeCancelled
 	case winner == nil && !done:
 		result.Kind = OutcomeInProgress
+	case winner == nil && verdictsUnknown:
+		result.Kind = OutcomeUnknown
 	case winner == nil:
 		result.Kind = OutcomeNoWinner
 	case baseline != nil && winner.run.ID == baseline.run.ID:
@@ -966,6 +1006,9 @@ func quality(campaign domain.OptimizationCampaign, kind string, baseline, winner
 		}
 		return result
 	}
+	if verdict := migrationReading(e.CurrentAPI, winner.run, e.Quality); verdict != nil {
+		return migrationQuality(kind, winner, *verdict, e)
+	}
 	if winner.run.ReleaseGuardEvaluationID != "" {
 		if evaluation, found := e.ReleaseGuard[winner.run.ReleaseGuardEvaluationID]; found {
 			var metrics struct {
@@ -1020,6 +1063,40 @@ func quality(campaign domain.OptimizationCampaign, kind string, baseline, winner
 		result.Reason = "the baseline has no signed evidence from the same eval and evaluator versions, so the change is unknown"
 	default:
 		result.Reason = "no Release Guard watch band applies to this campaign; the verdict is the signed eval's pass or fail"
+	}
+	return result
+}
+
+// migrationQuality is a migration report's headline quality: the winner's
+// signed verdict against the baseline, by the shared reading, with the scores
+// the verdict compared. The agreement thresholds never apply. Without a known
+// verdict it is UNKNOWN and says why.
+func migrationQuality(kind string, winner *arm, verdict optimizationcampaign.MigrationVerdictReading, e Evidence) Quality {
+	result := Quality{Verdict: releaseguard.QualityUnknown, Basis: BasisUnknown, Evals: []QualityEval{}, Reason: verdict.Words}
+	if row, found := e.Quality[winner.run.QualityEvidenceID]; found {
+		result.Source = row.Source
+		if result.Source == "" {
+			result.Source = domain.QualityEvidenceSourceCustomer
+		}
+	}
+	if !verdict.Known {
+		return result
+	}
+	// The signed verdict is this campaign's quality gate.
+	result.Verdict, result.Basis = verdict.Verdict, BasisCampaignGate
+	var payload qualityevidence.MigrationVerdict
+	if json.Unmarshal([]byte(verdict.Row.PayloadJSON), &payload) == nil {
+		winnerScore := payload.CandidateScore
+		result.Eval, result.WinnerScore, result.BaselineScore = payload.Suite+"@"+payload.SuiteVersion, &winnerScore, payload.ReferenceScore
+		if payload.ReferenceScore != nil {
+			delta := winnerScore - *payload.ReferenceScore
+			result.Delta = &delta
+		}
+		result.Evals = append(result.Evals, QualityEval{Suite: payload.Suite + "@" + payload.SuiteVersion, Evaluator: payload.Evaluator + "@" + payload.EvaluatorVersion, Verdict: verdict.Verdict,
+			BaselineScore: payload.ReferenceScore, WinnerScore: winnerScore, Delta: result.Delta, Message: verdict.Words})
+	}
+	if kind == OutcomeBaselineKept {
+		result.Basis, result.Reason = BasisBaselineKept, "your current setup is kept, so answer quality is unchanged; "+verdict.Words
 	}
 	return result
 }
@@ -1230,7 +1307,7 @@ func workload(baseline, winner *arm) Workload {
 	return result
 }
 
-func candidateResults(campaign domain.OptimizationCampaign, metric string, baseline, winner *arm, arms map[string]*arm, quality map[string]domain.QualityEvidence) []CandidateResult {
+func candidateResults(campaign domain.OptimizationCampaign, metric string, baseline, winner *arm, arms map[string]*arm, quality map[string]domain.QualityEvidence, currentAPI *CurrentAPIEvidence) []CandidateResult {
 	runs := append([]domain.OptimizationCandidateRun(nil), campaign.Candidates...)
 	sort.SliceStable(runs, func(i, j int) bool { return runs[i].Rank < runs[j].Rank })
 	out := make([]CandidateResult, 0, len(runs))
@@ -1247,7 +1324,7 @@ func candidateResults(campaign domain.OptimizationCampaign, metric string, basel
 				result.Role = "winner"
 			}
 		}
-		result.AnswerCheck = answerCheck(run, quality)
+		result.AnswerCheck = answerCheck(run, quality, migrationReading(currentAPI, run, quality))
 		if current.bench == nil {
 			result.Reason = current.reason
 			out = append(out, result)
@@ -1662,6 +1739,8 @@ func headline(report Report, released string) string {
 		return "Still measuring. The result appears when the campaign finishes."
 	case OutcomeNoWinner:
 		return "No setup qualified. Nothing changes in production."
+	case OutcomeUnknown:
+		return "Not known: the verdicts could not be read, so whether a setup qualified is not known. Reading the report again tries again."
 	case OutcomeBaselineKept:
 		if servedBaseline(report) {
 			return "No setup of the new model beat its starting setup by more than the measurement noise."
