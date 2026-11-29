@@ -967,6 +967,18 @@ type QualityEvalSet struct {
 	CreatedAt                                            time.Time
 }
 
+// MigrationBaseline is what a migration on an endpoint is measured against:
+// a closed API behind an external binding (Target), or an open model the
+// customer already serves behind a deployment binding (Deployment, and the
+// active revision's Spec).
+type MigrationBaseline struct {
+	Endpoint   ResolvedEndpoint
+	Binding    BackendBinding
+	Target     Target
+	Deployment Deployment
+	Spec       DeploymentRevisionSpec
+}
+
 // Dataset is a registered evaluation or training set: its manifest
 // (internal/dataset), never its text.
 type Dataset struct {
@@ -1032,6 +1044,11 @@ type RouterGeneration struct {
 	Generation                                                                   int
 	CreatedAt                                                                    time.Time
 }
+
+// ErrMigrationBaselineNotRouted: a migration's canary was refused because
+// its open-model baseline is not yet routed and ready on the endpoint. It is
+// transient; the canary can be taken once the baseline serves.
+var ErrMigrationBaselineNotRouted = errors.New("the migration's baseline is not routed and ready on the endpoint yet")
 
 type Replica struct {
 	ID, TenantID, DeploymentID, RevisionID, ExternalKey, LifecycleState string

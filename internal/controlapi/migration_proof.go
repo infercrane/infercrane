@@ -26,6 +26,7 @@ import (
 type migrationProofStore interface {
 	ResolveEndpointForTenant(context.Context, string, string) (domain.ResolvedEndpoint, error)
 	ExternalBindingTarget(context.Context, string, string, string) (domain.ResolvedEndpoint, domain.BackendBinding, domain.Target, error)
+	MigrationBaseline(context.Context, string, string, string) (domain.MigrationBaseline, error)
 	CaptureEndpointReplayTrace(context.Context, string, string, string, time.Duration, int) (domain.ReplayTrace, error)
 	EndpointReplayTraces(context.Context, string, string, int) ([]domain.ReplayTrace, error)
 	ReplayTraceByDigest(context.Context, string, string) (domain.ReplayTrace, error)
@@ -35,6 +36,7 @@ type migrationProofStore interface {
 	BindingQualityEvidence(context.Context, string, string, int) ([]domain.BindingQualityEvidence, error)
 	MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error)
 	StageMigration(context.Context, string, string, string, string, int, time.Duration) (store.MigrationStage, error)
+	MigrationBaselineAnswers(context.Context, string, string, string) (bool, error)
 	QualityEvalSet(context.Context, string, string) (domain.QualityEvalSet, error)
 	RecordRequest(context.Context, domain.InferenceRecord) error
 }
@@ -314,16 +316,18 @@ func (a API) bindingQualityEvidence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	_, binding, _, err := proofStore.ExternalBindingTarget(r.Context(), actor.TenantID, r.PathValue("name"), r.PathValue("binding"))
+	// Any migration baseline's evidence can be read: a closed API's, or a deployment's the
+	// endpoint serves. Attaching evidence stays with closed APIs.
+	baseline, err := proofStore.MigrationBaseline(r.Context(), actor.TenantID, r.PathValue("name"), r.PathValue("binding"))
 	if errors.Is(err, domain.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "endpoint or external binding was not found")
+		writeError(w, http.StatusNotFound, "not_found", "endpoint or binding was not found")
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "binding could not be resolved")
 		return
 	}
-	rows, err := proofStore.BindingQualityEvidence(r.Context(), actor.TenantID, binding.ID, 20)
+	rows, err := proofStore.BindingQualityEvidence(r.Context(), actor.TenantID, baseline.Binding.ID, 20)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "quality evidence could not be read")
 		return
@@ -395,6 +399,10 @@ func (a API) stageEndpointMigration(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
 	stage, err := proofStore.StageMigration(r.Context(), actor.TenantID, r.PathValue("name"), request.Step, strings.TrimSpace(request.VerdictID), request.CanaryBasisPoints, time.Duration(request.WindowSeconds)*time.Second)
+	if errors.Is(err, store.ErrMigrationRead) {
+		writeError(w, http.StatusInternalServerError, "internal", "the migration's state could not be read")
+		return
+	}
 	if writeEndpointMutationError(w, err) {
 		return
 	}
@@ -415,27 +423,57 @@ func (a API) stageEndpointMigration(w http.ResponseWriter, r *http.Request) {
 }
 
 // validMigrationCampaign checks a migration campaign's baseline before it is
-// stored: the closed API is a traffic-managed external binding, the workload
-// fingerprint names a trace captured from that endpoint, and the built-in
-// check has a graded eval set.
+// stored: a closed API behind a traffic-managed external binding, or an open
+// model the endpoint already serves through a deployment binding the control
+// plane reaches; the workload fingerprint names a trace captured from that
+// endpoint, and the built-in check has a graded eval set.
 func (a API) validMigrationCampaign(w http.ResponseWriter, r *http.Request, tenant string, input optimizer.Request) bool {
 	proofStore, ok := a.migrationProof(w)
 	if !ok {
 		return false
 	}
 	migration := input.Migration
-	resolved, binding, _, err := proofStore.ExternalBindingTarget(r.Context(), tenant, migration.Endpoint, migration.Binding)
+	baseline, err := proofStore.MigrationBaseline(r.Context(), tenant, migration.Endpoint, migration.Binding)
 	if errors.Is(err, domain.ErrNotFound) {
-		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_not_found", "the migration endpoint has no external binding by that name")
+		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_not_found", "the migration endpoint has no binding by that name: name a closed API's external binding, or a deployment the endpoint serves")
 		return false
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "migration baseline could not be resolved")
 		return false
 	}
-	if binding.OwnershipMode != "traffic-managed" {
+	resolved, binding := baseline.Endpoint, baseline.Binding
+	switch {
+	case binding.Kind == "external" && binding.OwnershipMode != "traffic-managed":
+		// A closed API's refusal reads as it always has.
 		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_observe_only", "the closed API must route through InferCrane (traffic-managed) to be measured and switched")
 		return false
+	case binding.Kind == "deployment" && (resolved.Endpoint.Residency == "customer-cloud" || binding.OwnershipMode == "agent-managed"):
+		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_agent_served", "a baseline served through an InferCrane agent in your own cloud is not covered yet: the control plane never reaches such a server")
+		return false
+	case binding.Kind == "deployment" && binding.OwnershipMode != "traffic-managed" && binding.OwnershipMode != "lifecycle-managed":
+		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_observe_only", "the baseline deployment must route through InferCrane (traffic-managed or lifecycle-managed) to be measured and switched")
+		return false
+	case binding.Kind == "deployment" && (baseline.Deployment.ActiveRevisionID == "" || strings.TrimSpace(baseline.Spec.Model) == ""):
+		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_not_serving", "the baseline deployment has no active revision to measure")
+		return false
+	case binding.Kind == "deployment" && input.QualityCheck == optimizer.QualityCheckCustomer:
+		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_customer_evidence", "a migration from an open model you serve is checked by InferCrane's graded check; your own evaluator's results for it are not supported yet")
+		return false
+	}
+	if binding.Kind == "deployment" {
+		// The graded check asks a replica of the baseline's active revision;
+		// without one every setup would end "reference unavailable" after it
+		// was paid for. The test is the check's own (optimizationcampaign.ReplicaAnswers).
+		ready, readyErr := proofStore.MigrationBaselineAnswers(r.Context(), tenant, baseline.Deployment.ID, baseline.Deployment.ActiveRevisionID)
+		if readyErr != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "the baseline's replicas could not be read")
+			return false
+		}
+		if !ready {
+			writeError(w, http.StatusUnprocessableEntity, "migration_baseline_not_serving", "the baseline deployment has no ready replica to answer the graded check; start the run when it serves")
+			return false
+		}
 	}
 	digest := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(input.WorkloadFingerprint)), "sha256:")
 	trace, err := proofStore.ReplayTraceByDigest(r.Context(), tenant, digest)

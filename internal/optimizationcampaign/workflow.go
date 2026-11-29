@@ -121,7 +121,11 @@ func ActivationHandlersWith(store ActivationStore, refresh func(context.Context)
 				return "", childErr
 			}
 		} else if migration := campaignRequest(campaign).Migration; migration != nil {
-			if canaryErr := startMigrationCanary(ctx, store, campaign, candidate, migration.Endpoint); canaryErr != nil {
+			started := operation.CreatedAt
+			if started.IsZero() {
+				started = stamp
+			}
+			if canaryErr := startMigrationCanary(ctx, store, campaign, candidate, migration.Endpoint, started.Add(MigrationBaselineWait), now); canaryErr != nil {
 				return "", canaryErr
 			}
 		} else {
@@ -169,11 +173,17 @@ type MigrationSwitcher interface {
 	StartMigrationCanary(ctx context.Context, tenant, endpoint, verdictID string) (activated bool, decision string, err error)
 }
 
+// MigrationBaselineWait is how long an activation keeps trying a canary
+// refused only because the open-model baseline is not routed and ready yet.
+const MigrationBaselineWait = 30 * time.Minute
+
 // startMigrationCanary activates a migration winner the only way a closed
 // API's endpoint changes: a canary that sends at most 5% of its traffic to
 // the candidate, admitted on the candidate's signed PASS verdict. The closed
-// API keeps the rest; later steps are taken on the endpoint.
-func startMigrationCanary(ctx context.Context, store ActivationStore, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, endpoint string) error {
+// API keeps the rest; later steps are taken on the endpoint. A canary refused
+// because an open-model baseline is not routed yet is tried again until
+// waitUntil, then fails saying how to take it by hand.
+func startMigrationCanary(ctx context.Context, store ActivationStore, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, endpoint string, waitUntil time.Time, now func() time.Time) error {
 	switcher, ok := store.(MigrationSwitcher)
 	if !ok {
 		return operations.Permanent("optimization_migration_switch_unavailable", errors.New("the staged migration switch is not configured"))
@@ -193,6 +203,17 @@ func startMigrationCanary(ctx context.Context, store ActivationStore, campaign d
 		return operations.Permanent("optimization_migration_verdict_missing", errors.New("the candidate has no PASS migration verdict against the closed API"))
 	}
 	activated, decision, err := switcher.StartMigrationCanary(ctx, campaign.TenantID, endpoint, verdictID)
+	if errors.Is(err, domain.ErrMigrationBaselineNotRouted) {
+		hint := fmt.Errorf("%w; when the endpoint serves on its baseline, take the canary step with: infercrane migrate canary %s --verdict %s", err, endpoint, verdictID)
+		current := time.Now()
+		if now != nil {
+			current = now()
+		}
+		if current.Before(waitUntil) {
+			return operations.Retryable("optimization_migration_baseline_not_routed", hint)
+		}
+		return operations.Permanent("optimization_migration_baseline_not_routed", hint)
+	}
 	if errors.Is(err, domain.ErrConflict) {
 		return operations.Permanent("optimization_migration_canary_refused", err)
 	}

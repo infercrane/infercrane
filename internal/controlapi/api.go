@@ -3834,7 +3834,10 @@ func writeEndpointMutationError(w http.ResponseWriter, err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, domain.ErrNotFound) {
+	if errors.Is(err, store.ErrMigrationRead) {
+		// A read that failed is a server error; its text stays in the log.
+		writeError(w, http.StatusInternalServerError, "internal", "the migration's state could not be read")
+	} else if errors.Is(err, domain.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	} else if errors.Is(err, domain.ErrConflict) {
 		writeError(w, http.StatusConflict, "conflict", err.Error())

@@ -89,10 +89,11 @@ func Load(ctx context.Context, store Store, tenant, campaignID string, options O
 	return Assemble(evidence), nil
 }
 
-// CurrentAPIStore reads the closed API of a migration campaign. A store
-// without it reports the current API as unknown.
+// CurrentAPIStore reads the baseline of a migration campaign: a closed API,
+// or an open model the endpoint already serves. A store without it reports
+// the current API as unknown.
 type CurrentAPIStore interface {
-	ExternalBindingTarget(context.Context, string, string, string) (domain.ResolvedEndpoint, domain.BackendBinding, domain.Target, error)
+	MigrationBaseline(context.Context, string, string, string) (domain.MigrationBaseline, error)
 	BindingRateCard(context.Context, string, string) (*apibaseline.RateCard, error)
 	MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error)
 }
@@ -112,7 +113,7 @@ func loadCurrentAPI(ctx context.Context, store Store, tenant string, campaign do
 		current.Reason = "the current API's evidence is not readable here"
 		return current, nil
 	}
-	_, binding, target, err := reader.ExternalBindingTarget(ctx, tenant, migration.Endpoint, migration.Binding)
+	baseline, err := reader.MigrationBaseline(ctx, tenant, migration.Endpoint, migration.Binding)
 	if errors.Is(err, domain.ErrNotFound) {
 		current.Reason = "the current API's binding no longer exists"
 		return current, nil
@@ -120,8 +121,13 @@ func loadCurrentAPI(ctx context.Context, store Store, tenant string, campaign do
 	if err != nil {
 		return current, fmt.Errorf("read the current API: %w", err)
 	}
-	current.BindingID, current.Model = binding.ID, target.UpstreamModel
-	if current.RateCard, err = reader.BindingRateCard(ctx, tenant, binding.ID); err != nil {
+	// An open model the endpoint serves has no rate card, so its cost stays
+	// unknown in the report, which says so.
+	current.BindingID, current.Model, current.BindingKind = baseline.Binding.ID, baseline.Target.UpstreamModel, baseline.Binding.Kind
+	if baseline.Binding.Kind == BaselineKindDeployment {
+		current.Model = baseline.Spec.Model
+	}
+	if current.RateCard, err = reader.BindingRateCard(ctx, tenant, baseline.Binding.ID); err != nil {
 		return current, fmt.Errorf("read the current API's rate card: %w", err)
 	}
 	if current.Verdicts, err = reader.MigrationVerdictsForCampaign(ctx, tenant, campaign.ID); err != nil {

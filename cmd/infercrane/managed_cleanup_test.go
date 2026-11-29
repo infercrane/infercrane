@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -23,6 +24,9 @@ type cleanupStore struct {
 	submit []domain.Operation
 	kinds  [][]string
 	audits []domain.AuditEvent
+	// heldBy: the deletion is refused because this endpoint's migration can
+	// still roll back to the deployment.
+	heldBy string
 }
 
 func (s *cleanupStore) ResolveForTenant(_ context.Context, tenant, name string) (domain.ResolvedDeployment, error) {
@@ -42,6 +46,9 @@ func (s *cleanupStore) SubmitDeploymentDeleteCancelling(_ context.Context, _, _,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.submit, s.kinds = append(s.submit, operation), append(s.kinds, cancelKinds)
+	if s.heldBy != "" {
+		return store.DeploymentDeletion{}, &store.MigrationRollbackTargetError{Deployment: operation.ResourceName, Endpoint: s.heldBy}
+	}
 	deletion := store.DeploymentDeletion{Operation: operation, Created: true}
 	if s.open != nil {
 		if s.leased || !slices.Contains(cancelKinds, s.open.Kind) {
@@ -61,12 +68,65 @@ func (s *cleanupStore) Audit(_ context.Context, event domain.AuditEvent) error {
 	return nil
 }
 
+func (s *cleanupStore) AuditEventRecorded(_ context.Context, tenant, action, resourceType, resourceName, outcome string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, event := range s.audits {
+		if event.TenantID == tenant && event.Action == action && event.ResourceType == resourceType && event.ResourceName == resourceName && event.Outcome == outcome {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+type heldNotices struct{ raised []string }
+
+func (n *heldNotices) RaiseDeploymentHeld(_ context.Context, tenant, deploymentID, deployment, endpoint string) (int, error) {
+	n.raised = append(n.raised, tenant+"/"+deploymentID+"/"+deployment+"/"+endpoint)
+	return 1, nil
+}
+
 func runCleanup(t *testing.T, s *cleanupStore) string {
 	t.Helper()
+	return runCleanupNotifying(t, s, nil, slog.LevelError)
+}
+
+func runCleanupNotifying(t *testing.T, s *cleanupStore, held heldDeploymentNotifier, level slog.Level) string {
+	t.Helper()
 	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
-	queueManagedDeploymentCleanup(context.Background(), s, []domain.ManagedSpendReservation{{ID: "res-1", TenantID: "tenant", ResourceName: "qwen"}}, "managed-expiry:", logger)
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: level}))
+	queueManagedDeploymentCleanup(context.Background(), s, []domain.ManagedSpendReservation{{ID: "res-1", TenantID: "tenant", ResourceName: "qwen"}}, "managed-expiry:", logger, held)
 	return logs.String()
+}
+
+// A managed deployment past its prepaid time that a migration can still roll
+// back to keeps running, and that is never silent: it is logged and audited
+// once, and the deployment_held notification is raised (queuing it again is
+// a no-op, so it is raised on every pass).
+func TestManagedExpiryHeldByAMigrationIsLoggedAuditedAndNotified(t *testing.T) {
+	s := &cleanupStore{heldBy: "support-bot"}
+	notices := &heldNotices{}
+	logs := runCleanupNotifying(t, s, notices, slog.LevelWarn)
+	if !strings.Contains(logs, "kept past its prepaid time") || !strings.Contains(logs, "support-bot") {
+		t.Fatalf("logs = %q", logs)
+	}
+	if len(s.audits) != 1 || s.audits[0].Action != heldForMigration || s.audits[0].ResourceName != "qwen" || s.audits[0].Outcome != "held_for_migration:support-bot" || !strings.Contains(s.audits[0].Payload, "finish or roll back") {
+		t.Fatalf("audits = %+v", s.audits)
+	}
+	if len(notices.raised) != 1 || notices.raised[0] != "tenant/dep-qwen/qwen/support-bot" {
+		t.Fatalf("raised = %v", notices.raised)
+	}
+	if logs = runCleanupNotifying(t, s, notices, slog.LevelWarn); logs != "" || len(s.audits) != 1 {
+		t.Fatalf("a second pass logged %q or audited again: %+v", logs, s.audits)
+	}
+	if len(notices.raised) != 2 {
+		t.Fatalf("the notification is raised on every pass, queued once by its event ID: %v", notices.raised)
+	}
+	// Without a notification service it is still logged and audited.
+	bare := &cleanupStore{heldBy: "support-bot"}
+	if logs = runCleanupNotifying(t, bare, nil, slog.LevelWarn); !strings.Contains(logs, "kept past its prepaid time") || len(bare.audits) != 1 {
+		t.Fatalf("without notifications: logs=%q audits=%+v", logs, bare.audits)
+	}
 }
 
 // A managed deployment whose deploy keeps waiting between attempts is

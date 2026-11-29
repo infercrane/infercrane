@@ -430,6 +430,7 @@ type migrationSwitchFixture struct {
 	started   []string
 	activated bool
 	decision  string
+	startErr  error
 }
 
 func (f *migrationSwitchFixture) MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error) {
@@ -438,7 +439,7 @@ func (f *migrationSwitchFixture) MigrationVerdictsForCampaign(context.Context, s
 
 func (f *migrationSwitchFixture) StartMigrationCanary(_ context.Context, tenant, endpoint, verdictID string) (bool, string, error) {
 	f.started = append(f.started, tenant+"/"+endpoint+"/"+verdictID)
-	return f.activated, f.decision, nil
+	return f.activated, f.decision, f.startErr
 }
 
 func TestActivatingAMigrationWinnerStartsTheCanaryOnTheClosedAPIEndpoint(t *testing.T) {
@@ -462,6 +463,39 @@ func TestActivatingAMigrationWinnerStartsTheCanaryOnTheClosedAPIEndpoint(t *test
 	result, err := handler(context.Background(), domain.Operation{RequestJSON: string(payload)})
 	if err != nil || store.started[0] != "tenant/support-bot/pass" || store.publishedEndpoint != "" || !strings.Contains(result, `"endpoint":"support-bot"`) || repository.campaign.Candidates[0].State != CandidatePromoted {
 		t.Fatalf("migration activation result=%s err=%v started=%v published=%q", result, err, store.started, store.publishedEndpoint)
+	}
+}
+
+// A canary refused only because an open-model baseline is not routed yet is
+// tried again for MigrationBaselineWait after the activation was queued, then
+// fails saying how to take it by hand. Nothing is marked promoted.
+func TestActivatingAMigrationWaitsForARoutedBaselineThenSaysWhatToDo(t *testing.T) {
+	now := time.Now().UTC()
+	repository, _, _ := approvedCoordinatorFixture(now, 1)
+	proposal, _ := json.Marshal(optimizer.Proposal{Input: optimizer.Request{Migration: &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "current-model", Dialect: optimizer.MigrationDialectOpenAICompatible, MaxQualityRegressionPercent: 5}}})
+	repository.campaign.Intent, repository.campaign.TargetDeployment, repository.campaign.State = IntentNewEndpoint, "", CampaignQualified
+	repository.campaign.ProposalJSON = string(proposal)
+	repository.campaign.Candidates[0].State = CandidateQualified
+	repository.campaign.Candidates[0].DeploymentName, repository.campaign.Candidates[0].RevisionID = "qwen-opt-1", "rev-1"
+	repository.campaign.Candidates[0].DeploymentSpecJSON = `{"name":"qwen","model":{"id":"Qwen/Qwen3-8B"}}`
+	store := &migrationSwitchFixture{activationStoreFixture: &activationStoreFixture{coordinatorRepository: repository}, verdicts: []domain.MigrationQualityVerdict{{ID: "pass", CandidateRunID: "candidate-a", RevisionID: "rev-1", Verdict: "PASS"}}, decision: "REJECT", startErr: domain.ErrMigrationBaselineNotRouted}
+	payload, _ := json.Marshal(ActivateRequest{TenantID: "tenant", CampaignID: "campaign", CandidateID: "candidate-a", Actor: "operator"})
+	clock := now
+	handler := ActivationHandlers(store, func(context.Context) error { return nil }, func() time.Time { return clock })[ActivateKind]
+	queued := domain.Operation{RequestJSON: string(payload), CreatedAt: now}
+
+	_, err := handler(context.Background(), queued)
+	var failure operations.Failure
+	if !errors.As(err, &failure) || !failure.Retryable || failure.Code != "optimization_migration_baseline_not_routed" || repository.campaign.Candidates[0].State == CandidatePromoted {
+		t.Fatalf("within the wait: %v state=%s", err, repository.campaign.Candidates[0].State)
+	}
+	clock = now.Add(MigrationBaselineWait + time.Minute)
+	_, err = handler(context.Background(), queued)
+	if !errors.As(err, &failure) || failure.Retryable || failure.Code != "optimization_migration_baseline_not_routed" || !strings.Contains(err.Error(), "infercrane migrate canary support-bot --verdict pass") {
+		t.Fatalf("after the wait: %v", err)
+	}
+	if repository.campaign.Candidates[0].State == CandidatePromoted {
+		t.Fatal("a refused canary marked the candidate promoted")
 	}
 }
 

@@ -113,7 +113,7 @@ Expected answers are accepted only in a **graded** set, which names its `grading
 `token_f1`, or `answer_line` for a [task set](#task-sets)) and gives every prompt 1 to 8 `expected` answers; an ungraded set with expected answers is
 refused, because the ordinary check scores agreement with the reference's answers, not stored answers.
 A graded set scores answer text, so its cases may hold conversations but not tools. A graded set is
-what a [migration Proof](/features/migration) scores both the closed API and each setup against
+what a [migration Proof](/features/migration) scores both the baseline and each setup against
 (evaluator `infercrane-graded`), compared with a paired bootstrap into a signed PASS, BLOCK, or
 UNKNOWN verdict. The evaluator names `infercrane-builtin`, `infercrane-graded`, and `infercrane-task`
 are reserved: your own evidence cannot claim them.

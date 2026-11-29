@@ -1,6 +1,6 @@
 ---
 title: Migrate from a closed API
-description: Measure your OpenAI, Anthropic, or other closed-API workload as the baseline, compare open models you own on cost, speed, and graded quality, then switch in stages with the closed API as fallback.
+description: Measure your OpenAI, Anthropic, or other closed-API workload, or an open model you already serve, as the baseline; compare open models you own on cost, speed, and graded quality, then switch in stages with the baseline as fallback.
 ---
 
 # Migrate from a closed API
@@ -8,7 +8,8 @@ description: Measure your OpenAI, Anthropic, or other closed-API workload as the
 A migration Proof answers one question with your own traffic: can an open model you run do this
 workload for less, at the same quality? Your current closed API is the baseline. InferCrane measures
 what it costs and how fast it answers, compares open-model setups with it, and switches only in
-stages, with the closed API kept as the fallback.
+stages, with the closed API kept as the fallback. The baseline can also be an open model you already
+serve: see [Migrate from an open model you already serve](#migrate-from-an-open-model-you-already-serve).
 
 ```bash
 OPENAI_API_KEY=... infercrane connect https://api.openai.com/v1 --as support-bot \
@@ -164,6 +165,11 @@ Approving the run's winner with `infercrane optimize activate` takes the canary 
 The canary interleaves: at 5% it sends one request in every 20 to your deployment, not a first
 run of requests.
 
+Steps land one at a time. When two steps are taken on an endpoint at once, one takes effect and the
+other is refused with 409 Conflict and changes nothing: read the endpoint and decide again. A step
+whose plan the endpoint already serves, such as the same canary twice, is refused the same way. An
+activation retried after its canary landed finds that canary serving and is done.
+
 A plan that routes between a closed API and an open model never passes the usual same-model check;
 a migration plan cites its signed verdict instead, and only for the endpoint, binding, and revision
 it judged. A weighted plan across two different models exists only as a migration canary. Release
@@ -174,6 +180,74 @@ unavailable at the routing pass); a single failed request is not retried on the 
 
 A migration plan cannot be promoted to another environment: its verdict belongs to this endpoint.
 Run the migration there.
+
+## Migrate from an open model you already serve
+
+The baseline can also be an open model the endpoint serves today, for example a large model you want
+to replace with a smaller one. Name its deployment's binding instead of a closed API's:
+
+```bash
+infercrane migrate capture support-bot --binding current-model --window 24h
+infercrane optimize create Qwen/Qwen3-8B --provider kubernetes --gpu L40S \
+  --migrate-from support-bot/current-model \
+  --workload-fingerprint sha256:TRACE_DIGEST --eval-set sha256:EVAL_DIGEST
+```
+
+Everything above applies, with these differences:
+
+- **The graded check asks your current model on its own server.** InferCrane sends each graded
+  prompt to a healthy replica of the baseline deployment's active revision, as a model server, with
+  the credential that replica was started with. The answers are compared in memory and never stored.
+  A run is refused (`migration_baseline_not_serving`) when that deployment has no such replica.
+- **Cost stays unknown.** A rate card prices a closed API's tokens, and a deployment has none, so the
+  report's cost comparison for the current model is **unknown**. The candidates' measured cost is
+  shown as usual.
+- **The switch moves between the two deployments**, with rules of its own, because the current
+  model can stop serving in ways a closed API does not:
+
+  | Step | Plan | Taken when |
+  |---|---|---|
+  | canary | weighted: the new model at most 5%, the current model the rest | the signed PASS verdict for the new model's active revision, while the current model still serves the revision that was judged. It is refused (`migration_canary_baseline_not_routed`) unless the endpoint serves on the current model alone and that model is ready |
+  | primary | primary-fallback: the new model first, the current model as fallback | endpoint Release Guard on the two bindings' requests from the canary |
+  | rollback | the current model alone | the current model is ready; otherwise it is refused (`migration_rollback_baseline_not_ready`) and traffic stays where it is. Start it, or wake it if it scales to zero, then roll back |
+  | finish | the new model alone | after primary, while the new model is ready and still serves the revision the verdict judged. The current model stops being a fallback and rollback ends |
+  | abandon | from a canary: the current model alone if it is ready, otherwise the new model alone. From primary: the current model alone | from a canary, to the new model only on its PASS verdict for the revision it serves, read again before it commits. From primary, abandon never commits to the new model: it rolls back when the current model is ready and is refused otherwise; committing is always `finish`. It is audited like every step |
+
+  The verdict names the revision of the current model that answered. After a new revision there,
+  run a new Proof. `infercrane optimize activate` keeps trying a canary refused because the current
+  model is not routed yet for 30 minutes, then fails with the command that takes it by hand.
+- **After the canary is admitted, the 5% holds only while the current model serves.** A weighted
+  plan publishes only the routes that are ready. If the current model goes down after the canary was
+  admitted, the new model serves all of the endpoint's traffic until the current model is back,
+  because failing most requests would be worse.
+- **Two notions of ready.** A switch step needs a model that can take traffic: a healthy server
+  attached to its deployment, or a ready replica of its active revision. A run and its graded check
+  need more: a replica of the active revision that answers requests directly, with an address. A
+  server you attached can serve traffic, but the graded check cannot ask it. So a run can be
+  refused (`migration_baseline_not_serving`) while rollback to the same model is allowed.
+- **When it cannot go forward or back.**
+  - Primary with both models down: nothing serves until one is back. Roll back when the current
+    model is ready again, or finish when the new model is.
+  - A canary with the current model down, and Release Guard refusing primary: rollback is refused
+    while the current model cannot serve. `infercrane migrate abandon ENDPOINT` leaves the new model
+    serving alone on its PASS verdict. Once the current model is ready again, abandon rolls back
+    instead. From primary, abandon is refused while the current model is down: choose `finish`, or
+    start the current model and roll back.
+  - The current model down, and the new model now on a revision the verdict did not judge: every
+    step is refused, and traffic stays on that revision. A new Proof needs the current model
+    serving, so the exits are: start the current model again and roll back; put the judged revision
+    back on the new model and then finish or abandon; or delete the endpoint.
+- **Retiring the current model is yours.** InferCrane does not scale it down. When the new model has
+  served as primary for as long as you want, run `infercrane migrate finish` and then scale the old
+  deployment down or delete it. Finishing ends the rollback path. Until then you pay for both, and
+  deleting the current model is refused while a migration plan can roll back to it. When its
+  prepaid time ends meanwhile, it keeps running and billing; the cleanup says so in the audit log
+  and raises the `deployment_held` notification.
+<Warning>
+Endpoints served through the InferCrane agent in your own cloud are not covered yet. The control
+plane never reaches a server only an agent reaches, so it cannot ask that baseline the graded
+prompts. A migration naming such a baseline is refused with `migration_baseline_agent_served`.
+</Warning>
 
 ## Next
 

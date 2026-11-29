@@ -82,3 +82,22 @@ func TestMigrateCommandsUseTheMigrationRoutes(t *testing.T) {
 		t.Fatal("a rate card without authority was sent")
 	}
 }
+
+// The CLI says where an abandoned migration left the endpoint from the reason
+// the server reported, never from the action taken.
+func TestAbandonWordsFollowTheServersReason(t *testing.T) {
+	for reasons, want := range map[string]string{
+		`["migration_abandoned_to_owned"]`:   "your deployment serves alone",
+		`["migration_rollback_to_baseline"]`: "the baseline serves alone",
+		`["migration_finished"]`:             "see the endpoint's plan for what serves now",
+		`[]`:                                 "see the endpoint's plan for what serves now",
+	} {
+		var decoded any
+		if err := json.Unmarshal([]byte(reasons), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if got := abandonedTo(map[string]any{"reasons": decoded}); got != want {
+			t.Errorf("%s: %q, want %q", reasons, got, want)
+		}
+	}
+}

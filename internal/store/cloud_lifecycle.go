@@ -262,6 +262,12 @@ func (s *Store) SubmitDeploymentDeleteCancelling(ctx context.Context, tenant, na
 	if desired == "deleted" {
 		return DeploymentDeletion{}, fmt.Errorf("%w: deployment deletion is already in progress", ErrConflict)
 	}
+	// A migration that would roll back to this deployment needs it serving.
+	if endpoint, guardErr := migrationRollbackEndpoint(ctx, tx, tenant, deploymentID); guardErr != nil {
+		return DeploymentDeletion{}, guardErr
+	} else if endpoint != "" {
+		return DeploymentDeletion{}, &MigrationRollbackTargetError{Deployment: name, Endpoint: endpoint}
+	}
 	cancelled, err := cancelOpenDeploymentOperationTx(ctx, s, tx, tenant, name, cancelKinds)
 	if err != nil {
 		return DeploymentDeletion{}, err

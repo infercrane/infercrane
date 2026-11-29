@@ -169,6 +169,37 @@ func (s Service) List(ctx context.Context, tenant string) ([]domain.Notification
 	return s.Store.NotificationSubscriptionsForTenant(ctx, tenant)
 }
 
+// RaiseDeploymentHeld queues deployment_held for every enabled destination
+// that wants it. Its event ID names the deployment and the endpoint, so a
+// later pass queues nothing new. The notifier sends it like any delivery.
+func (s Service) RaiseDeploymentHeld(ctx context.Context, tenant, deploymentID, deployment, endpoint string) (int, error) {
+	subscriptions, err := s.Store.NotificationSubscriptionsForTenant(ctx, tenant)
+	if err != nil {
+		return 0, err
+	}
+	id, at, queued := "deployment_held:"+deploymentID+":"+endpoint, s.now(), 0
+	for _, subscription := range subscriptions {
+		if !subscription.Enabled || !wants(subscription, EventDeploymentHeld) {
+			continue
+		}
+		encoded, encodeErr := Encode(subscription.Destination, DeploymentHeldBody(tenant, id, at, deployment, endpoint))
+		if encodeErr != nil {
+			return queued, encodeErr
+		}
+		_, created, insertErr := s.Store.InsertNotificationDelivery(ctx, domain.NotificationDelivery{TenantID: tenant, SubscriptionID: subscription.ID, EventID: id, EventType: EventDeploymentHeld, Body: string(encoded), BodyDigest: digest(encoded), MaxAttempts: MaxAttempts, OccurredAt: at}, 0)
+		if errors.Is(insertErr, domain.ErrNotFound) {
+			continue
+		}
+		if insertErr != nil {
+			return queued, insertErr
+		}
+		if created {
+			queued++
+		}
+	}
+	return queued, nil
+}
+
 // Test sends one test event now, whether or not the destination is enabled,
 // and records it like any other delivery.
 func (s Service) Test(ctx context.Context, tenant, id string) (domain.NotificationDelivery, error) {

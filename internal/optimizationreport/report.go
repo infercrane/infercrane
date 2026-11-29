@@ -108,7 +108,7 @@ type Report struct {
 	Noise                Noise    `json:"noise"`
 	Monthly              Monthly  `json:"monthly"`
 	// CurrentAPI is set for a migration campaign: the closed API the setups
-	// would replace.
+	// would replace, or the open model the endpoint already serves.
 	CurrentAPI *CurrentAPI       `json:"current_api,omitempty"`
 	Workload   Workload          `json:"workload"`
 	Candidates []CandidateResult `json:"candidates"`
@@ -401,7 +401,8 @@ type Evidence struct {
 	// one and was found. ReplayReason says why it is absent.
 	Replay       *domain.ReplayTrace
 	ReplayReason string
-	// CurrentAPI is the closed API of a migration campaign; nil otherwise.
+	// CurrentAPI is the baseline of a migration campaign: a closed API, or an
+	// open model the endpoint already serves; nil otherwise.
 	CurrentAPI *CurrentAPIEvidence
 	// ManagedCompute says the control plane sells managed compute (InferCrane
 	// Cloud). A setup it measured without the tenant's own compute connection
@@ -1662,6 +1663,9 @@ func headline(report Report, released string) string {
 	case OutcomeNoWinner:
 		return "No setup qualified. Nothing changes in production."
 	case OutcomeBaselineKept:
+		if servedBaseline(report) {
+			return "No setup of the new model beat its starting setup by more than the measurement noise."
+		}
 		return "Keep your current setup: nothing beat it by more than the measurement noise."
 	}
 	improved, regressed := false, false
@@ -1672,6 +1676,11 @@ func headline(report Report, released string) string {
 	subject, previous := "Roll out “"+outcome.WinnerLabel+"”", "your current setup"
 	if outcome.Activated {
 		subject, previous = "“"+outcome.WinnerLabel+"” is live", "your previous setup"
+	}
+	if servedBaseline(report) {
+		// The comparison is between the new model's own setups, not with the
+		// model the endpoint serves today.
+		previous = "the new model's starting setup"
 	}
 	var claim string
 	switch {
@@ -1686,6 +1695,13 @@ func headline(report Report, released string) string {
 		return "“" + outcome.WinnerLabel + "” was the best setup found but was not rolled out: " + claim + "; " + released + "."
 	}
 	return subject + ": " + claim + "."
+}
+
+// servedBaseline reports whether the report is a migration from an open
+// model the endpoint already serves: its setups are compared with the new
+// model's starting setup, never with that model.
+func servedBaseline(report Report) bool {
+	return report.CurrentAPI != nil && report.CurrentAPI.BaselineKind == BaselineKindDeployment
 }
 
 func unknownFields(report Report) []string {

@@ -3,6 +3,7 @@ package controlapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,26 +22,67 @@ import (
 )
 
 // fakeMigrationStore holds one endpoint, support-bot, whose binding
-// "primary" routes a closed API.
+// "primary" routes a closed API and whose binding "qwen-32b" routes a
+// deployment it already serves.
 type fakeMigrationStore struct {
 	*fakeStore
-	ownership    string
-	captured     []string
-	card         *apibaseline.RateCard
-	evidence     []domain.BindingQualityEvidence
-	trace        domain.ReplayTrace
-	evalSet      string
-	stage        store.MigrationStage
-	stageErr     error
-	stagedWith   []string
-	recordedRows []domain.InferenceRecord
+	ownership string
+	// The deployment binding: its ownership (default lifecycle-managed),
+	// whether it has an active revision, and the endpoint's residency.
+	deploymentOwnership string
+	notServing          bool
+	// noReadyReplica: the baseline deployment has no ready replica;
+	// readyErr: reading its replicas fails.
+	noReadyReplica bool
+	readyErr       error
+	residency      string
+	captured       []string
+	card           *apibaseline.RateCard
+	evidence       []domain.BindingQualityEvidence
+	trace          domain.ReplayTrace
+	evalSet        string
+	stage          store.MigrationStage
+	stageErr       error
+	stagedWith     []string
+	recordedRows   []domain.InferenceRecord
 }
 
 func (f *fakeMigrationStore) ResolveEndpointForTenant(_ context.Context, tenant, name string) (domain.ResolvedEndpoint, error) {
 	if tenant != "tenant-a" || name != "support-bot" {
 		return domain.ResolvedEndpoint{}, domain.ErrNotFound
 	}
-	return domain.ResolvedEndpoint{Endpoint: domain.Endpoint{ID: "endpoint-1", Name: name, LogicalModelID: "model-1", EnvironmentID: "env-1"}, Bindings: []domain.BackendBinding{{ID: "binding-1", Name: "primary", Kind: "external", TargetID: "target-1", OwnershipMode: f.ownership}}}, nil
+	deploymentOwnership := f.deploymentOwnership
+	if deploymentOwnership == "" {
+		deploymentOwnership = "lifecycle-managed"
+	}
+	return domain.ResolvedEndpoint{Endpoint: domain.Endpoint{ID: "endpoint-1", Name: name, LogicalModelID: "model-1", EnvironmentID: "env-1", Residency: f.residency}, Bindings: []domain.BackendBinding{
+		{ID: "binding-1", Name: "primary", Kind: "external", TargetID: "target-1", OwnershipMode: f.ownership},
+		{ID: "binding-2", Name: "qwen-32b", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: deploymentOwnership},
+	}}, nil
+}
+
+func (f *fakeMigrationStore) MigrationBaseline(ctx context.Context, tenant, endpoint, binding string) (domain.MigrationBaseline, error) {
+	resolved, err := f.ResolveEndpointForTenant(ctx, tenant, endpoint)
+	if err != nil {
+		return domain.MigrationBaseline{}, err
+	}
+	for _, found := range resolved.Bindings {
+		if found.Name != binding && found.ID != binding {
+			continue
+		}
+		baseline := domain.MigrationBaseline{Endpoint: resolved, Binding: found}
+		if found.Kind == "external" {
+			baseline.Target = domain.Target{ID: "target-1", UpstreamModel: "gpt-4.1-mini"}
+			return baseline, nil
+		}
+		baseline.Deployment = domain.Deployment{ID: "dep-big", Name: "qwen-32b", ActiveRevisionID: "rev-big"}
+		baseline.Spec = domain.DeploymentRevisionSpec{Model: "Qwen/Qwen3-32B"}
+		if f.notServing {
+			baseline.Deployment.ActiveRevisionID, baseline.Spec = "", domain.DeploymentRevisionSpec{}
+		}
+		return baseline, nil
+	}
+	return domain.MigrationBaseline{}, domain.ErrNotFound
 }
 
 func (f *fakeMigrationStore) ExternalBindingTarget(ctx context.Context, tenant, endpoint, binding string) (domain.ResolvedEndpoint, domain.BackendBinding, domain.Target, error) {
@@ -95,6 +137,13 @@ func (f *fakeMigrationStore) BindingQualityEvidence(context.Context, string, str
 
 func (f *fakeMigrationStore) MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error) {
 	return []domain.MigrationQualityVerdict{{ID: "verdict-1", CandidateRunID: "fast", Verdict: "PASS", PayloadJSON: `{"candidate_score":0.95}`}}, nil
+}
+
+func (f *fakeMigrationStore) MigrationBaselineAnswers(_ context.Context, tenant, deployment, revision string) (bool, error) {
+	if tenant != "tenant-a" {
+		return false, nil
+	}
+	return !f.noReadyReplica, f.readyErr
 }
 
 func (f *fakeMigrationStore) StageMigration(_ context.Context, tenant, endpoint, step, verdict string, canary int, window time.Duration) (store.MigrationStage, error) {
@@ -165,6 +214,16 @@ func TestMigrationStepNeedsAVerdictAndReportsGuardRefusal(t *testing.T) {
 	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"canary","verdict_id":"blocked"}`); response.Code != http.StatusConflict {
 		t.Fatalf("blocked verdict status=%d", response.Code)
 	}
+	// A verdict that cannot be read is a server error, never a refusal.
+	proofStore.stageErr = fmt.Errorf("%w: read the migration verdict: connection reset", store.ErrMigrationRead)
+	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"rollback"}`); response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "connection reset") {
+		t.Fatalf("an unreadable verdict status=%d body=%s", response.Code, response.Body.String())
+	}
+	proofStore.stageErr = nil
+	proofStore.stage = store.MigrationStage{Step: "finish", Activated: true}
+	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"finish"}`); response.Code != http.StatusOK || proofStore.stagedWith[len(proofStore.stagedWith)-1] != "tenant-a/support-bot/finish//0/1h0m0s" {
+		t.Fatalf("finish status=%d body=%s staged=%v", response.Code, response.Body.String(), proofStore.stagedWith)
+	}
 }
 
 func TestClosedAPIEvidenceMustNameTheBindingSubject(t *testing.T) {
@@ -226,6 +285,41 @@ func TestMigrationCampaignChecksItsBaselineBeforeItIsStored(t *testing.T) {
 		"customer evidence": {func(s *fakeMigrationStore, r *optimizer.Request) {
 			s.evalSet, r.QualityCheck, r.QualityEvalSet = "", optimizer.QualityCheckCustomer, ""
 		}, ""},
+		"open model you serve": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID = "qwen-32b", "binding-2"
+		}, ""},
+		"open model on its own route": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.deploymentOwnership = "qwen-32b", "binding-2", "traffic-managed"
+		}, ""},
+		"open model, trace of the closed API": {func(_ *fakeMigrationStore, r *optimizer.Request) { r.Migration.Binding = "qwen-32b" }, "migration_workload_not_captured"},
+		"open model, observe-only": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.deploymentOwnership = "qwen-32b", "binding-2", "observe-only"
+		}, "migration_baseline_observe_only"},
+		"open model, not serving": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.notServing = "qwen-32b", "binding-2", true
+		}, "migration_baseline_not_serving"},
+		"open model, no ready replica": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.noReadyReplica = "qwen-32b", "binding-2", true
+		}, "migration_baseline_not_serving"},
+		"open model, replicas unreadable": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.readyErr = "qwen-32b", "binding-2", errors.New("connection reset")
+		}, "internal"},
+		"closed API, readiness not asked": {func(s *fakeMigrationStore, _ *optimizer.Request) { s.noReadyReplica = true }, ""},
+		"open model, own evaluator": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID = "qwen-32b", "binding-2"
+			s.evalSet, r.QualityCheck, r.QualityEvalSet = "", optimizer.QualityCheckCustomer, ""
+		}, "migration_baseline_customer_evidence"},
+		"agent-managed binding": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.deploymentOwnership = "qwen-32b", "binding-2", "agent-managed"
+		}, "migration_baseline_agent_served"},
+		"open model, customer-cloud endpoint": {func(s *fakeMigrationStore, r *optimizer.Request) {
+			r.Migration.Binding, s.trace.BindingID, s.residency = "qwen-32b", "binding-2", "customer-cloud"
+		}, "migration_baseline_agent_served"},
+		// A closed API is checked exactly as before an open model could be
+		// a baseline: a customer-cloud endpoint is not refused here, and an
+		// agent-managed binding is not traffic-managed.
+		"closed API, customer-cloud endpoint": {func(s *fakeMigrationStore, _ *optimizer.Request) { s.residency = "customer-cloud" }, ""},
+		"closed API, agent-managed":           {func(s *fakeMigrationStore, _ *optimizer.Request) { s.ownership = "agent-managed" }, "migration_baseline_observe_only"},
 	} {
 		proofStore, _ := migrationAPI(t)
 		proofStore.evalSet = graded(30)
@@ -242,5 +336,41 @@ func TestMigrationCampaignChecksItsBaselineBeforeItIsStored(t *testing.T) {
 		if ok != (test.code == "") || body.Error.Code != test.code {
 			t.Fatalf("%s: ok=%v code=%q body=%s", name, ok, body.Error.Code, response.Body.String())
 		}
+	}
+}
+
+// Evidence of any migration baseline can be read, the deployment the endpoint
+// serves included; attaching your own evaluator's evidence stays with a closed
+// API's binding.
+func TestBaselineEvidenceCanBeReadForAnOpenModelBaseline(t *testing.T) {
+	_, handler := migrationAPI(t)
+	for _, binding := range []string{"primary", "qwen-32b"} {
+		if response := serve(handler, http.MethodGet, "/api/v1/endpoints/support-bot/bindings/"+binding+"/quality-evidence", "token", ""); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"data"`) {
+			t.Fatalf("%s evidence status=%d body=%s", binding, response.Code, response.Body.String())
+		}
+	}
+	if response := serve(handler, http.MethodGet, "/api/v1/endpoints/support-bot/bindings/missing/quality-evidence", "token", ""); response.Code != http.StatusNotFound {
+		t.Fatalf("an unknown binding: %d", response.Code)
+	}
+	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/bindings/qwen-32b/quality-evidence", "token", `{}`); response.Code < 400 || response.Code >= 500 {
+		t.Fatalf("attaching evidence to a deployment binding must stay refused: %d", response.Code)
+	}
+}
+
+// A migration state that cannot be read is a server error on the guard's own
+// route too, and its text stays out of the response.
+func TestTheGuardRouteAnswersAnUnreadableMigrationWith500(t *testing.T) {
+	base := &fakeStore{
+		principal: domain.Principal{ID: "operator-1", TenantID: "global", Name: "operator", Role: "operator", Scopes: []string{"read", "deploy"}},
+		err:       fmt.Errorf("%w: read the migration verdict: connection reset by peer", store.ErrMigrationRead),
+	}
+	endpoints := &fakeEndpointStore{fakeStore: base, resolvedEndpoint: domain.ResolvedEndpoint{Endpoint: domain.Endpoint{ID: "endpoint", TenantID: "global", Name: "support-bot"}}}
+	handler := (API{Store: endpoints, Authenticator: base}).Handler()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/endpoints/support-bot/release-guard/evaluate", strings.NewReader(`{}`))
+	request.Header.Set("Authorization", "Bearer token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "connection reset") {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 }

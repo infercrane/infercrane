@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/operations"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
@@ -17,21 +18,30 @@ import (
 	"github.com/infercrane/infercrane/internal/releaseguard"
 )
 
-// migrationStoreFixture adds the closed API, its evidence, and verdicts to
-// the quality fixture.
+// migrationStoreFixture adds the baseline (a closed API, or a deployment the
+// endpoint serves), its evidence, and verdicts to the quality fixture.
 type migrationStoreFixture struct {
 	*qualityStoreFixture
-	target   domain.Target
-	binding  domain.BackendBinding
-	closed   []domain.BindingQualityEvidence
-	verdicts []domain.MigrationQualityVerdict
+	target     domain.Target
+	binding    domain.BackendBinding
+	deployment domain.Deployment
+	spec       domain.DeploymentRevisionSpec
+	residency  string
+	closed     []domain.BindingQualityEvidence
+	verdicts   []domain.MigrationQualityVerdict
 }
 
-func (f *migrationStoreFixture) ExternalBindingTarget(_ context.Context, _, endpoint, binding string) (domain.ResolvedEndpoint, domain.BackendBinding, domain.Target, error) {
+func (f *migrationStoreFixture) MigrationBaseline(_ context.Context, _, endpoint, binding string) (domain.MigrationBaseline, error) {
 	if endpoint != "support-bot" || binding != f.binding.Name {
-		return domain.ResolvedEndpoint{}, domain.BackendBinding{}, domain.Target{}, domain.ErrNotFound
+		return domain.MigrationBaseline{}, domain.ErrNotFound
 	}
-	return domain.ResolvedEndpoint{Endpoint: domain.Endpoint{ID: "endpoint-1", Name: "support-bot"}}, f.binding, f.target, nil
+	baseline := domain.MigrationBaseline{Endpoint: domain.ResolvedEndpoint{Endpoint: domain.Endpoint{ID: "endpoint-1", Name: "support-bot", Residency: f.residency}}, Binding: f.binding}
+	if f.binding.Kind == "deployment" {
+		baseline.Deployment, baseline.Spec = f.deployment, f.spec
+	} else {
+		baseline.Target = f.target
+	}
+	return baseline, nil
 }
 
 func (f *migrationStoreFixture) RecordBindingQualityEvidence(_ context.Context, _, _, _ string, row domain.BindingQualityEvidence) (domain.BindingQualityEvidence, bool, error) {
@@ -164,6 +174,10 @@ func TestMigrationCheckPassesACandidateThatAnswersLikeTheClosedAPI(t *testing.T)
 	if err != nil || payload.CandidateEvidenceDigest != candidate.PayloadDigest || payload.ReferenceEvidenceDigest != run.store.closed[0].PayloadDigest || payload.Bootstrap == nil {
 		t.Fatalf("signed verdict = %+v err=%v", payload, err)
 	}
+	// A closed API is named by its binding alone, as before.
+	if payload.BaselineDeploymentID != "" || strings.Contains(verdict.PayloadJSON, "baseline_") {
+		t.Fatalf("a closed-API verdict names a baseline deployment: %s", verdict.PayloadJSON)
+	}
 
 	// A retry adopts the signed verdict instead of asking again.
 	calls := run.completer.calls
@@ -251,5 +265,92 @@ func TestMigrationCustomerEvidenceComparesBothSignedEvaluations(t *testing.T) {
 	}
 	if run.store.verdicts[0].Verdict != releaseguard.QualityPass {
 		t.Fatalf("verdict = %+v", run.store.verdicts[0])
+	}
+}
+
+// An open model the endpoint already serves is the baseline like a closed
+// API: the graded check asks its own live replica of its active revision,
+// as a model server, with the credential the replica was started with.
+func TestMigrationCheckAsksAnOpenModelYouServeAsTheBaseline(t *testing.T) {
+	run := newMigrationCampaign(t, "", func(p qualitycheck.Prompt) string { return p.Expected[0] })
+	run.store.binding = domain.BackendBinding{ID: "binding-2", Name: "primary", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: "lifecycle-managed"}
+	run.store.deployment = domain.Deployment{ID: "dep-big", Name: "qwen-32b", ActiveRevisionID: "rev-big"}
+	run.store.spec = domain.DeploymentRevisionSpec{Model: "Qwen/Qwen3-32B"}
+	run.store.replicas["dep-big"] = []domain.Replica{
+		{ID: "old", RevisionID: "rev-old", Endpoint: "http://old:8000", Provider: "kubernetes", Health: "healthy", LifecycleState: "ready"},
+		{ID: "big-0", RevisionID: "rev-big", Endpoint: "http://big:8000", Provider: "kubernetes", Health: "healthy", LifecycleState: "ready"},
+	}
+	baselineSubject := qualitycheck.BindingSubject("binding-2")
+	run.completer.answers[baselineSubject] = func(p qualitycheck.Prompt) string { return p.Expected[0] }
+	validated, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate)
+	if err != nil || !validated.Passed {
+		t.Fatalf("validation = %+v err=%v", validated, err)
+	}
+	if run.completer.keys[baselineSubject] != "worker-key" || run.completer.dialects[baselineSubject] != qualitycheck.DialectModelServer {
+		t.Fatalf("the baseline must be asked as a model server with its replica's credential: keys=%v dialects=%v", run.completer.keys, run.completer.dialects)
+	}
+	verdict := run.store.verdicts[0]
+	if verdict.Verdict != releaseguard.QualityPass || verdict.BindingID != "binding-2" {
+		t.Fatalf("verdict = %+v", verdict)
+	}
+	// The verdict names the revision of the current model that answered.
+	payload, err := qualityevidence.DecodeMigrationVerdict(passport.Envelope{PayloadJSON: verdict.PayloadJSON, Digest: verdict.PayloadDigest, Signature: verdict.Signature, PublicKey: verdict.PublicKey, Algorithm: verdict.Algorithm, KeyID: verdict.KeyID})
+	if err != nil || payload.BaselineDeploymentID != "dep-big" || payload.BaselineRevisionID != "rev-big" {
+		t.Fatalf("signed verdict = %+v err=%v", payload, err)
+	}
+	if len(run.store.closed) != 1 || run.store.closed[0].Source != domain.QualityEvidenceSourceInferCrane {
+		t.Fatalf("baseline evidence = %+v", run.store.closed)
+	}
+}
+
+// An open-model baseline is judged by the graded check only. Your own signed
+// evaluation of the candidate revision cannot be compared with it, so the
+// check ends with a code that says so instead of waiting for evidence the
+// baseline never accepts.
+func TestMigrationFromAnOpenModelRefusesCustomerEvidenceInsteadOfWaiting(t *testing.T) {
+	run := newMigrationCampaign(t, "", func(p qualitycheck.Prompt) string { return p.Expected[0] })
+	run.store.binding = domain.BackendBinding{ID: "binding-2", Name: "primary", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: "lifecycle-managed"}
+	run.store.deployment = domain.Deployment{ID: "dep-big", Name: "qwen-32b", ActiveRevisionID: "rev-big"}
+	run.store.spec = domain.DeploymentRevisionSpec{Model: "Qwen/Qwen3-32B"}
+	scores := make([]float64, 40)
+	for i := range scores {
+		scores[i] = 1
+	}
+	_, key, _ := passport.GenerateKey()
+	payload := qualityevidence.Payload{Schema: qualityevidence.Schema, Deployment: "qwen-opt-fast", RevisionID: "rev-fast", Suite: "support", SuiteVersion: "7", Evaluator: "acme-eval", EvaluatorVersion: "3", Score: 1, Passed: true, SampleCount: 40, ArtifactDigest: "sha256:" + strings.Repeat("e", 64), EvaluatedAt: time.Now().UTC().Truncate(time.Second), Distribution: &qualityevidence.Distribution{Schema: qualityevidence.DistributionSchema, Kind: "paired_scores", PairingDigest: "sha256:" + strings.Repeat("d", 64), Scores: scores}}
+	row, _ := qualityevidence.Record(payload, signedPayload(t, key, payload))
+	row.ID, row.Source = "customer-1", domain.QualityEvidenceSourceCustomer
+	run.store.evidence = map[string][]domain.QualityEvidence{"qwen-opt-fast": {row}}
+	validated, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate)
+	var failure operations.Failure
+	if !errors.As(err, &failure) || failure.Code != "migration_baseline_customer_evidence" || failure.Retryable || errors.Is(err, ErrMigrationEvidencePending) || validated.Passed || len(run.store.verdicts) != 0 {
+		t.Fatalf("validation = %+v err=%v", validated, err)
+	}
+}
+
+// The control plane never dials a server only an agent reaches, so a
+// baseline in a customer-cloud endpoint, or served by an agent, is refused.
+func TestMigrationCheckRefusesABaselineAnAgentServes(t *testing.T) {
+	for name, edit := range map[string]func(*migrationStoreFixture){
+		"open model, customer-cloud endpoint": func(f *migrationStoreFixture) {
+			f.residency = "customer-cloud"
+			f.binding = domain.BackendBinding{ID: "binding-2", Name: "primary", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: "lifecycle-managed"}
+			f.deployment = domain.Deployment{ID: "dep-big", Name: "qwen-32b", ActiveRevisionID: "rev-big"}
+		},
+		"agent-managed binding": func(f *migrationStoreFixture) {
+			f.binding = domain.BackendBinding{ID: "binding-2", Name: "primary", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: "agent-managed"}
+		},
+		"agent target": func(f *migrationStoreFixture) { f.target.AgentID = "agent-1" },
+		"no live replica": func(f *migrationStoreFixture) {
+			f.binding = domain.BackendBinding{ID: "binding-2", Name: "primary", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: "lifecycle-managed"}
+			f.deployment = domain.Deployment{ID: "dep-big", Name: "qwen-32b", ActiveRevisionID: "rev-big"}
+		},
+	} {
+		run := newMigrationCampaign(t, "", func(p qualitycheck.Prompt) string { return p.Expected[0] })
+		edit(run.store)
+		validated, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate)
+		if err != nil || validated.Passed || !validated.Inconclusive || validated.FailureCode != FailureQualityReferenceUnavailable || len(run.store.verdicts) != 0 {
+			t.Errorf("%s: validation = %+v err=%v, want the reference unavailable and no verdict", name, validated, err)
+		}
 	}
 }

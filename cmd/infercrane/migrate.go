@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,18 +16,19 @@ import (
 	"github.com/infercrane/infercrane/internal/config"
 )
 
-const migrateUsage = "usage: infercrane migrate capture ENDPOINT [--binding NAME] | migrate price ENDPOINT BINDING --authority list_price|contract --input-usd N --output-usd N [--cached-input-usd N] --valid-until DATE | migrate verdicts RUN | migrate canary ENDPOINT --verdict ID | migrate primary ENDPOINT | migrate rollback ENDPOINT"
+const migrateUsage = "usage: infercrane migrate capture ENDPOINT [--binding NAME] | migrate price ENDPOINT BINDING --authority list_price|contract --input-usd N --output-usd N [--cached-input-usd N] --valid-until DATE | migrate verdicts RUN | migrate canary ENDPOINT --verdict ID | migrate primary ENDPOINT | migrate rollback ENDPOINT | migrate finish ENDPOINT | migrate abandon ENDPOINT"
 
-// migrateCommand runs the migration Proof from a closed API: capture its
-// traffic, record its price, read the verdicts a migration run signed, and
-// switch the endpoint in stages with the closed API as fallback.
+// migrateCommand runs the migration Proof from a baseline, a closed API or a
+// deployment the endpoint serves: capture its traffic, record a closed API's
+// price, read the verdicts a migration run signed, and switch the endpoint in
+// stages with the baseline as fallback.
 func migrateCommand(ctx context.Context, cfg config.Config, args []string) error {
 	if len(args) < 2 {
 		return errors.New(migrateUsage)
 	}
 	action, resource := args[0], args[1]
 	fs := newFlagSet("migrate " + action)
-	binding := fs.String("binding", "", "the closed API's binding (capture); default: every binding of the endpoint")
+	binding := fs.String("binding", "", "the baseline's binding, a closed API's or a deployment's (capture); default: every binding of the endpoint")
 	window := fs.Duration("window", 0, "capture window (default 24h) or Release Guard window for primary (default 1h)")
 	maxRequests := fs.Int("max-requests", 1000, "maximum captured requests")
 	authority := fs.String("authority", "", "list_price (the supplier's published price) or contract (your own price)")
@@ -110,7 +112,7 @@ func migrateCommand(ctx context.Context, cfg config.Config, args []string) error
 			fmt.Printf("%v  %v  setup %v  current API %v  setup %v\n", item["id"], item["verdict"], item["candidate_id"], scoreText(item["reference_score"]), scoreText(item["candidate_score"]))
 		}
 		return nil
-	case "canary", "primary", "rollback":
+	case "canary", "primary", "rollback", "finish", "abandon":
 		body := map[string]any{"step": action}
 		if action == "canary" {
 			if *verdict == "" {
@@ -145,18 +147,87 @@ func migrateCommand(ctx context.Context, cfg config.Config, args []string) error
 			return printJSON(response.Migration)
 		}
 		if !response.Migration.Activated {
-			return fmt.Errorf("Release Guard decided %v for the %s step; nothing changed. Reasons: %v", response.Migration.Evaluation["decision"], action, response.Migration.Evaluation["reasons"])
+			notes := ""
+			if !closedAPIStep(response.Migration.Evaluation) {
+				notes = migrationReasonWords(response.Migration.Evaluation)
+			}
+			return fmt.Errorf("Release Guard decided %v for the %s step; nothing changed. Reasons: %v%s", response.Migration.Evaluation["decision"], action, response.Migration.Evaluation["reasons"], notes)
 		}
-		fmt.Printf("%s: %s is live (routes %s)\n", resource, migrationStepWords[action], response.Migration.Routing)
+		words := migrationStepWords[action]
+		if closedAPIStep(response.Migration.Evaluation) {
+			// A closed API's steps read as they always have.
+			words = closedAPIStepWords[action]
+		}
+		if action == "abandon" {
+			words = "the migration is abandoned; " + abandonedTo(response.Migration.Evaluation)
+		}
+		fmt.Printf("%s: %s is live (routes %s)\n", resource, words, response.Migration.Routing)
 		return nil
 	}
 	return errors.New(migrateUsage)
 }
 
-var migrationStepWords = map[string]string{
+var closedAPIStepWords = map[string]string{
 	"canary":   "the canary",
 	"primary":  "your deployment first, the closed API as fallback",
 	"rollback": "the closed API alone",
+}
+
+// closedAPIStep reports whether a step's evaluation names a closed API as the
+// baseline (plan_topology.closed_api_binding).
+func closedAPIStep(evaluation map[string]any) bool {
+	metrics, _ := evaluation["metrics"].(map[string]any)
+	topology, _ := metrics["plan_topology"].(map[string]any)
+	_, closed := topology["closed_api_binding"]
+	return closed
+}
+
+// abandonedTo says where an abandoned migration left the endpoint, from the
+// reason the server reported; it never guesses.
+func abandonedTo(evaluation map[string]any) string {
+	reasons, _ := json.Marshal(evaluation["reasons"])
+	switch {
+	case strings.Contains(string(reasons), `"migration_abandoned_to_owned"`):
+		return "your deployment serves alone"
+	case strings.Contains(string(reasons), `"migration_rollback_to_baseline"`):
+		return "the baseline serves alone"
+	}
+	return "see the endpoint's plan for what serves now"
+}
+
+// migrationReasonWords says in plain words what a refused step needs, for
+// the reasons that have a next step.
+func migrationReasonWords(evaluation map[string]any) string {
+	reasons, _ := json.Marshal(evaluation["reasons"])
+	words := map[string]string{
+		"migration_canary_baseline_not_routed":  "the endpoint must serve on the baseline alone, and the baseline must be ready, before a canary",
+		"migration_rollback_baseline_not_ready": "the baseline deployment has no ready replica: start it, or wake it if it scales to zero, then roll back (or abandon the migration)",
+		"migration_finish_owned_not_ready":      "your deployment must be ready to serve alone",
+		"migration_finish_revision_not_judged":  "your deployment serves another revision than the one the verdict judged: put the judged revision back on it, or restore the baseline and roll back",
+		"migration_abandon_revision_not_judged": "your deployment serves another revision than the one the verdict judged: put the judged revision back on it, or restore the baseline and roll back",
+		"migration_abandon_owned_not_ready":     "neither model can serve alone yet: wait until one is ready",
+		"migration_abandon_baseline_ready":      "the baseline is ready: roll back instead",
+		"migration_quality_verdict_invalid":     "the verdict no longer holds (another revision, or another endpoint): run a new Proof",
+	}
+	var notes []string
+	for code, text := range words {
+		if strings.Contains(string(reasons), `"`+code+`"`) {
+			notes = append(notes, text)
+		}
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	sort.Strings(notes)
+	return ". " + strings.Join(notes, "; ")
+}
+
+var migrationStepWords = map[string]string{
+	"canary":   "the canary",
+	"primary":  "your deployment first, the baseline as fallback",
+	"rollback": "the baseline alone",
+	"finish":   "your deployment alone; the migration is finished and rollback has ended",
+	"abandon":  "the migration is abandoned",
 }
 
 func rateCardBody(authority, input, cached, output, validUntil, source string) (map[string]any, error) {

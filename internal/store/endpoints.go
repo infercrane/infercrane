@@ -391,6 +391,21 @@ func validateActiveActiveIdentities(identities []activeActiveIdentity) error {
 }
 
 func (s *Store) SetEndpointPlan(ctx context.Context, tenant, name, planID, slot string) error {
+	return s.setEndpointPlan(ctx, tenant, name, planID, slot, nil)
+}
+
+// errServingPlanAlreadyActive: the plan staged as the candidate is the one
+// the endpoint already serves.
+var errServingPlanAlreadyActive = fmt.Errorf("%w: the endpoint already serves this plan", ErrConflict)
+
+// errEndpointPlanChanged: another change to the endpoint's plans landed while
+// a migration step was being taken, so the step is refused, not applied to a
+// state it was not prepared for.
+var errEndpointPlanChanged = fmt.Errorf("%w: another change to the endpoint's serving plans landed while this step was taken; read the endpoint and try again", ErrConflict)
+
+// setEndpointPlan sets one of the endpoint's plan slots under the endpoint
+// row's lock. With expectedActive, the endpoint must still serve that plan.
+func (s *Store) setEndpointPlan(ctx context.Context, tenant, name, planID, slot string, expectedActive *string) error {
 	if slot != "active" && slot != "candidate" {
 		return errors.New("slot must be active or candidate")
 	}
@@ -405,6 +420,9 @@ func (s *Store) SetEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 	} else if err != nil {
 		return err
 	}
+	if expectedActive != nil && activePlanID != *expectedActive {
+		return errEndpointPlanChanged
+	}
 	var planEndpoint string
 	if err = tx.QueryRowContext(ctx, `SELECT endpoint_id FROM serving_plans WHERE id=? AND tenant_id=?`, planID, tenant).Scan(&planEndpoint); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
@@ -413,6 +431,9 @@ func (s *Store) SetEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 	}
 	if planEndpoint != endpointID {
 		return fmt.Errorf("%w: serving plan belongs to another endpoint", ErrConflict)
+	}
+	if slot == "candidate" && planID == activePlanID {
+		return errServingPlanAlreadyActive
 	}
 	if slot == "active" && activePlanID != "" {
 		if candidatePlanID != planID {

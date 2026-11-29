@@ -49,7 +49,7 @@ you choose.
 
 | Part | State | Used for |
 |---|---|---|
-| Migration Proof: graded check, paired bootstrap verdict, signed PASS/BLOCK/UNKNOWN, canary, primary, rollback (`internal/qualitycheck`, `internal/controlapi/migration_proof.go`) | Built, for a **closed API** baseline only | The proof and the staged switch |
+| Migration Proof: graded check, paired bootstrap verdict, signed PASS/BLOCK/UNKNOWN, canary, primary, rollback (`internal/qualitycheck`, `internal/controlapi/migration_proof.go`) | Built, for a baseline that is a closed API or a deployment the control plane reaches; not yet one served through the agent in your own cloud | The proof and the staged switch |
 | [Task sets](/features/semantic-quality#task-sets) and the paired task comparison (`qualitycheck.PairedTask`) | Built | A general-ability guard beside your graded set |
 | [Divergence](/features/semantic-quality#divergence-of-a-precision-change) (forced-decoding KL, top 16) | Built, evidence only; read only when both servers' tokenizer files match | How far the student is from the teacher, token by token |
 | Agent-local eval sets (`local:NAME`, Helm `executor.evalSets`) | Built | Proof prompts that never leave your cluster |
@@ -183,8 +183,8 @@ See [The proof](#the-proof). Nothing switches without a signed PASS.
 |---|---|---|
 | canary | weighted: the student at most 5%, the current model the rest | The signed PASS for that student's revision |
 | primary | primary-fallback: the student first, the current model as fallback | Release Guard on the two bindings' requests from the canary |
-| retire | the student alone; the current model's deployment scaled to zero | The operator, after the hold period (default 7 days at primary with Release Guard healthy) |
-| rollback | the current model alone | Always; from retire, after the current model is started again |
+| retire | the student alone (`infercrane migrate finish`, built), then the current model's deployment scaled down by you | The operator, after primary while the student is ready (built); a hold period (default 7 days at primary with Release Guard healthy) is planned |
+| rollback | the current model alone | While the current model can still serve (built). After finish there is no rollback step: going back is a new migration |
 
 Savings begin at **retire**, when the large model's GPUs are released. Until then you pay for
 both. After retire, a scheduled check re-runs the graded set on new traffic; a BLOCK there raises a
@@ -286,10 +286,11 @@ cost after retire, which is measured, not estimated.
 
 ## What has to be built
 
-1. **An open-model baseline for the Migration Proof.** Today `ExternalBindingTarget` accepts only a
-   traffic-managed external binding, and a weighted plan across two models exists only as a
-   migration canary from a closed API. The baseline must also be one of your own deployments on
-   the endpoint, priced from its GPU hours, with a **retire** step.
+1. **The rest of the open-model baseline for the Migration Proof.** A deployment you serve on the
+   endpoint can be the baseline when the control plane reaches it (built). Still to build: a
+   baseline served through the agent in your own cloud, its price from its GPU hours (its cost is
+   unknown today), and scaling the current model down after `migrate finish` (today you do that
+   yourself).
 2. **Capture in the agent's data plane**, shared with trained drafts, and the
    [Data area](/architecture/data-area).
 3. **Two Job specs and a trainer image**: teacher answers and fine-tuning, bounded like

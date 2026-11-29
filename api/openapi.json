@@ -4140,10 +4140,13 @@
             "type": "integer"
           },
           "step": {
+            "description": "canary, primary (the baseline as fallback), and rollback (the baseline alone) apply to any baseline. finish (the owned deployment alone; rollback ends) and abandon (the baseline alone if it is ready, otherwise the owned deployment alone on its PASS verdict) apply to a deployment baseline only.",
             "enum": [
               "canary",
               "primary",
-              "rollback"
+              "rollback",
+              "finish",
+              "abandon"
             ],
             "type": "string"
           },
@@ -9794,7 +9797,8 @@
                 "quality_evidence_needed",
                 "decided",
                 "failed",
-                "rolled_out"
+                "rolled_out",
+                "deployment_held"
               ],
               "type": "string"
             },
@@ -9862,7 +9866,8 @@
                 "quality_evidence_needed",
                 "decided",
                 "failed",
-                "rolled_out"
+                "rolled_out",
+                "deployment_held"
               ],
               "type": "string"
             },
@@ -9935,7 +9940,8 @@
                 "quality_evidence_needed",
                 "decided",
                 "failed",
-                "rolled_out"
+                "rolled_out",
+                "deployment_held"
               ],
               "type": "string"
             },
@@ -9962,7 +9968,8 @@
                 "quality_evidence_needed",
                 "decided",
                 "failed",
-                "rolled_out"
+                "rolled_out",
+                "deployment_held"
               ],
               "type": "string"
             },
@@ -11530,8 +11537,15 @@
           },
           "current_api": {
             "additionalProperties": false,
-            "description": "Present only for a migration campaign: the closed API the setups would replace, measured by its rate card at your replayed traffic, its observed live latency, and the chosen setup's signed quality verdict against it.",
+            "description": "Present only for a migration campaign: the baseline the setups would replace, a closed API measured by its rate card at your replayed traffic (an open model you serve has no rate card, so its cost is unknown), its observed live latency, and the chosen setup's signed quality verdict against it.",
             "properties": {
+              "baseline_kind": {
+                "description": "Set when the baseline is an open model the endpoint already serves; absent for a closed API. A deployment has no rate card, so its cost and any change against it stay null.",
+                "enum": [
+                  "deployment"
+                ],
+                "type": "string"
+              },
               "binding": {
                 "type": "string"
               },
@@ -13544,7 +13558,7 @@
           },
           "migration": {
             "additionalProperties": false,
-            "description": "Makes the campaign a migration Proof: the closed API behind this endpoint's external binding is the baseline the setups are compared with on cost, speed, and graded answer quality. Needs workload_fingerprint from a trace captured on that endpoint.",
+            "description": "Makes the campaign a migration Proof: the baseline is this endpoint's binding, a closed API behind an external binding or a deployment you already serve, and the setups are compared with it on cost, speed, and graded answer quality. A deployment baseline's cost is unknown. Needs workload_fingerprint from a trace captured on that endpoint.",
             "properties": {
               "binding": {
                 "maxLength": 128,
@@ -24923,7 +24937,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "List signed quality evidence for a closed API's binding without prompt or output content",
+        "summary": "List signed quality evidence for a migration baseline's binding, a closed API's or a deployment's, without prompt or output content",
         "tags": [
           "Migration Proof"
         ]
@@ -25438,7 +25452,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Take one step of the staged switch from a closed API to an owned deployment: canary, primary with the closed API as fallback, or rollback",
+        "summary": "Take one step of the staged switch from a baseline to an owned deployment: canary, primary, rollback, finish, or abandon",
         "tags": [
           "Migration Proof"
         ]

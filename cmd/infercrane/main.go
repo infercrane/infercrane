@@ -5189,7 +5189,11 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	// that wait for approval; a lease keeps one check per endpoint at a time.
 	go controlapi.StayOptimized{API: controlAPI, Owner: cfg.InstanceID, Logger: logger}.Run(ctx)
 	if controlAPI.ManagedDeployments.Enabled {
-		go runManagedDeploymentExpiry(ctx, s, time.Minute, logger)
+		var held heldDeploymentNotifier
+		if notificationService != nil {
+			held = notificationService
+		}
+		go runManagedDeploymentExpiry(ctx, s, time.Minute, logger, held)
 	}
 	if nativeSandboxProvider != nil {
 		go runManagedSandboxReconciliation(ctx, managedsandbox.Reconciler{Store: s, Provider: nativeSandboxProvider, Limit: 100}, time.Minute, logger)
@@ -5480,7 +5484,7 @@ func runAutoscaler(ctx context.Context, controller autoscale.Controller, interva
 	}
 }
 
-func runManagedDeploymentExpiry(ctx context.Context, s *store.Store, interval time.Duration, logger *slog.Logger) {
+func runManagedDeploymentExpiry(ctx context.Context, s *store.Store, interval time.Duration, logger *slog.Logger, held heldDeploymentNotifier) {
 	if interval <= 0 {
 		interval = time.Minute
 	}
@@ -5493,7 +5497,7 @@ func runManagedDeploymentExpiry(ctx context.Context, s *store.Store, interval ti
 				logger.Error("failed managed deployment cleanup lookup failed", "error", failedErr)
 			}
 		} else {
-			queueManagedDeploymentCleanup(ctx, s, failed, "managed-failed:", logger)
+			queueManagedDeploymentCleanup(ctx, s, failed, "managed-failed:", logger, held)
 		}
 		rows, err := s.ExpiredManagedDeployments(ctx, time.Now().UTC(), 100)
 		if err != nil {
@@ -5501,7 +5505,7 @@ func runManagedDeploymentExpiry(ctx context.Context, s *store.Store, interval ti
 				logger.Error("managed deployment expiry lookup failed", "error", err)
 			}
 		} else {
-			queueManagedDeploymentCleanup(ctx, s, rows, "managed-expiry:", logger)
+			queueManagedDeploymentCleanup(ctx, s, rows, "managed-expiry:", logger, held)
 		}
 		select {
 		case <-ctx.Done():
@@ -5560,7 +5564,17 @@ type managedCleanupStore interface {
 	ActiveOperationForResource(ctx context.Context, tenant, resourceType, name string) (domain.Operation, error)
 	SubmitDeploymentDeleteCancelling(ctx context.Context, tenant, name, deploymentID string, operation domain.Operation, cancelKinds []string) (store.DeploymentDeletion, error)
 	Audit(ctx context.Context, event domain.AuditEvent) error
+	AuditEventRecorded(ctx context.Context, tenant, action, resourceType, resourceName, outcome string) (bool, error)
 }
+
+// heldDeploymentNotifier raises the deployment_held notification
+// (notification.Service). It is nil when no destination can be configured.
+type heldDeploymentNotifier interface {
+	RaiseDeploymentHeld(ctx context.Context, tenant, deploymentID, deployment, endpoint string) (int, error)
+}
+
+// heldForMigration is the audit action of a cleanup a migration holds back.
+const heldForMigration = "deployment.cleanup_held"
 
 // managedCleanupActor is who the cleanup records as acting.
 const managedCleanupActor = "managed-budget-guard"
@@ -5570,8 +5584,11 @@ const managedCleanupActor = "managed-budget-guard"
 // cancels a deploy that never finished when no worker holds it, so a
 // deployment stuck between deploy attempts is cleaned up too. A deploy a
 // worker is running, or any other unfinished operation, refuses the delete
-// and changes nothing; the next pass tries again.
-func queueManagedDeploymentCleanup(ctx context.Context, s managedCleanupStore, rows []domain.ManagedSpendReservation, keyPrefix string, logger *slog.Logger) {
+// and changes nothing; the next pass tries again. A deployment an endpoint's
+// migration can still roll back to is kept, and that is never silent: the
+// first time for each deployment and endpoint it is logged, audited, and
+// raised as the deployment_held notification.
+func queueManagedDeploymentCleanup(ctx context.Context, s managedCleanupStore, rows []domain.ManagedSpendReservation, keyPrefix string, logger *slog.Logger, held heldDeploymentNotifier) {
 	for _, reservation := range rows {
 		resolved, resolveErr := s.ResolveForTenant(ctx, reservation.TenantID, reservation.ResourceName)
 		if resolveErr != nil {
@@ -5589,6 +5606,11 @@ func queueManagedDeploymentCleanup(ctx context.Context, s managedCleanupStore, r
 			kind = workflows.ServerlessDeleteKind
 		}
 		deletion, submitErr := s.SubmitDeploymentDeleteCancelling(ctx, reservation.TenantID, reservation.ResourceName, resolved.Deployment.ID, domain.Operation{TenantID: reservation.TenantID, Kind: kind, IdempotencyKey: keyPrefix + reservation.ID, RequestJSON: string(request)}, workflows.DeleteCancelsKinds())
+		var target *store.MigrationRollbackTargetError
+		if errors.As(submitErr, &target) {
+			reportHeldDeployment(ctx, s, reservation, resolved.Deployment.ID, target.Endpoint, logger, held)
+			continue
+		}
 		if submitErr != nil {
 			if !errors.Is(submitErr, domain.ErrConflict) {
 				logger.Error("managed deployment cleanup could not be queued", "deployment", reservation.ResourceName, "error", submitErr)
@@ -5603,6 +5625,35 @@ func queueManagedDeploymentCleanup(ctx context.Context, s managedCleanupStore, r
 		}
 	}
 }
+
+// reportHeldDeployment says that a managed deployment past its prepaid time
+// keeps running for a migration: a log line and an audit event once for the
+// deployment and endpoint, and the deployment_held notification.
+func reportHeldDeployment(ctx context.Context, s managedCleanupStore, reservation domain.ManagedSpendReservation, deploymentID, endpoint string, logger *slog.Logger, held heldDeploymentNotifier) {
+	// The notification is queued every pass: its event ID names the
+	// deployment and the endpoint, so only the first pass queues anything,
+	// and a pass that failed to queue it is retried.
+	if held != nil {
+		if _, notifyErr := held.RaiseDeploymentHeld(ctx, reservation.TenantID, deploymentID, reservation.ResourceName, endpoint); notifyErr != nil {
+			logger.Error("managed deployment cleanup could not raise the held-deployment notification", "deployment", reservation.ResourceName, "error", notifyErr)
+		}
+	}
+	outcome := "held_for_migration:" + endpoint
+	recorded, err := s.AuditEventRecorded(ctx, reservation.TenantID, heldForMigration, "deployment", reservation.ResourceName, outcome)
+	if err != nil {
+		logger.Error("managed deployment cleanup could not read whether it was held before", "deployment", reservation.ResourceName, "error", err)
+		return
+	}
+	if recorded {
+		return
+	}
+	logger.Warn("managed deployment kept past its prepaid time: a migration can still roll back to it; finish or roll back the migration to release it", "deployment", reservation.ResourceName, "endpoint", endpoint)
+	payload, _ := json.Marshal(map[string]string{"endpoint": endpoint, "reason": "prepaid time has ended; the deployment is the rollback target of the endpoint's migration", "release": "finish or roll back the migration"})
+	if auditErr := s.Audit(context.WithoutCancel(ctx), domain.AuditEvent{TenantID: reservation.TenantID, Actor: managedCleanupActor, Action: heldForMigration, ResourceType: "deployment", ResourceName: reservation.ResourceName, Outcome: outcome, Payload: string(payload)}); auditErr != nil {
+		logger.Error("managed deployment cleanup could not audit the held deployment", "deployment", reservation.ResourceName, "error", auditErr)
+	}
+}
+
 func purgeRequests(ctx context.Context, s *store.Store, retention time.Duration, logger *slog.Logger) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
