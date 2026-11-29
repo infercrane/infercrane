@@ -139,7 +139,8 @@ A plan or run that names a registered set by its digest is refused once that set
 change also needs graded answers, so a registered set of a kind without them (a capture, a prompt
 set, or a pairs set) is refused for those (`quality_eval_set_not_graded`). The plan API, the run API
 and Stay optimized's planner make the same check; a Stay optimized policy whose set is refused makes
-no run, and its decision says why. The digest is read trimmed and in lower case, and anything else
+no run, and its decision says why. When the registry cannot be read, the decision says whether the
+set holds is not known, no run is made, and the next check tries again on the same changes. The digest is read trimmed and in lower case, and anything else
 than `sha256:` and 64 hex characters is refused (`invalid_quality_eval_set`). A digest that is not
 registered is checked by its upload alone, as before. The set is checked once, when the plan or run
 is made: a run made before its set expired still reads, and a retried create of it returns it.

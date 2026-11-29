@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,11 +35,16 @@ type stayOptimizedFake struct {
 	kernelMoves map[string]string
 	autoSpent   float64
 	trace       domain.ReplayTrace
-	// registered are the Data area's registrations, by digest.
-	registered map[string]domain.Dataset
+	// registered are the Data area's registrations, by digest; registryErr
+	// fails every read of them.
+	registered  map[string]domain.Dataset
+	registryErr error
 }
 
 func (f *stayOptimizedFake) Dataset(_ context.Context, _, digest string) (domain.Dataset, error) {
+	if f.registryErr != nil {
+		return domain.Dataset{}, f.registryErr
+	}
 	item, ok := f.registered[digest]
 	if !ok {
 		return domain.Dataset{}, domain.ErrNotFound
@@ -356,6 +362,32 @@ func TestStayOptimizedMakesNoRunOnARefusedEvalSet(t *testing.T) {
 				t.Fatalf("campaign=%q decisions=%+v", store.campaign.ID, store.decisions)
 			}
 		})
+	}
+}
+
+// A registry that cannot be read is not a refusal of the policy's set: the
+// decision says whether it holds is not known, no run is made, and the
+// check's changes are not used up, so the next check fires on them again and
+// makes the run once the set reads as kept.
+func TestStayOptimizedTriesAgainWhenTheRegistryCannotBeRead(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	policy := continualoptimizer.DefaultPolicy()
+	policy.QualityEvalSet = digest
+	store := newStayOptimizedFake(t, policy)
+	store.registryErr = errors.New("connection reset")
+	loop := StayOptimized{API: stayOptimizedAPI(t, store), Owner: "instance-a"}
+	if _, err := loop.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reasons := strings.Join(store.decisions[0].Reasons, " ")
+	if store.campaign.ID != "" || !strings.Contains(reasons, "not known: the policy's eval set could not be checked") || strings.Contains(reasons, "refused") {
+		t.Fatalf("campaign=%q reasons=%q", store.campaign.ID, reasons)
+	}
+	store.registryErr = nil
+	past := time.Now().Add(-time.Minute)
+	store.state.NextCheckAt = &past
+	if ran, err := loop.RunOnce(context.Background()); err != nil || ran != 1 || store.campaign.ID == "" || len(store.decisions) != 2 || len(store.decisions[1].Triggers) == 0 {
+		t.Fatalf("the next check with the registry read: ran=%d err=%v campaign=%q decisions=%+v", ran, err, store.campaign.ID, store.decisions)
 	}
 }
 

@@ -265,32 +265,31 @@ func writeEvalSetRefusal(w http.ResponseWriter, refusal *evalSetRefusal) bool {
 	return false
 }
 
-// idempotentCampaignReader finds the run an idempotency key already made.
-type idempotentCampaignReader interface {
-	OptimizationCampaignByIdempotencyKey(context.Context, string, string) (domain.OptimizationCampaign, error)
+// retriedCampaignStore answers whether an idempotency key already made this
+// run, by the store's own rule (optimizationcampaign.SameRequest).
+type retriedCampaignStore interface {
+	RetriedOptimizationCampaign(context.Context, domain.OptimizationCampaign, int) (domain.OptimizationCampaign, bool, error)
 }
 
 // retriedCampaign is the run this idempotency key already made from the same
-// request: the same input, setups, intent and target, as the store compares
-// them. Any other request goes on, and the store answers a key reused for
-// another proposal with a conflict.
-func (a API) retriedCampaign(ctx context.Context, tenant, key string, proposal optimizer.Proposal, intent, targetDeployment, targetEndpoint string) (domain.OptimizationCampaign, bool) {
-	reader, ok := a.Store.(idempotentCampaignReader)
-	if !ok {
-		return domain.OptimizationCampaign{}, false
+// request, built here exactly as the create stores it and compared by the
+// store's rule: the whole proposal counts, so a setup edited under the same
+// ID is a conflict (domain.ErrConflict). A run on an agent's endpoint is
+// left to the store's own replay, since its agent is read from live state.
+func (a API) retriedCampaign(ctx context.Context, tenant, key string, proposal optimizer.Proposal, intent, targetDeployment, targetEndpoint string) (domain.OptimizationCampaign, bool, error) {
+	store, ok := a.Store.(retriedCampaignStore)
+	if !ok || strings.TrimSpace(targetEndpoint) != "" {
+		return domain.OptimizationCampaign{}, false, nil
 	}
-	existing, err := reader.OptimizationCampaignByIdempotencyKey(ctx, tenant, key)
-	if err != nil {
-		return domain.OptimizationCampaign{}, false
+	proposalJSON, err := json.Marshal(proposal)
+	candidates, invalid := campaignCandidateRuns(proposal)
+	if err != nil || invalid != "" {
+		// The create refuses these itself.
+		return domain.OptimizationCampaign{}, false, nil
 	}
 	if intent == "" {
 		intent = optimizationcampaign.IntentNewEndpoint
 	}
-	same := existing.InputDigest == proposal.InputDigest && existing.ModelIdentity == proposal.Input.ModelIdentity && existing.Objective == proposal.Input.Objective &&
-		existing.Source == proposal.AlgorithmVersion && existing.Intent == intent && existing.TargetDeployment == strings.TrimSpace(targetDeployment) &&
-		existing.TargetEndpoint == strings.TrimSpace(targetEndpoint) && len(existing.Candidates) == len(proposal.Candidates)
-	for index := 0; same && index < len(proposal.Candidates); index++ {
-		same = existing.Candidates[index].ProposalCandidateID == proposal.Candidates[index].ID
-	}
-	return existing, same
+	requested := domain.OptimizationCampaign{TenantID: tenant, IdempotencyKey: key, InputDigest: proposal.InputDigest, ModelIdentity: proposal.Input.ModelIdentity, Objective: proposal.Input.Objective, Source: proposal.AlgorithmVersion, Intent: intent, TargetDeployment: strings.TrimSpace(targetDeployment), ProposalJSON: string(proposalJSON)}
+	return store.RetriedOptimizationCampaign(ctx, requested, len(candidates))
 }

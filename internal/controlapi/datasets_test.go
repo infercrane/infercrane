@@ -16,6 +16,7 @@ import (
 	"github.com/infercrane/infercrane/internal/curatedrecipe"
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/integration"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizer"
 )
 
@@ -311,11 +312,14 @@ func (s *registeredSetsCampaignStore) CreateOptimizationCampaign(ctx context.Con
 	return s.fakeOptimizationCampaignStore.CreateOptimizationCampaign(ctx, campaign, candidates)
 }
 
-func (s *registeredSetsCampaignStore) OptimizationCampaignByIdempotencyKey(_ context.Context, tenant, key string) (domain.OptimizationCampaign, error) {
-	if s.campaign.ID == "" || s.campaign.TenantID != tenant || s.campaign.IdempotencyKey != key {
-		return domain.OptimizationCampaign{}, domain.ErrNotFound
+func (s *registeredSetsCampaignStore) RetriedOptimizationCampaign(_ context.Context, requested domain.OptimizationCampaign, setups int) (domain.OptimizationCampaign, bool, error) {
+	if s.campaign.ID == "" || s.campaign.TenantID != requested.TenantID || s.campaign.IdempotencyKey != requested.IdempotencyKey {
+		return domain.OptimizationCampaign{}, false, nil
 	}
-	return s.campaign, nil
+	if !optimizationcampaign.SameRequest(s.campaign, requested, setups) {
+		return s.campaign, false, domain.ErrConflict
+	}
+	return s.campaign, true, nil
 }
 
 func (s *registeredSetsCampaignStore) Dataset(_ context.Context, tenant, digest string) (domain.Dataset, error) {
@@ -416,13 +420,15 @@ func TestARegisteredEvalSetMustBeKeptForEvaluationAndGradedWhereNeeded(t *testin
 
 	// A run made before its set expired still reads, and a retried create of
 	// it returns it: the set is checked once, when a run is made.
-	runs := api.Store.(*registeredSetsCampaignStore)
-	recorded, _ := json.Marshal(proposal)
-	setups := make([]domain.OptimizationCandidateRun, 0, len(proposal.Candidates))
-	for _, candidate := range proposal.Candidates {
-		setups = append(setups, domain.OptimizationCandidateRun{ID: "run-" + candidate.ID[:8], CampaignID: "campaign-1", ProposalCandidateID: candidate.ID, Rank: candidate.Rank, State: "proposed", DeploymentSpecJSON: `{}`, PredictedEvidenceJSON: `{}`, ActualEvidenceJSON: `{}`})
+	earlier := (API{Store: api.Store, APIKey: "secret", OptimizationCosts: fakeOptimizationCosts{}, Integrations: registry.Snapshot(), Now: func() time.Time { return past.Add(-time.Hour) }}).Handler()
+	first := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/campaigns", strings.NewReader(string(encoded)))
+	first.Header.Set("Authorization", "Bearer secret")
+	first.Header.Set("Idempotency-Key", "made-before-it-expired")
+	made := httptest.NewRecorder()
+	earlier.ServeHTTP(made, first)
+	if made.Code != http.StatusCreated || !strings.Contains(made.Body.String(), `"id":"campaign-1"`) {
+		t.Fatalf("the run made before its set expired: %d %s", made.Code, made.Body.String())
 	}
-	runs.campaign = domain.OptimizationCampaign{ID: "campaign-1", TenantID: "global", IdempotencyKey: "made-before-it-expired", InputDigest: proposal.InputDigest, ModelIdentity: proposal.Input.ModelIdentity, Objective: proposal.Input.Objective, Source: proposal.AlgorithmVersion, Intent: "new_endpoint", State: "awaiting_approval", ProposalJSON: string(recorded), Candidates: setups, CreatedAt: now, UpdatedAt: now}
 	read := httptest.NewRequest(http.MethodGet, "/api/v1/optimization/campaigns/campaign-1", nil)
 	read.Header.Set("Authorization", "Bearer secret")
 	shown := httptest.NewRecorder()
@@ -452,5 +458,19 @@ func TestARegisteredEvalSetMustBeKeptForEvaluationAndGradedWhereNeeded(t *testin
 	handler.ServeHTTP(reused, reuse)
 	if reused.Code != http.StatusConflict || !strings.Contains(reused.Body.String(), "idempotency_conflict") || strings.Contains(reused.Body.String(), `"id":"campaign-1"`) {
 		t.Fatalf("the key reused for another input: %d %s", reused.Code, reused.Body.String())
+	}
+	// The same key, input and setup IDs with one setup's content edited is
+	// not a retry either: the whole proposal counts, as in the store.
+	edited := proposal
+	edited.Candidates = append([]optimizer.Candidate(nil), proposal.Candidates...)
+	edited.Candidates[0].Deployment.Scaling.MaxReplicas++
+	editedBody, _ := json.Marshal(map[string]any{"proposal": edited})
+	tampered := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/campaigns", strings.NewReader(string(editedBody)))
+	tampered.Header.Set("Authorization", "Bearer secret")
+	tampered.Header.Set("Idempotency-Key", "made-before-it-expired")
+	conflicted := httptest.NewRecorder()
+	handler.ServeHTTP(conflicted, tampered)
+	if conflicted.Code != http.StatusConflict || !strings.Contains(conflicted.Body.String(), "idempotency_conflict") {
+		t.Fatalf("a setup edited under the same key and IDs: %d %s", conflicted.Code, conflicted.Body.String())
 	}
 }

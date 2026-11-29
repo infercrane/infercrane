@@ -1599,7 +1599,16 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 	// A retried create of a run that already exists returns that run before
 	// anything that can change since is read again: the Data registry, the
 	// eval set's upload, the migration's baseline, the compute connection.
-	if existing, found := a.retriedCampaign(r.Context(), actor.TenantID, key, request.Proposal, request.Intent, request.TargetDeployment, request.TargetEndpoint); found {
+	existing, found, retryErr := a.retriedCampaign(r.Context(), actor.TenantID, key, request.Proposal, request.Intent, request.TargetDeployment, request.TargetEndpoint)
+	if errors.Is(retryErr, domain.ErrConflict) {
+		writeError(w, http.StatusConflict, "idempotency_conflict", "idempotency key belongs to a different optimization proposal")
+		return
+	}
+	if retryErr != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "optimization run could not be read")
+		return
+	}
+	if found {
 		_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "optimization_campaign.create", ResourceType: "optimization_campaign", ResourceName: existing.ID, Outcome: "succeeded"})
 		w.Header().Set("Location", "/api/v1/optimization/campaigns/"+existing.ID)
 		writeJSON(w, http.StatusOK, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(existing), a.campaignQualityInputs(r.Context(), actor.TenantID, existing)[existing.ID]), "created": false, "provider_mutation": false})
