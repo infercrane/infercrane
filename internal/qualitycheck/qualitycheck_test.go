@@ -207,6 +207,68 @@ func TestHTTPCompleterSendsGreedyBoundedRequest(t *testing.T) {
 	}
 }
 
+// A rate-limited server is asked again after its Retry-After, a bounded
+// number of times and only while the check's deadline leaves time; after
+// that, and for a refused credential, the prompt fails with an error a check
+// stops on, never an answer.
+func TestHTTPCompleterRetriesARateLimitAndNamesARefusal(t *testing.T) {
+	serve := func(statuses []int, retryAfter string) (*httptest.Server, *int) {
+		var mu sync.Mutex
+		calls := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			calls++
+			status := statuses[min(calls, len(statuses))-1]
+			mu.Unlock()
+			if status == http.StatusTooManyRequests && retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
+			if status != http.StatusOK {
+				http.Error(w, "no", status)
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"843"}}]}`))
+		}))
+		t.Cleanup(server.Close)
+		return server, &calls
+	}
+	ask := func(ctx context.Context, server *httptest.Server) (Answer, error) {
+		return HTTPCompleter{}.Complete(ctx, Target{Endpoint: server.URL, SubjectID: "binding:closed", Dialect: DialectOpenAI}, testSet(t), Prompt{ID: "a", Prompt: "x"})
+	}
+	server, calls := serve([]int{http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusOK}, "0")
+	if answer, err := ask(t.Context(), server); err != nil || answer.Content != "843" || *calls != 3 {
+		t.Fatalf("answer %q err %v after %d requests, want an answer on the third", answer.Content, err, *calls)
+	}
+	server, calls = serve([]int{http.StatusTooManyRequests}, "0")
+	if _, err := ask(t.Context(), server); !errors.Is(err, ErrRateLimited) || *calls != rateLimitTries {
+		t.Fatalf("err %v after %d requests, want ErrRateLimited after %d", err, *calls, rateLimitTries)
+	}
+	// A Retry-After longer than the completer waits out is not cut short.
+	server, calls = serve([]int{http.StatusTooManyRequests}, "120")
+	if _, err := ask(t.Context(), server); !errors.Is(err, ErrRateLimited) || *calls != 1 {
+		t.Fatalf("err %v after %d requests, want ErrRateLimited after one", err, *calls)
+	}
+	// Nor is one that the check's deadline does not leave time for: waiting
+	// would end in the deadline's error instead.
+	server, calls = serve([]int{http.StatusTooManyRequests}, "5")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := ask(ctx, server); !errors.Is(err, ErrRateLimited) || *calls != 1 {
+		t.Fatalf("err %v after %d requests, want ErrRateLimited at once", err, *calls)
+	}
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		server, calls = serve([]int{status}, "")
+		if _, err := ask(t.Context(), server); !errors.Is(err, ErrCredentialRefused) || *calls != 1 {
+			t.Fatalf("HTTP %d: err %v after %d requests, want ErrCredentialRefused after one", status, err, *calls)
+		}
+	}
+	for header, want := range map[string]time.Duration{"": -1, "3": 3 * time.Second, "soon": -1, "-1": -1, "Wed, 21 Oct 2015 07:28:00 GMT": 0} {
+		if got := retryAfter(header); got != want {
+			t.Errorf("retryAfter(%q) = %v, want %v", header, got, want)
+		}
+	}
+}
+
 func TestHTTPCompleterReturnsNoTextWhenOnlyReasoningCameBack(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":null,"reasoning_content":"Let me add 487"},"finish_reason":"length"}]}`))

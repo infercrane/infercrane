@@ -73,6 +73,18 @@ func TestCandidateQualityStatesComeFromPersistedState(t *testing.T) {
 	if view := candidateQuality(qualityTestCampaign(t, optimizer.Request{}, failed), failed, campaignQualityInputs{}); view.State != qualityStateNotRun {
 		t.Fatalf("failed before the check = %+v", view)
 	}
+	// A baseline that kept refusing the graded check ends the candidate
+	// failed, and the step says what the customer changes.
+	for code, says := range map[string]string{
+		optimizationcampaign.FailureQualityReferenceRateLimited:       "allow the check's requests at once (8 for a closed API",
+		optimizationcampaign.FailureQualityReferenceCredentialRefused: "refused the check's credential (HTTP 401 or 403)",
+	} {
+		refused := failed
+		refused.FailureCode = code
+		if view := candidateQuality(qualityTestCampaign(t, optimizer.Request{}, refused), refused, campaignQualityInputs{}); view.State != qualityStateInconclusive || !strings.Contains(view.Reason, says) || !strings.Contains(view.Reason, "start a new run") {
+			t.Fatalf("%s: %+v", code, view)
+		}
+	}
 }
 
 func TestCandidateQualityReportsBuiltinAndCustomerVerdicts(t *testing.T) {

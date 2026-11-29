@@ -435,13 +435,21 @@ func round(value float64) float64 { return math.Round(value*10000) / 10000 }
 // a real engine's batching can change a few answers on both sides.
 const taskAtOnce = 32
 
-// askAll asks one server every item of the set, taskAtOnce at a time, and returns the
-// answers in the items' order. The first failure stops the rest and is returned.
+// atOnce is how many items a check sends the target at once.
+func (t Target) atOnce() int {
+	if t.AtOnce > 0 {
+		return t.AtOnce
+	}
+	return taskAtOnce
+}
+
+// askAll asks one server every item of the set, target.atOnce() at a time, and returns
+// the answers in the items' order. The first failure stops the rest and is returned.
 func askAll(ctx context.Context, completer Completer, target Target, set EvalSet) ([]Answer, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	answers := make([]Answer, len(set.Prompts))
-	slots := make(chan struct{}, taskAtOnce)
+	slots := make(chan struct{}, target.atOnce())
 	var (
 		group   sync.WaitGroup
 		once    sync.Once

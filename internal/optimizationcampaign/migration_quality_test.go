@@ -95,7 +95,9 @@ type keyedCompleter struct {
 	dialects map[string]qualitycheck.Dialect
 	calls    int
 	fail     string
+	failWith error
 	limit    time.Duration
+	atOnce   map[string]int
 }
 
 func (c *keyedCompleter) Complete(ctx context.Context, target qualitycheck.Target, _ qualitycheck.EvalSet, prompt qualitycheck.Prompt) (qualitycheck.Answer, error) {
@@ -106,7 +108,14 @@ func (c *keyedCompleter) Complete(ctx context.Context, target qualitycheck.Targe
 		c.limit = time.Until(deadline)
 	}
 	c.keys[target.SubjectID], c.dialects[target.SubjectID] = target.APIKey, target.Dialect
+	if c.atOnce == nil {
+		c.atOnce = map[string]int{}
+	}
+	c.atOnce[target.SubjectID] = target.AtOnce
 	if c.fail == target.SubjectID {
+		if c.failWith != nil {
+			return qualitycheck.Answer{}, fmt.Errorf("prompt %s: %w", prompt.ID, c.failWith)
+		}
 		return qualitycheck.Answer{}, errors.New("429 rate limited")
 	}
 	return qualitycheck.Answer{Content: c.answers[target.SubjectID](prompt)}, nil
@@ -208,16 +217,24 @@ func TestMigrationCheckOnATaskSetGetsTheTaskSetLimit(t *testing.T) {
 	for name, test := range map[string]struct {
 		grading     string
 		answer      func(qualitycheck.Prompt) string
+		expiresIn   time.Duration
 		above, upTo time.Duration
 	}{
 		"short answers": {grading: qualitycheck.GradingExactMatch, answer: func(p qualitycheck.Prompt) string { return p.Expected[0] }, upTo: maxQualityCheckDuration},
 		"a task set": {grading: qualitycheck.GradingAnswerLine, answer: func(p qualitycheck.Prompt) string { return "Some working.\nAnswer: " + p.Expected[0] },
 			above: maxQualityCheckDuration, upTo: maxTaskQualityCheckDuration},
+		// Nothing runs past the approval, whichever limit is shorter.
+		"a task set whose approval expires first": {grading: qualitycheck.GradingAnswerLine, answer: func(p qualitycheck.Prompt) string { return "Some working.\nAnswer: " + p.Expected[0] },
+			expiresIn: 10 * time.Minute, above: 9 * time.Minute, upTo: 10 * time.Minute},
 	} {
 		t.Run(name, func(t *testing.T) {
 			answer := test.answer
 			run := newMigrationCampaignGraded(t, "", test.grading, answer)
 			run.completer.answers[qualitycheck.BindingSubject("binding-1")] = answer
+			if test.expiresIn > 0 {
+				expiry := time.Now().Add(test.expiresIn)
+				run.composite.campaign.ApprovalExpiresAt = &expiry
+			}
 			validated, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate)
 			if err != nil || !validated.Passed {
 				t.Fatalf("validation = %+v err=%v", validated, err)
@@ -268,6 +285,68 @@ func TestMigrationCheckNeverScoresAFailedOrUnauthenticatedClosedAPIRequest(t *te
 	validated, err := unreadable.driver.Validate(t.Context(), unreadable.candidate.ID, unreadable.candidate)
 	if err != nil || !validated.Inconclusive || validated.FailureCode != FailureQualityReferenceUnavailable || unreadable.completer.calls != 0 {
 		t.Fatalf("unreadable credential = %+v err=%v calls=%d", validated, err, unreadable.completer.calls)
+	}
+}
+
+// A closed API is asked ClosedAPIAtOnce prompts at a time, so a burst stays
+// inside common rate limits; the candidate, a server InferCrane runs, is
+// asked 32 at a time. Each side's evidence row records its own concurrency.
+func TestMigrationCheckAsksAClosedAPIEightAtATime(t *testing.T) {
+	run := newMigrationCampaign(t, "", func(p qualitycheck.Prompt) string { return p.Expected[0] })
+	if validated, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate); err != nil || !validated.Passed {
+		t.Fatalf("validation = %+v err=%v", validated, err)
+	}
+	closedAPI := qualitycheck.BindingSubject("binding-1")
+	if run.completer.atOnce[closedAPI] != qualitycheck.ClosedAPIAtOnce || run.completer.atOnce["rev-fast"] != 0 {
+		t.Fatalf("asked at once: %v, want the closed API at %d and the candidate at the default", run.completer.atOnce, qualitycheck.ClosedAPIAtOnce)
+	}
+	var closed qualityevidence.Payload
+	if err := json.Unmarshal([]byte(run.store.closed[0].PayloadJSON), &closed); err != nil || closed.Distribution == nil || closed.Distribution.ItemsAtOnce != qualitycheck.ClosedAPIAtOnce || closed.EvaluatorVersion != qualitycheck.GradedEvaluatorVersion {
+		t.Fatalf("the closed API's row does not record %d at once: %+v (err %v)", qualitycheck.ClosedAPIAtOnce, closed, err)
+	}
+	var candidate qualityevidence.Distribution
+	if err := json.Unmarshal([]byte(run.store.evidence["qwen-opt-fast"][0].DistributionJSON), &candidate); err != nil || candidate.ItemsAtOnce != 32 {
+		t.Fatalf("the candidate's row does not record 32 at once: %+v (err %v)", candidate, err)
+	}
+}
+
+// A baseline that still rate-limits after the completer's retries, or that
+// refuses the credential, ends the candidate with a code saying what to
+// change: retrying from the first prompt would send the same burst again.
+// The same errors from the candidate's own server, and any other failure of
+// the baseline, stay retryable.
+func TestMigrationCheckEndsTheCandidateWhenTheBaselineKeepsRefusing(t *testing.T) {
+	closedAPI := qualitycheck.BindingSubject("binding-1")
+	for name, test := range map[string]struct {
+		subject   string
+		err       error
+		permanent string
+	}{
+		"closed API still rate limited": {closedAPI, qualitycheck.ErrRateLimited, FailureQualityReferenceRateLimited},
+		"closed API refuses the key":    {closedAPI, qualitycheck.ErrCredentialRefused, FailureQualityReferenceCredentialRefused},
+		"closed API unreachable":        {closedAPI, errors.New("connection refused"), ""},
+		"candidate rate limited":        {"rev-fast", qualitycheck.ErrRateLimited, ""},
+		"candidate refuses the key":     {"rev-fast", qualitycheck.ErrCredentialRefused, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := newMigrationCampaign(t, "", func(p qualitycheck.Prompt) string { return p.Expected[0] })
+			run.completer.fail, run.completer.failWith = test.subject, test.err
+			_, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate)
+			var failure operations.Failure
+			if !errors.As(err, &failure) || len(run.store.verdicts) != 0 {
+				t.Fatalf("err = %v verdicts = %v", err, run.store.verdicts)
+			}
+			code, permanent := permanentCandidateFailure(err)
+			if test.permanent == "" {
+				if permanent || !failure.Retryable {
+					t.Fatalf("a failure another try can fix ended the candidate: %+v", failure)
+				}
+				return
+			}
+			if !permanent || code != test.permanent {
+				t.Fatalf("failure %+v ends the candidate with %q (permanent %v), want %q", failure, code, permanent, test.permanent)
+			}
+		})
 	}
 }
 
@@ -327,6 +406,9 @@ func TestMigrationCheckAsksAnOpenModelYouServeAsTheBaseline(t *testing.T) {
 	validated, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate)
 	if err != nil || !validated.Passed {
 		t.Fatalf("validation = %+v err=%v", validated, err)
+	}
+	if run.completer.atOnce[baselineSubject] != 0 {
+		t.Fatalf("an open model you serve is a server InferCrane runs, asked at the default concurrency, not %d", run.completer.atOnce[baselineSubject])
 	}
 	if run.completer.keys[baselineSubject] != "worker-key" || run.completer.dialects[baselineSubject] != qualitycheck.DialectModelServer {
 		t.Fatalf("the baseline must be asked as a model server with its replica's credential: keys=%v dialects=%v", run.completer.keys, run.completer.dialects)

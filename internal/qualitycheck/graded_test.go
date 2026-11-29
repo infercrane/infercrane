@@ -3,6 +3,7 @@ package qualitycheck
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/infercrane/infercrane/internal/qualityevidence"
 	"github.com/infercrane/infercrane/internal/releaseguard"
 )
 
@@ -94,8 +94,8 @@ func TestCompareGradedScoresBothSidesAndStopsOnFailedRequests(t *testing.T) {
 	}
 
 	failing := &scriptedCompleter{answers: completer.answers, fail: "binding:closed"}
-	if _, err := CompareGraded(context.Background(), failing, set, Target{SubjectID: "binding:closed"}, Target{SubjectID: "rev-open"}, nil); err == nil || !strings.Contains(err.Error(), "current API") {
-		t.Fatalf("a failed closed-API request was scored: %v", err)
+	if _, err := CompareGraded(context.Background(), failing, set, Target{SubjectID: "binding:closed"}, Target{SubjectID: "rev-open"}, nil); err == nil || !errors.Is(err, ErrGradedReference) || !strings.Contains(err.Error(), "current API") {
+		t.Fatalf("a failed closed-API request was scored, or not marked the reference's: %v", err)
 	}
 	// The candidate is asked only after the reference answered every item.
 	for _, call := range failing.calls {
@@ -108,11 +108,12 @@ func TestCompareGradedScoresBothSidesAndStopsOnFailedRequests(t *testing.T) {
 	}
 }
 
-// batchCompleter holds each answer until taskAtOnce requests to the same
-// subject are in flight, so a check that asks one at a time shows a peak of
-// one. It gives up waiting once per subject, so such a check still ends.
+// batchCompleter holds each answer until a subject's batch (fill, 32 unless
+// named) is in flight, so a check that asks one at a time shows a peak of one.
+// It gives up waiting once per subject, so such a check still ends.
 type batchCompleter struct {
 	mu       sync.Mutex
+	fill     map[string]int
 	started  []string
 	inFlight map[string]int
 	peak     map[string]int
@@ -122,8 +123,8 @@ type batchCompleter struct {
 	wrong    map[string]bool
 }
 
-func newBatchCompleter(wrong ...string) *batchCompleter {
-	c := &batchCompleter{inFlight: map[string]int{}, peak: map[string]int{}, full: map[string]chan struct{}{}, filled: map[string]bool{}, gaveUp: map[string]bool{}, wrong: map[string]bool{}}
+func newBatchCompleter(fill map[string]int, wrong ...string) *batchCompleter {
+	c := &batchCompleter{fill: fill, inFlight: map[string]int{}, peak: map[string]int{}, full: map[string]chan struct{}{}, filled: map[string]bool{}, gaveUp: map[string]bool{}, wrong: map[string]bool{}}
 	for _, id := range wrong {
 		c.wrong[id] = true
 	}
@@ -140,7 +141,11 @@ func (c *batchCompleter) Complete(ctx context.Context, target Target, _ EvalSet,
 	c.inFlight[subject]++
 	c.peak[subject] = max(c.peak[subject], c.inFlight[subject])
 	// Later batches fill too; the first full one releases every wait.
-	if c.inFlight[subject] == taskAtOnce && !c.filled[subject] {
+	batch := taskAtOnce
+	if c.fill[subject] > 0 {
+		batch = c.fill[subject]
+	}
+	if c.inFlight[subject] == batch && !c.filled[subject] {
 		c.filled[subject] = true
 		close(c.full[subject])
 	}
@@ -167,42 +172,55 @@ func (c *batchCompleter) Complete(ctx context.Context, target Target, _ EvalSet,
 }
 
 // Asked one at a time, a graded set of 500 items with worked answers outlasts
-// the check's limit on a small GPU: a CPU rehearsal of the right-size
-// demonstration on 29 Nov timed out after 30 minutes and started again for
-// three hours. Each side is asked taskAtOnce items at a time, the reference's
-// every item before the candidate's first, and each score keeps its item's
-// place.
+// the check's limit on a small GPU: a CPU rehearsal on 29 Nov timed out after
+// 30 minutes and started again for three hours. Each side is asked in batches
+// of its own concurrency, 32 for servers InferCrane runs and ClosedAPIAtOnce
+// for a closed API, the reference's every item before the candidate's first,
+// and each score keeps its item's place. Each row records its own side's
+// concurrency.
 func TestCompareGradedAsksEachSideInBatchesInItemOrder(t *testing.T) {
-	set := gradedSet(t, 2*taskAtOnce+5, GradingExactMatch)
-	completer := newBatchCompleter("p3", "p40", "p68")
-	comparison, err := CompareGraded(t.Context(), completer, set, Target{SubjectID: "binding:closed"}, Target{SubjectID: "rev-open"}, nil)
-	if err != nil {
-		t.Fatal(err)
+	for name, reference := range map[string]Target{
+		"current model you serve": {SubjectID: "binding:closed"},
+		"closed API":              {SubjectID: "binding:closed", Dialect: DialectOpenAI, AtOnce: ClosedAPIAtOnce},
+	} {
+		t.Run(name, func(t *testing.T) {
+			set := gradedSet(t, 2*taskAtOnce+5, GradingExactMatch)
+			referenceAtOnce := reference.atOnce()
+			completer := newBatchCompleter(map[string]int{"binding:closed": referenceAtOnce}, "p3", "p40", "p68")
+			comparison, err := CompareGraded(t.Context(), completer, set, reference, Target{SubjectID: "rev-open"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if completer.peak["binding:closed"] != referenceAtOnce || completer.peak["rev-open"] != taskAtOnce {
+				t.Fatalf("requests at once: reference %d (want %d), candidate %d (want %d)", completer.peak["binding:closed"], referenceAtOnce, completer.peak["rev-open"], taskAtOnce)
+			}
+			if len(completer.started) != 2*len(set.Prompts) {
+				t.Fatalf("%d requests for %d items on two sides", len(completer.started), len(set.Prompts))
+			}
+			for index, subject := range completer.started {
+				if want := map[bool]string{true: "binding:closed", false: "rev-open"}[index < len(set.Prompts)]; subject != want {
+					t.Fatalf("request %d went to %s, want %s: the reference answers every item first", index, subject, want)
+				}
+			}
+			for index := range set.Prompts {
+				wantCandidate := 1.0
+				if index == 3 || index == 40 || index == 68 {
+					wantCandidate = 0
+				}
+				if comparison.ReferenceScores[index] != 1 || comparison.CandidateScores[index] != wantCandidate {
+					t.Fatalf("item %d scored reference %v candidate %v", index, comparison.ReferenceScores[index], comparison.CandidateScores[index])
+				}
+			}
+			for side, want := range map[bool]int{true: referenceAtOnce, false: taskAtOnce} {
+				payload := comparison.Payload("support-bot", side, true)
+				if payload.Distribution == nil || payload.Distribution.ItemsAtOnce != want || payload.EvaluatorVersion != GradedEvaluatorVersion {
+					t.Fatalf("reference row %v: the evidence does not record %d items at once: %+v", side, want, payload)
+				}
+			}
+		})
 	}
-	if completer.peak["binding:closed"] != taskAtOnce || completer.peak["rev-open"] != taskAtOnce {
-		t.Fatalf("requests at once: reference %d, candidate %d, want %d each", completer.peak["binding:closed"], completer.peak["rev-open"], taskAtOnce)
-	}
-	if len(completer.started) != 2*len(set.Prompts) {
-		t.Fatalf("%d requests for %d items on two sides", len(completer.started), len(set.Prompts))
-	}
-	for index, subject := range completer.started {
-		if want := map[bool]string{true: "binding:closed", false: "rev-open"}[index < len(set.Prompts)]; subject != want {
-			t.Fatalf("request %d went to %s, want %s: the reference answers every item first", index, subject, want)
-		}
-	}
-	for index := range set.Prompts {
-		wantCandidate := 1.0
-		if index == 3 || index == 40 || index == 68 {
-			wantCandidate = 0
-		}
-		if comparison.ReferenceScores[index] != 1 || comparison.CandidateScores[index] != wantCandidate {
-			t.Fatalf("item %d scored reference %v candidate %v", index, comparison.ReferenceScores[index], comparison.CandidateScores[index])
-		}
-	}
-	for _, payload := range []qualityevidence.Payload{comparison.Payload("support-bot", true, true), comparison.Payload("qwen-opt", false, true)} {
-		if payload.Distribution == nil || payload.Distribution.ItemsAtOnce != taskAtOnce {
-			t.Fatalf("the evidence does not record %d items at once: %+v", taskAtOnce, payload.Distribution)
-		}
+	if GradedEvaluatorVersion == "1" {
+		t.Fatal("asking in batches changed the method and the digest's inputs: version 1 rows asked one at a time")
 	}
 }
 

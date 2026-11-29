@@ -159,6 +159,12 @@ func candidateQuality(campaign domain.OptimizationCampaign, candidate domain.Opt
 	case candidate.FailureCode == optimizationcampaign.FailureQualityReferenceUnanswered:
 		view.State = qualityStateInconclusive
 		view.Reason = "The reference gave no answer text to some prompts within the token limit, so this setup's answers could not be checked. Reasoning does not count as an answer. Use an eval set with a larger max_tokens."
+	case candidate.FailureCode == optimizationcampaign.FailureQualityReferenceRateLimited:
+		view.State = qualityStateInconclusive
+		view.Reason = fmt.Sprintf("The baseline kept answering HTTP 429 (rate limited) after each prompt was retried with its Retry-After, so this setup's answers could not be checked. Raise the baseline's rate limit to allow the check's requests at once (%d for a closed API: the key you connected the endpoint with), then start a new run.", qualitycheck.ClosedAPIAtOnce)
+	case candidate.FailureCode == optimizationcampaign.FailureQualityReferenceCredentialRefused:
+		view.State = qualityStateInconclusive
+		view.Reason = "The baseline refused the check's credential (HTTP 401 or 403), so this setup's answers could not be checked. For a closed API, connect the endpoint again with a key it accepts (--token-env), then start a new run."
 	case candidate.State == optimizationcampaign.CandidateValidating && view.Check == "customer_evidence":
 		view.State = qualityStateWaitingEvidence
 		view.Reason = "Waiting for your signed evaluation of this setup."

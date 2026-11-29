@@ -22,6 +22,19 @@ import (
 // the margin. The candidate is not rejected and cannot be switched to.
 const FailureMigrationQualityInconclusive = "quality_migration_inconclusive"
 
+// A baseline that keeps refusing the graded check ends the candidate failed
+// with one of these codes instead of a retry from the first prompt, which
+// would send the same burst again. The customer changes the rate limit or
+// the credential and starts a new run.
+const (
+	// FailureQualityReferenceRateLimited: the baseline still answered HTTP
+	// 429 after the completer's retries.
+	FailureQualityReferenceRateLimited = "quality_reference_rate_limited"
+	// FailureQualityReferenceCredentialRefused: the baseline answered HTTP
+	// 401 or 403 to the check's credential.
+	FailureQualityReferenceCredentialRefused = "quality_reference_credential_refused"
+)
+
 // ErrClosedAPICredentialUnreadable means the closed API's sealed credential
 // is stored but cannot be opened. The check never asks unauthenticated.
 var ErrClosedAPICredentialUnreadable = errors.New("the closed API's stored credential cannot be opened")
@@ -176,7 +189,8 @@ func (c MigrationQualityCheck) baselineReference(ctx context.Context, campaign d
 			return qualitycheck.Target{}, fmt.Errorf("open the closed API credential: %w", err)
 		}
 	}
-	return qualitycheck.Target{Endpoint: target.URL, APIKey: credential, Model: target.UpstreamModel, SubjectID: qualitycheck.BindingSubject(binding.ID), Dialect: qualitycheck.Dialect(migration.Dialect)}, nil
+	return qualitycheck.Target{Endpoint: target.URL, APIKey: credential, Model: target.UpstreamModel, SubjectID: qualitycheck.BindingSubject(binding.ID), Dialect: qualitycheck.Dialect(migration.Dialect),
+		AtOnce: qualitycheck.ClosedAPIAtOnce}, nil
 }
 
 func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, migration optimizer.MigrationBaseline, baseline domain.MigrationBaseline) (MigrationResult, error) {
@@ -209,7 +223,7 @@ func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domai
 	defer cancel()
 	comparison, err := qualitycheck.CompareGraded(checkCtx, c.Completer, set, reference, candidateArm.qualityTarget(), c.Now)
 	if err != nil {
-		return MigrationResult{}, err
+		return MigrationResult{}, baselineRefusal(err)
 	}
 	referencePayload := comparison.Payload(resolved.Endpoint.Name, true, true)
 	candidatePayload := comparison.Payload(candidate.DeploymentName, false, true)
@@ -236,6 +250,23 @@ func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domai
 		pinned.Deployment = domain.Deployment{ID: baseline.Deployment.ID, ActiveRevisionID: baseline.Deployment.ActiveRevisionID}
 	}
 	return c.recordVerdict(ctx, campaign, candidate, migration, pinned, referenceEnvelope.Digest, evidence, verdict)
+}
+
+// baselineRefusal ends the candidate when the baseline's own requests were
+// refused for a reason another try cannot change: still rate limited after
+// the completer's retries, or a refused credential. Every other failure stays
+// retryable.
+func baselineRefusal(err error) error {
+	if !errors.Is(err, qualitycheck.ErrGradedReference) {
+		return err
+	}
+	switch {
+	case errors.Is(err, qualitycheck.ErrRateLimited):
+		return operations.Permanent(FailureQualityReferenceRateLimited, err)
+	case errors.Is(err, qualitycheck.ErrCredentialRefused):
+		return operations.Permanent(FailureQualityReferenceCredentialRefused, err)
+	}
+	return err
 }
 
 // customerVerdict compares the customer's signed evidence for the candidate
