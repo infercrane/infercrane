@@ -37,6 +37,12 @@ export INFERCRANE_SMOKE_URL="http://127.0.0.1:$port"
 export INFERCRANE_HA_PROJECT="$project-ha"
 export INFERCRANE_RESTORE_PROJECT="$project-restore"
 export INFERCRANE_PRODUCTION_COMPOSE_PROJECT="$project-production"
+# The kind cluster is named exactly $project, so its node containers fall
+# under the prefix too.
+export INFERCRANE_KIND_RUN_ID="${project#infercrane-}"
+# Stages record the volumes their containers mounted before removing them,
+# so the check can see an anonymous volume, which carries no run name.
+export INFERCRANE_DOCKER_VOLUME_LEDGER="$evidence/docker-volumes.txt"
 
 case "$mode" in
 full|ci-container|ci-stack) uses_docker=true ;;
@@ -45,19 +51,36 @@ esac
 
 # On success, failure and interrupt alike: remove this run's containers,
 # networks, volumes and the images it built (--rmi local leaves pulled images
-# and the build cache), then fail if anything under this run's prefix is left.
+# and the build cache), its sub-stages' projects by their exact names (a stage
+# that was killed left its own), then fail if anything of this run is left.
+# Further signals are ignored while it runs, so the check always runs.
 cleanup() {
   status=$?
-  trap - EXIT HUP INT TERM
+  trap - EXIT
+  trap '' HUP INT TERM
+  "$root/scripts/record-docker-volumes.sh" "$project"
   docker compose --file "$root/compose.yaml" --profile test down --rmi local --volumes --remove-orphans >/dev/null 2>&1 || true
-  if [ "$uses_docker" = true ] && ! "$root/scripts/check-docker-leftovers.sh" "$project"; then
-    [ "$status" -ne 0 ] || status=1
+  if [ "$uses_docker" = true ]; then
+    for stage in "$INFERCRANE_HA_PROJECT" "$INFERCRANE_RESTORE_PROJECT"; do
+      "$root/scripts/record-docker-volumes.sh" "$stage" "$stage-restored-control"
+      docker rm -f --volumes "$stage-restored-control" >/dev/null 2>&1 || true
+      docker compose --project-name "$stage" --file "$root/compose.yaml" --file "$root/compose.ha.yaml" down --rmi local --volumes --remove-orphans >/dev/null 2>&1 || true
+    done
+    "$root/scripts/record-docker-volumes.sh" "$INFERCRANE_PRODUCTION_COMPOSE_PROJECT"
+    INFERCRANE_IMAGE=ghcr.io/infercrane/infercrane:test INFERCRANE_URL=https://infercrane.invalid \
+      INFERCRANE_API_KEY=test-only-api-key-at-least-32-characters INFERCRANE_POSTGRES_PASSWORD=test-only-postgres-password \
+      docker compose --project-name "$INFERCRANE_PRODUCTION_COMPOSE_PROJECT" --file "$root/compose.production.yaml" down --volumes --remove-orphans >/dev/null 2>&1 || true
+    if ! "$root/scripts/check-docker-leftovers.sh" "$project" "$INFERCRANE_DOCKER_VOLUME_LEDGER"; then
+      [ "$status" -ne 0 ] || status=1
+    fi
   fi
   rm -rf "$lock"
   exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 130' HUP INT TERM
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 step() {
   name=$1

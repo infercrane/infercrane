@@ -24,13 +24,18 @@ stop_production_stack() {
   INFERCRANE_POSTGRES_PASSWORD=test-only-postgres-password \
     docker compose -p "$production_project" -f "$compose_file" down --volumes --remove-orphans >/dev/null 2>&1 || true
 }
+record_production_volumes() { "$project_root/scripts/record-docker-volumes.sh" "$production_project"; }
 cleanup() {
+  trap '' HUP INT TERM
+  record_production_volumes
   stop_production_stack
   rm -rf "$fixture_aws" "$fixture_gcloud"
   rm -f "$fixture_key" "$fixture_kubeconfig" "$base_rendered" "$runpod_rendered" "$aws_rendered" "$gcp_rendered" "$kubernetes_rendered"
 }
 trap cleanup EXIT
-trap 'exit 130' HUP INT TERM
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 chmod 600 "$fixture_key"
 printf '%s\n' 'test-only-runpod-key' >"$fixture_key"
@@ -69,6 +74,7 @@ tls_active=$(
       sh -eu -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql "host=127.0.0.1 user=infercrane dbname=infercrane sslmode=require" -Atc "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()"'
 )
 [ "$tls_active" = t ] || { echo 'production PostgreSQL connection did not negotiate TLS' >&2; exit 1; }
+record_production_volumes
 stop_production_stack
 if grep -Eq 'fake-vllm|fake-router|runpod-fault-proxy|infercrane-runpod-acceptance-key' "$base_rendered"; then
   echo 'production Compose includes a development or acceptance-only component' >&2

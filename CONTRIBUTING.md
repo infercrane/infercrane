@@ -40,7 +40,10 @@ qualify-rc` only on a clean frozen commit with explicit paid-resource authorizat
 
 PostgreSQL-backed tests run when `INFERCRANE_TEST_DATABASE_URL` is set. `docker compose up -d
 postgres` starts development PostgreSQL, but it is intentionally not exposed on a host port; CI
-provides an isolated test service.
+provides an isolated test service. Locally, `make test-store-local` runs the store tests against a
+throwaway PostgreSQL that it removes with its volume afterwards; pass `STORE_TEST_ARGS='-race
+-count=1 -run TestName ./internal/store'` to run some of them. Remove a PostgreSQL container you
+start by hand with `docker rm -f -v`: without `-v` its data stays behind as an anonymous volume.
 
 ## Release maintainers
 
