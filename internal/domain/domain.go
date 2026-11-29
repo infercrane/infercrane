@@ -1039,6 +1039,52 @@ type ReleaseGuardMonitor struct {
 	Deadline, CreatedAt, UpdatedAt                                     time.Time
 }
 
+// Rollout event types, as deployment_events records them.
+const (
+	RolloutEventPromoted       = "revision_promoted"
+	RolloutEventRejected       = "revision_rejected"
+	RolloutEventRolledBack     = "revision_rolled_back"
+	RolloutEventAutoRolledBack = "revision_auto_rolled_back"
+)
+
+// CampaignActivity is the latest moment, inside a time window, at which one
+// of an optimization run's setups entered a state.
+type CampaignActivity struct {
+	CampaignID string
+	At         time.Time
+}
+
+// RolloutEvent is one recorded rollout decision on a deployment. RevisionID
+// is the revision the decision is about: the one promoted, the one rejected,
+// or the one a rollback took out of service. RestoredRevisionID is the
+// revision a rollback put back; Reason is the recorded reason of a rejection
+// or a rollback.
+type RolloutEvent struct {
+	ID, DeploymentID, DeploymentName, Type string
+	RevisionID, RestoredRevisionID, Reason string
+	CreatedAt                              time.Time
+}
+
+// RevisionRollout is everything recorded about one deployment revision's
+// rollout: the revision row, the latest Release Guard evaluation that judged
+// it as a candidate, the monitor that watched it after promotion, and the
+// rollback that took it out of service. Each pointer is nil when no such row
+// exists.
+type RevisionRollout struct {
+	DeploymentName string
+	// DeploymentDeleted is true once the deployment was asked to be deleted;
+	// its revision rows keep the state they had.
+	DeploymentDeleted bool
+	Revision          DeploymentRevision
+	Evaluation        *ReleaseGuardEvaluation
+	Monitor           *ReleaseGuardMonitor
+	Undone            *RolloutEvent
+	// PromoteErrorCode is the error code of the operation that rolled the
+	// revision out, when Release Guard's watch rejected the revision and
+	// that operation failed. A failed automatic rollback is recorded there.
+	PromoteErrorCode string
+}
+
 type RouterGeneration struct {
 	ID, DeploymentID, OwnerID, Strategy, WorkerSetHash, InternalEndpoint, Status string
 	Generation                                                                   int

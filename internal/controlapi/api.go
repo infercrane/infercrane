@@ -442,7 +442,8 @@ type API struct {
 	// CLISessionUsage records when keys issued by `infercrane login` were
 	// last used on this API. Nil disables the record.
 	CLISessionUsage *CLISessionUsage
-	// Now overrides the clock for CLI sign-in expiry in tests.
+	// Now overrides the clock in tests: CLI sign-in expiry, dataset
+	// registration, and the moment a change report is read.
 	Now func() time.Time
 	// Agents manages InferCrane agents and serves the outbound-only agent
 	// protocol. Nil disables both.
@@ -624,6 +625,7 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/optimization/campaigns/{id}/report", a.auth(authz.Read, a.optimizationCampaignReport))
 	mux.HandleFunc("GET /api/v1/optimization/band-study", a.auth(authz.Read, a.optimizationBandStudy))
 	mux.HandleFunc("GET /api/v1/optimization/proof-report", a.auth(authz.Read, a.optimizationProofReport))
+	mux.HandleFunc("GET /api/v1/changes", a.auth(authz.Read, a.changes))
 	mux.HandleFunc("GET /api/v1/optimization/results", a.auth(authz.Read, a.listResultRecords))
 	mux.HandleFunc("POST /api/v1/optimization/results", a.auth(authz.Deploy, a.importResultRecords))
 	mux.HandleFunc("POST /api/v1/optimization/results/rank", a.auth(authz.Read, a.rankResultSetups))

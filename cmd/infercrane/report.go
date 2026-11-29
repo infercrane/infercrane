@@ -24,11 +24,14 @@ import (
 // checks a saved report offline.
 
 const (
-	reportUsage            = "usage: infercrane report proof RUN [RUN...] [--title TEXT] [--prepared-for NAME] [--output text|json|markdown|html] [--html FILE] [--markdown FILE] | report proof verify FILE [--public-key KEY]"
+	reportUsage            = "usage: infercrane report proof RUN [RUN...] [--title TEXT] [--prepared-for NAME] [--output text|json|markdown|html] [--html FILE] [--markdown FILE] | report proof verify FILE [--public-key KEY] | report changes [--since 24h|7d|TIME] [--until TIME] [--endpoint NAME] [--output text|json]"
 	reportProofVerifyUsage = "usage: infercrane report proof verify FILE [--public-key KEY]"
 )
 
 func reportCommand(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "changes" {
+		return reportChangesCommand(ctx, args[1:])
+	}
 	if len(args) == 0 || args[0] != "proof" {
 		return errors.New(reportUsage)
 	}

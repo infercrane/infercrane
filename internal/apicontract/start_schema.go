@@ -53,7 +53,7 @@ func startSchemas() map[string]any {
 		"StartWorkload": object([]string{"kind", "peak_concurrent_requests", "input_tokens", "output_tokens", "defaults_applied"}, map[string]any{
 			"kind": kind, "peak_concurrent_requests": integer, "input_tokens": integer, "output_tokens": integer,
 			"latency_target": ref("StartLatencyTarget"), "monthly_budget_usd": number,
-			"defaults_applied": map[string]any{"type": "array", "items": text, "description": "Fields the request left out and InferCrane filled with defaults."},
+			"defaults_applied": map[string]any{"type": "array", "items": text, "description": "Fields the request left out and InferCrane filled with defaults: kind, peak_concurrent_requests, input_tokens, output_tokens, and provider when no cloud was named and a setup is suggested: the suggested setup's provider is the cloud InferCrane chose, the compatible cloud with the lowest current listed hourly price for its GPU or, without one, a fixed order, and that cloud may have no price or connection yet."},
 		}),
 		"StartClosedModel": object([]string{"named", "open_equivalent", "next_step", "reason", "docs_path"}, map[string]any{
 			"named": text, "open_equivalent": map[string]any{"type": "string", "const": "unknown", "description": "InferCrane does not guess an open model for a closed one."},
