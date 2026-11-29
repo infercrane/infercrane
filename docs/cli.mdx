@@ -516,6 +516,8 @@ and a result without one makes no claim. Results are private unless imported wit
 ### `report`
 
 ```bash
+infercrane report changes
+infercrane report changes --since 7d --endpoint support-bot --json
 infercrane report proof RUN_A RUN_B --prepared-for "Example Labs" --html proof.html --markdown proof.md
 infercrane report proof RUN_A RUN_B --output json > proof.json
 infercrane report proof verify proof.json --public-key KEY
@@ -526,6 +528,14 @@ latency against your limits, cost per 1M output tokens where the price was recor
 and the saving, stated only when it is verified. `--output` is `text`, `json`, `markdown`, or `html`;
 `--html FILE` and `--markdown FILE` also write the print-ready documents. `verify` checks a report
 saved with `--output json` offline. See [Proof Report](/features/proof-report).
+
+`report changes` prints every change tried on your models in a time window, under its outcome:
+kept, rolling out, passed its Proof but not rolled out, refused, or not known, each with its
+recorded reason and the command that opens its evidence. `--since` takes a length of time (`24h`,
+`7d`) or an RFC 3339 time and `--until` an RFC 3339 time; the default is the last 24 hours.
+`--endpoint NAME` keeps one endpoint's changes; a name that no endpoint has and no change carries
+is an error. `--json` (or `--output json`) prints the control API response. It reads recorded state
+only. See [Change report](/features/change-report).
 
 ### `mcp`
 

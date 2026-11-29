@@ -53,19 +53,41 @@ func Load(ctx context.Context, store Store, tenant, campaignID string, options O
 		guardIDs = append(guardIDs, run.ReleaseGuardEvaluationID)
 		rankingIDs = append(rankingIDs, run.LabEvaluationID)
 	}
-	evidence := Evidence{Campaign: campaign, ManagedCompute: options.ManagedCompute}
-	if evidence.Benchmarks, err = store.BenchmarksByIDs(ctx, tenant, benchmarkIDs); err != nil {
+	var rows Records
+	if rows.Benchmarks, err = store.BenchmarksByIDs(ctx, tenant, benchmarkIDs); err != nil {
 		return Report{}, fmt.Errorf("read campaign benchmarks: %w", err)
 	}
-	if evidence.Quality, err = store.QualityEvidenceByIDs(ctx, tenant, qualityIDs); err != nil {
+	if rows.Quality, err = store.QualityEvidenceByIDs(ctx, tenant, qualityIDs); err != nil {
 		return Report{}, fmt.Errorf("read campaign quality evidence: %w", err)
 	}
-	if evidence.ReleaseGuard, err = store.ReleaseGuardEvaluationsByIDs(ctx, tenant, guardIDs); err != nil {
+	if rows.ReleaseGuard, err = store.ReleaseGuardEvaluationsByIDs(ctx, tenant, guardIDs); err != nil {
 		return Report{}, fmt.Errorf("read campaign Release Guard evidence: %w", err)
 	}
-	if evidence.Rankings, err = store.LabEvaluationsByIDs(ctx, tenant, rankingIDs); err != nil {
+	if rows.Rankings, err = store.LabEvaluationsByIDs(ctx, tenant, rankingIDs); err != nil {
 		return Report{}, fmt.Errorf("read campaign rankings: %w", err)
 	}
+	return LoadCampaign(ctx, store, tenant, campaign, rows, options)
+}
+
+// Records are evidence rows already read by ID for one tenant: the rows a
+// campaign's candidates name, and possibly other campaigns' of the same
+// tenant. The report looks each row up by the ID a candidate recorded and
+// never lists them, so rows it does not name change nothing.
+type Records struct {
+	Benchmarks   map[string]domain.BenchmarkResult
+	Quality      map[string]domain.QualityEvidence
+	ReleaseGuard map[string]domain.ReleaseGuardEvaluation
+	Rankings     map[string]domain.LabEvaluation
+}
+
+// LoadCampaign assembles the report of a campaign that was already read,
+// from evidence rows that were already read by ID. A reader of many
+// campaigns reads their rows in one batch per kind and calls this for each,
+// so every campaign's report is the one Load returns. It still reads what
+// only one campaign has: its replayed traffic and, for a migration, its
+// baseline and verdicts.
+func LoadCampaign(ctx context.Context, store Store, tenant string, campaign domain.OptimizationCampaign, rows Records, options Options) (Report, error) {
+	evidence := Evidence{Campaign: campaign, ManagedCompute: options.ManagedCompute, Benchmarks: rows.Benchmarks, Quality: rows.Quality, ReleaseGuard: rows.ReleaseGuard, Rankings: rows.Rankings}
 	if digest, bound := replayDigest(campaign); bound {
 		if digest == "" {
 			evidence.ReplayReason = "the campaign names no valid replayed-traffic digest"

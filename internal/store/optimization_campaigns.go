@@ -148,16 +148,27 @@ func (s *Store) OptimizationCampaignByIdempotencyKey(ctx context.Context, tenant
 }
 
 func (s *Store) optimizationCampaign(ctx context.Context, predicate string, values ...any) (domain.OptimizationCampaign, error) {
-	var row domain.OptimizationCampaign
-	var cost sql.NullFloat64
-	var expiry, approvedAt, approvedBy, failure, origin sql.NullString
-	var created, updated string
-	query := `SELECT id,tenant_id,idempotency_key,input_digest,model_identity,objective,source,intent,COALESCE(target_deployment_name,''),COALESCE(target_endpoint_name,''),COALESCE(agent_id,''),state,proposal_json::text,max_candidates,approved_max_cost_usd,approval_expires_at,approved_by,approved_at,cancel_requested,failure_code,origin_json::text,created_at,updated_at FROM optimization_campaigns WHERE ` + predicate
-	err := s.QueryRowContext(ctx, query, values...).Scan(&row.ID, &row.TenantID, &row.IdempotencyKey, &row.InputDigest, &row.ModelIdentity, &row.Objective, &row.Source, &row.Intent, &row.TargetDeployment, &row.TargetEndpoint, &row.AgentID, &row.State, &row.ProposalJSON, &row.MaxCandidates, &cost, &expiry, &approvedBy, &approvedAt, &row.CancelRequested, &failure, &origin, &created, &updated)
+	row, err := scanOptimizationCampaign(s.QueryRowContext(ctx, `SELECT `+optimizationCampaignColumns+` FROM optimization_campaigns WHERE `+predicate, values...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, domain.ErrNotFound
 	}
 	if err != nil {
+		return row, err
+	}
+	row.Candidates, err = s.optimizationCandidates(ctx, row.TenantID, row.ID)
+	return row, err
+}
+
+const optimizationCampaignColumns = `id,tenant_id,idempotency_key,input_digest,model_identity,objective,source,intent,COALESCE(target_deployment_name,''),COALESCE(target_endpoint_name,''),COALESCE(agent_id,''),state,proposal_json::text,max_candidates,approved_max_cost_usd,approval_expires_at,approved_by,approved_at,cancel_requested,failure_code,origin_json::text,created_at,updated_at`
+
+// scanOptimizationCampaign reads one campaign row selected with
+// optimizationCampaignColumns, without its candidates.
+func scanOptimizationCampaign(scanner interface{ Scan(...any) error }) (domain.OptimizationCampaign, error) {
+	var row domain.OptimizationCampaign
+	var cost sql.NullFloat64
+	var expiry, approvedAt, approvedBy, failure, origin sql.NullString
+	var created, updated string
+	if err := scanner.Scan(&row.ID, &row.TenantID, &row.IdempotencyKey, &row.InputDigest, &row.ModelIdentity, &row.Objective, &row.Source, &row.Intent, &row.TargetDeployment, &row.TargetEndpoint, &row.AgentID, &row.State, &row.ProposalJSON, &row.MaxCandidates, &cost, &expiry, &approvedBy, &approvedAt, &row.CancelRequested, &failure, &origin, &created, &updated); err != nil {
 		return row, err
 	}
 	if cost.Valid {
@@ -173,8 +184,7 @@ func (s *Store) optimizationCampaign(ctx context.Context, predicate string, valu
 	}
 	row.ApprovedBy, row.FailureCode, row.OriginJSON = approvedBy.String, failure.String, origin.String
 	row.CreatedAt, row.UpdatedAt = parseTime(created), parseTime(updated)
-	row.Candidates, err = s.optimizationCandidates(ctx, row.TenantID, row.ID)
-	return row, err
+	return row, nil
 }
 
 func (s *Store) OptimizationCampaigns(ctx context.Context, tenant string, limit int) ([]domain.OptimizationCampaign, error) {
@@ -208,17 +218,25 @@ func (s *Store) OptimizationCampaigns(ctx context.Context, tenant string, limit 
 	return out, nil
 }
 
+const optimizationCandidateColumns = `id,tenant_id,campaign_id,proposal_candidate_id,rank,state,evidence_state,deployment_spec_json::text,predicted_evidence_json::text,actual_evidence_json::text,COALESCE(deployment_name,''),COALESCE(revision_id,''),COALESCE(benchmark_id,''),COALESCE(quality_evidence_id,''),COALESCE(lab_evaluation_id,''),COALESCE(release_guard_evaluation_id,''),COALESCE(optimized_artifact_id,''),COALESCE(failure_code,''),state_entered_at::text,measurement_progress::text,cost_quote::text,measurement_checkpoint::text,machine_replacements::text,created_at,updated_at`
+
 func (s *Store) optimizationCandidates(ctx context.Context, tenant, campaignID string) ([]domain.OptimizationCandidateRun, error) {
-	rows, err := s.QueryContext(ctx, `SELECT id,tenant_id,campaign_id,proposal_candidate_id,rank,state,evidence_state,deployment_spec_json::text,predicted_evidence_json::text,actual_evidence_json::text,COALESCE(deployment_name,''),COALESCE(revision_id,''),COALESCE(benchmark_id,''),COALESCE(quality_evidence_id,''),COALESCE(lab_evaluation_id,''),COALESCE(release_guard_evaluation_id,''),COALESCE(optimized_artifact_id,''),COALESCE(failure_code,''),state_entered_at::text,measurement_progress::text,cost_quote::text,measurement_checkpoint::text,machine_replacements::text,created_at,updated_at FROM optimization_candidate_runs WHERE tenant_id=? AND campaign_id=? ORDER BY rank`, tenant, campaignID)
+	rows, err := s.QueryContext(ctx, `SELECT `+optimizationCandidateColumns+` FROM optimization_candidate_runs WHERE tenant_id=? AND campaign_id=? ORDER BY rank`, tenant, campaignID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	return scanOptimizationCandidates(rows)
+}
+
+// scanOptimizationCandidates reads candidate rows selected with
+// optimizationCandidateColumns, in the order the query returned them.
+func scanOptimizationCandidates(rows *sql.Rows) ([]domain.OptimizationCandidateRun, error) {
 	var out []domain.OptimizationCandidateRun
 	for rows.Next() {
 		var row domain.OptimizationCandidateRun
 		var created, updated string
-		if err = rows.Scan(&row.ID, &row.TenantID, &row.CampaignID, &row.ProposalCandidateID, &row.Rank, &row.State, &row.EvidenceState, &row.DeploymentSpecJSON, &row.PredictedEvidenceJSON, &row.ActualEvidenceJSON, &row.DeploymentName, &row.RevisionID, &row.BenchmarkID, &row.QualityEvidenceID, &row.LabEvaluationID, &row.ReleaseGuardEvaluationID, &row.OptimizedArtifactID, &row.FailureCode, &row.StateEnteredAtJSON, &row.MeasurementProgressJSON, &row.CostQuoteJSON, &row.MeasurementCheckpointJSON, &row.MachineReplacementsJSON, &created, &updated); err != nil {
+		if err := rows.Scan(&row.ID, &row.TenantID, &row.CampaignID, &row.ProposalCandidateID, &row.Rank, &row.State, &row.EvidenceState, &row.DeploymentSpecJSON, &row.PredictedEvidenceJSON, &row.ActualEvidenceJSON, &row.DeploymentName, &row.RevisionID, &row.BenchmarkID, &row.QualityEvidenceID, &row.LabEvaluationID, &row.ReleaseGuardEvaluationID, &row.OptimizedArtifactID, &row.FailureCode, &row.StateEnteredAtJSON, &row.MeasurementProgressJSON, &row.CostQuoteJSON, &row.MeasurementCheckpointJSON, &row.MachineReplacementsJSON, &created, &updated); err != nil {
 			return nil, err
 		}
 		row.CreatedAt, row.UpdatedAt = parseTime(created), parseTime(updated)
