@@ -156,6 +156,33 @@ func TestALoadReadsTheVerdictsWhateverTheBaseline(t *testing.T) {
 	}
 }
 
+// A migration run that qualified a setup and was then cleaned up recovers its
+// winner from the recorded verdict (decidedBeforeCleanup). With the verdicts
+// unread, the report states no outcome, never "No setup qualified", and says it
+// is not ready; once they are read, it shows the recorded winner.
+func TestACleanedMigrationRunStatesNoOutcomeWithoutItsVerdicts(t *testing.T) {
+	t.Parallel()
+	evidence := func(unread bool) Evidence {
+		f := cleanedFixture("winner")
+		f.arms[1].failure = "approval_expired_before_activation"
+		e := f.evidence()
+		e.CurrentAPI = &CurrentAPIEvidence{Endpoint: "support-bot", Binding: "primary", BindingID: "binding-1", Now: time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC), VerdictsUnread: unread,
+			Verdicts: []domain.MigrationQualityVerdict{{ID: "verdict-1", CandidateRunID: "winner", BindingID: "binding-1", RevisionID: "rev-winner", Verdict: releaseguard.QualityPass, Code: "quality_within_policy", MarginPercent: 5}}}
+		if unread {
+			e.CurrentAPI.Verdicts = nil
+		}
+		return e
+	}
+	unread := Assemble(evidence(true))
+	if unread.Outcome.Kind != OutcomeUnknown || !strings.Contains(unread.Outcome.Headline, "Not known: the verdicts could not be read") || strings.Contains(unread.Outcome.Headline, "No setup qualified") || !unread.VerdictsUnread() {
+		t.Fatalf("unread verdicts stated an outcome: %+v (not ready %v)", unread.Outcome, unread.VerdictsUnread())
+	}
+	read := Assemble(evidence(false))
+	if read.Outcome.Kind != OutcomeWinnerSelected || read.Outcome.WinnerCandidateID != "winner" || read.VerdictsUnread() {
+		t.Fatalf("the recorded winner was not recovered once the verdicts were read: %+v", read.Outcome)
+	}
+}
+
 func rateCard() *apibaseline.RateCard {
 	input, cached, output := int64(2_000_000), int64(500_000), int64(8_000_000)
 	return &apibaseline.RateCard{ID: "card-1", Authority: apibaseline.AuthorityListPrice, Pricing: modelapicatalog.Pricing{Currency: "USD", InputMicrousdPerMillion: &input, CachedInputMicrousdPerMillion: &cached, OutputMicrousdPerMillion: &output}, Source: "https://openai.com/api/pricing", ValidUntil: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)}

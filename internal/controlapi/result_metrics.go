@@ -101,8 +101,10 @@ func (c *ResultReports) apply(ctx context.Context, store optimizationreport.Stor
 			}
 			reads++
 			report, err := optimizationreport.Load(ctx, store, tenant, campaign.ID, options)
-			if err != nil {
-				// Unknown stays unknown; a later scrape tries again.
+			if err != nil || report.VerdictsUnread() {
+				// Unknown stays unknown and is not cached: a finished run keeps
+				// its UpdatedAt, so a cached unknown would stick. A later
+				// scrape tries again.
 				continue
 			}
 			summary = summarizeReport(report)

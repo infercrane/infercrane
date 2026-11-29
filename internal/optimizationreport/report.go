@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -44,6 +45,10 @@ const (
 	OutcomeNoWinner       = "no_winner"
 	OutcomeInProgress     = "in_progress"
 	OutcomeCancelled      = "cancelled"
+	// OutcomeUnknown is a finished migration run whose winner depends on
+	// verdicts that could not be read: no outcome is stated until a later
+	// read has them.
+	OutcomeUnknown = "unknown"
 
 	DecisionImproved     = "improved"
 	DecisionRegressed    = "regressed"
@@ -119,6 +124,9 @@ type Report struct {
 	// ReportDigest must stay the last field: Verify recomputes it from the
 	// report's JSON bytes, where it is the last member.
 	ReportDigest string `json:"report_digest"`
+	// verdictsUnread is set when a migration run's verdicts could not be read
+	// (VerdictsUnread).
+	verdictsUnread bool
 }
 
 // Outcome is the decision in plain words.
@@ -468,7 +476,8 @@ func Assemble(e Evidence) Report {
 		report.Banner = CPUBanner
 	}
 
-	report.Outcome = outcome(campaign, baseline, winner, report.Finished)
+	report.verdictsUnread = e.CurrentAPI != nil && e.CurrentAPI.VerdictsUnread
+	report.Outcome = outcome(campaign, baseline, winner, report.Finished, report.verdictsUnread && campaignJudged(campaign))
 	kind := report.Outcome.Kind
 	report.Metrics = metrics(kind, baseline, winner, report.SimulatedAccelerator, usefulMeasured(objectiveMetric.Name, baseline, winner))
 	report.Quality = quality(campaign, kind, baseline, winner, e)
@@ -626,6 +635,10 @@ func decidedBeforeCleanup(campaign domain.OptimizationCampaign, arms map[string]
 // releasedWithoutFailure are the failure codes a qualified candidate gets when
 // it is let go without any gate failing it: none when the operator cancelled
 // the run, its approval ending before activation, or execution cancellation.
+// ErrVerdictsUnread means a migration run's verdicts could not be read, so a
+// document that must state a final outcome is not assembled.
+var ErrVerdictsUnread = errors.New("the run's migration verdicts could not be read")
+
 var releasedWithoutFailure = map[string]bool{"": true, "approval_expired_before_activation": true, "execution_cancelled": true}
 
 func qualifiedBeforeCleanup(campaign domain.OptimizationCampaign, run domain.OptimizationCandidateRun, current *arm, e Evidence) bool {
@@ -685,7 +698,26 @@ func released(campaign domain.OptimizationCampaign, winner *arm) string {
 	}
 }
 
-func outcome(campaign domain.OptimizationCampaign, baseline, winner *arm, done bool) Outcome {
+// VerdictsUnread reports a migration run whose verdicts could not be read: its
+// quality and, for a finished run without a live winner, its outcome are not
+// known. Nothing should cache, store or send such a report as final; a later
+// read tries again.
+func (r Report) VerdictsUnread() bool { return r.verdictsUnread }
+
+// campaignJudged reports whether any candidate's check ended with evidence,
+// the only candidates a verdict can qualify.
+func campaignJudged(campaign domain.OptimizationCampaign) bool {
+	for _, run := range campaign.Candidates {
+		if run.QualityEvidenceID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// outcome states what the run decided. verdictsUnknown is set when a
+// finished run's winner would depend on verdicts that could not be read.
+func outcome(campaign domain.OptimizationCampaign, baseline, winner *arm, done, verdictsUnknown bool) Outcome {
 	result := Outcome{}
 	if baseline != nil {
 		result.BaselineCandidateID, result.BaselineLabel = baseline.run.ID, label(baseline)
@@ -699,6 +731,8 @@ func outcome(campaign domain.OptimizationCampaign, baseline, winner *arm, done b
 		result.Kind = OutcomeCancelled
 	case winner == nil && !done:
 		result.Kind = OutcomeInProgress
+	case winner == nil && verdictsUnknown:
+		result.Kind = OutcomeUnknown
 	case winner == nil:
 		result.Kind = OutcomeNoWinner
 	case baseline != nil && winner.run.ID == baseline.run.ID:
@@ -1705,6 +1739,8 @@ func headline(report Report, released string) string {
 		return "Still measuring. The result appears when the campaign finishes."
 	case OutcomeNoWinner:
 		return "No setup qualified. Nothing changes in production."
+	case OutcomeUnknown:
+		return "Not known: the verdicts could not be read, so whether a setup qualified is not known. Reading the report again tries again."
 	case OutcomeBaselineKept:
 		if servedBaseline(report) {
 			return "No setup of the new model beat its starting setup by more than the measurement noise."

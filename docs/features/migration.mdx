@@ -162,7 +162,10 @@ The report's answer check for each setup, its headline answer quality, and the s
 result follow the same verdict, and the score alone never decides any of them. An UNKNOWN never
 supports a technique claim. The report reads the verdicts even when the baseline no longer
 resolves. When the verdicts cannot be read, each of these says not known: the verdicts could not be
-read, and the report still loads. Graded by InferCrane, the step shows the setup's share of graded
+read, and the report still loads. A finished run whose winner depends on those verdicts then has the
+outcome `unknown`, never "No setup qualified", until a later read has them. Nothing keeps or sends
+that report as final: the result metrics and the run's notifications wait for a later read, and the
+Proof Report is not assembled (HTTP 503). Graded by InferCrane, the step shows the setup's share of graded
 prompts right; with your own evaluator, its score. The answer check's agreement limits (watch above
 5% different, block above 10%) do not apply to a migration.
 

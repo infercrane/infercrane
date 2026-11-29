@@ -63,6 +63,11 @@ func Load(ctx context.Context, store optimizationreport.Store, tenant string, re
 		if err != nil {
 			return Report{}, err
 		}
+		if report.VerdictsUnread() {
+			// A signed proof states final outcomes; it is not assembled from
+			// verdicts that could not be read.
+			return Report{}, fmt.Errorf("run %s: %w", id, optimizationreport.ErrVerdictsUnread)
+		}
 		campaign, err := store.OptimizationCampaign(ctx, tenant, id)
 		if err != nil {
 			return Report{}, err
