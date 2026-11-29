@@ -22,6 +22,23 @@ import (
 // the margin. The candidate is not rejected and cannot be switched to.
 const FailureMigrationQualityInconclusive = "quality_migration_inconclusive"
 
+// A closed API that keeps refusing the graded check ends the candidate failed
+// with one of these codes instead of a retry from the first prompt, which
+// would send the same burst again. The customer changes the key's rate limit
+// or the key, or waits for the limit to reset, and starts a new run. An
+// open-model baseline's own replica refusing stays retryable.
+const (
+	// FailureQualityReferenceRateLimited: the closed API still answered HTTP
+	// 429 after the completer's retries were spent.
+	FailureQualityReferenceRateLimited = "quality_reference_rate_limited"
+	// FailureQualityReferenceRateLimitWait: the closed API answered HTTP 429
+	// asking for a longer wait than the check waits; nothing was retried.
+	FailureQualityReferenceRateLimitWait = "quality_reference_rate_limit_wait"
+	// FailureQualityReferenceCredentialRefused: the closed API answered HTTP
+	// 401 or 403 to the stored key.
+	FailureQualityReferenceCredentialRefused = "quality_reference_credential_refused"
+)
+
 // ErrClosedAPICredentialUnreadable means the closed API's sealed credential
 // is stored but cannot be opened. The check never asks unauthenticated.
 var ErrClosedAPICredentialUnreadable = errors.New("the closed API's stored credential cannot be opened")
@@ -176,7 +193,8 @@ func (c MigrationQualityCheck) baselineReference(ctx context.Context, campaign d
 			return qualitycheck.Target{}, fmt.Errorf("open the closed API credential: %w", err)
 		}
 	}
-	return qualitycheck.Target{Endpoint: target.URL, APIKey: credential, Model: target.UpstreamModel, SubjectID: qualitycheck.BindingSubject(binding.ID), Dialect: qualitycheck.Dialect(migration.Dialect)}, nil
+	return qualitycheck.Target{Endpoint: target.URL, APIKey: credential, Model: target.UpstreamModel, SubjectID: qualitycheck.BindingSubject(binding.ID), Dialect: qualitycheck.Dialect(migration.Dialect),
+		AtOnce: qualitycheck.ClosedAPIAtOnce}, nil
 }
 
 func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, migration optimizer.MigrationBaseline, baseline domain.MigrationBaseline) (MigrationResult, error) {
@@ -204,15 +222,12 @@ func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domai
 	if err != nil {
 		return MigrationResult{}, fmt.Errorf("candidate: %w", err)
 	}
-	deadline := c.now().Add(maxQualityCheckDuration)
-	if campaign.ApprovalExpiresAt != nil && campaign.ApprovalExpiresAt.Before(deadline) {
-		deadline = *campaign.ApprovalExpiresAt
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, time.Until(deadline))
+	// The built-in check's limits: a task set's worked answers get longer.
+	checkCtx, cancel := (BuiltinQualityCheck{Now: c.Now}).checkContext(ctx, campaign, set)
 	defer cancel()
 	comparison, err := qualitycheck.CompareGraded(checkCtx, c.Completer, set, reference, candidateArm.qualityTarget(), c.Now)
 	if err != nil {
-		return MigrationResult{}, err
+		return MigrationResult{}, baselineRefusal(err, binding)
 	}
 	referencePayload := comparison.Payload(resolved.Endpoint.Name, true, true)
 	candidatePayload := comparison.Payload(candidate.DeploymentName, false, true)
@@ -239,6 +254,27 @@ func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domai
 		pinned.Deployment = domain.Deployment{ID: baseline.Deployment.ID, ActiveRevisionID: baseline.Deployment.ActiveRevisionID}
 	}
 	return c.recordVerdict(ctx, campaign, candidate, migration, pinned, referenceEnvelope.Digest, evidence, verdict)
+}
+
+// baselineRefusal ends the candidate when a closed API refused the check's
+// own requests for a reason another try from the first prompt cannot change:
+// still rate limited after the completer's retries, a longer wait asked than
+// the check waits, or a refused key. Every other failure stays retryable, and
+// so does any refusal from an open-model baseline's own replica, which the
+// customer fixes in neither of those ways.
+func baselineRefusal(err error, binding domain.BackendBinding) error {
+	if binding.Kind == "deployment" || !errors.Is(err, qualitycheck.ErrGradedReference) {
+		return err
+	}
+	switch {
+	case errors.Is(err, qualitycheck.ErrRateLimited):
+		return operations.Permanent(FailureQualityReferenceRateLimited, err)
+	case errors.Is(err, qualitycheck.ErrRetryAfterTooLong):
+		return operations.Permanent(FailureQualityReferenceRateLimitWait, err)
+	case errors.Is(err, qualitycheck.ErrCredentialRefused):
+		return operations.Permanent(FailureQualityReferenceCredentialRefused, err)
+	}
+	return err
 }
 
 // customerVerdict compares the customer's signed evidence for the candidate
