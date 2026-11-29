@@ -274,9 +274,13 @@ The endpoint's read says so. When its active plan cites a PASS (a canary or a pr
 `infercrane endpoint inspect` prints a warning to stderr for either case and leaves its JSON
 unchanged. A plan that cites no verdict, after a rollback or finish or outside a migration, gets
 neither field. A control plane older than these fields omits both, which says nothing either way.
-No current path records such a verdict once a canary or primary has landed: the run's quality step
-records verdicts only while a setup is validating, and activation needs it qualified. The fields
-are for a fault in that order, and for any later path that judges a promoted setup again.
+Through `optimize activate` such a verdict is not recorded once a canary or primary has landed: the
+run's quality step records verdicts only while a setup is validating, and `optimize activate` needs
+the setup qualified. A canary taken by hand (`infercrane migrate canary --verdict`) does not check
+the setup's state. On a closed-API baseline you can take it right after the graded PASS; if that
+setup's validating step is then lost and run again with your own evaluation attached, a second
+verdict is recorded after the canary landed. The fields show that case, and any later path that
+judges a promoted setup again.
 
 A plan that routes between a closed API and an open model never passes the usual same-model check;
 a migration plan cites its signed verdict instead, and only for the endpoint, binding, and revision

@@ -467,7 +467,7 @@ func shortValue(value string) string {
 // PASS holds, and for a plan that cites none.
 func activePlanPassWarning(endpoint string, response map[string]any) string {
 	if by, ok := response["active_plan_pass_superseded_by"].(map[string]any); ok {
-		return fmt.Sprintf("the active plan serves on a PASS (%s) that a later verdict replaced: %v %v (%v). Roll back (infercrane migrate rollback %s), or run a new Proof.",
+		return fmt.Sprintf("the active plan serves on a PASS (%s) that is superseded by another verdict for the same run and revision that is not a PASS: %v %v (%v). Roll back (infercrane migrate rollback %s), or run a new Proof.",
 			nestedString(response, "active_plan", "migration_verdict_id"), by["verdict"], by["code"], by["verdict_id"], endpoint)
 	}
 	if read, ok := response["active_plan_pass_read"].(bool); ok && !read {
