@@ -188,6 +188,13 @@ prompts right; with your own evaluator, its score. The answer check's agreement 
 
 Anything missing stays in the report's `unknown` list with the reason.
 
+The run itself (`GET /api/v1/optimization/campaigns/{id}`, and each run in the list) says what it is
+compared with in `migration.baseline_kind`: `closed_api`, or `deployment` for an
+[open model you already serve](#migrate-from-an-open-model-you-already-serve). The kind is recorded
+when the run is created. A run created before it was recorded reads `unknown`, and so does one
+created by an older control plane during a rolling upgrade; it is not read from the binding the run
+names, which may have changed since.
+
 ## 5. Switch in stages
 
 ```bash
@@ -209,14 +216,33 @@ The canary interleaves: at 5% it sends one request in every 20 to your deploymen
 run of requests.
 
 Steps land one at a time. When two steps are taken on an endpoint at once, one takes effect and the
-other is refused with 409 Conflict and changes nothing: read the endpoint and decide again. A step
-whose plan the endpoint already serves, such as the same canary twice, is refused the same way. An
-activation retried after its canary landed finds that canary serving and is done.
+other is refused with 409 Conflict, code `migration_plan_changed`, and changes nothing: read the
+endpoint and decide again. A step whose plan the endpoint already serves, such as the same canary
+twice, is refused with 409 Conflict too. An activation retried after its canary landed finds that
+canary serving and is done.
+
+A client that shows the endpoint before a step is taken, such as a dashboard page, can send the plan
+it showed as `expected_plan_id` on `POST /api/v1/endpoints/{name}/migration` (the endpoint's
+`active_serving_plan_id`). If the endpoint serves another plan by then, the step is refused with
+`migration_plan_changed` and nothing changes. The step holds the endpoint's lock when it stages and
+activates its plan, and refuses there too if the plan changed after it was read.
+
+What the field guarantees is the stage: a page rendered at another stage, such as primary, cannot
+act on a canary. Plans are reused by their content, so the same stage reached again has the same
+plan id: after a rollback and a canary on the same verdict and share, a page rendered on the first
+canary is accepted, since it described the same step. The field does not cover the models'
+readiness. The current model can stop serving after the page rendered, so an abandon from a canary
+can still leave the new model serving alone, as the abandon step describes. The field is optional,
+and sent empty it is refused (422); the CLI does not send it. A control plane older than the field
+refuses it as an unknown field (400).
 
 A PASS holds only while no BLOCK or UNKNOWN for the same setup and revision is recorded at the same
 time or later, for example from your own evaluation attached afterwards. Such a verdict supersedes
 the PASS: a canary or primary step that cites it is refused with `migration_verdict_superseded`,
-naming that verdict, and nothing changes. Two verdicts recorded at the same instant cannot be
+naming that verdict, and nothing changes. That reason is on Release Guard's evaluation, in the 409
+body `{"migration": {"activated": false, "evaluation": ...}}`, like any guard refusal; the step's
+own error codes (`migration_plan_changed`, `migration_abandon_would_commit`) come as the 409
+error's `code`. Two verdicts recorded at the same instant cannot be
 ordered, so the PASS does not hold. A PASS recorded after the BLOCK or UNKNOWN holds; cite that one
 (`infercrane migrate verdicts RUN`), since the older PASS stays superseded. A verdict that lands
 between Release Guard's check and the switch is found under the endpoint's lock, and the step is
@@ -304,8 +330,9 @@ Everything above applies, with these differences:
   - A canary with the current model down, and Release Guard refusing primary: rollback is refused
     while the current model cannot serve. `infercrane migrate abandon ENDPOINT` leaves the new model
     serving alone on its PASS verdict. Once the current model is ready again, abandon rolls back
-    instead. From primary, abandon is refused while the current model is down: choose `finish`, or
-    start the current model and roll back.
+    instead. From primary, abandon is refused while the current model is down
+    (`migration_abandon_would_commit`, 409 Conflict, nothing changes): choose `finish`, or start the
+    current model and roll back.
   - The current model down, and the new model now on a revision the verdict did not judge: every
     step is refused, and traffic stays on that revision. A new Proof needs the current model
     serving, so the exits are: start the current model again and roll back; put the judged revision

@@ -146,8 +146,8 @@ func (f *fakeMigrationStore) MigrationBaselineAnswers(_ context.Context, tenant,
 	return !f.noReadyReplica, f.readyErr
 }
 
-func (f *fakeMigrationStore) StageMigration(_ context.Context, tenant, endpoint, step, verdict string, canary int, window time.Duration) (store.MigrationStage, error) {
-	f.stagedWith = append(f.stagedWith, fmt.Sprintf("%s/%s/%s/%s/%d/%s", tenant, endpoint, step, verdict, canary, window))
+func (f *fakeMigrationStore) StageMigration(_ context.Context, tenant, endpoint, step, verdict string, canary int, window time.Duration, expectedPlan string) (store.MigrationStage, error) {
+	f.stagedWith = append(f.stagedWith, fmt.Sprintf("%s/%s/%s/%s/%d/%s/%s", tenant, endpoint, step, verdict, canary, window, expectedPlan))
 	return f.stage, f.stageErr
 }
 
@@ -202,8 +202,8 @@ func TestMigrationStepNeedsAVerdictAndReportsGuardRefusal(t *testing.T) {
 		t.Fatalf("canary without a verdict status=%d", response.Code)
 	}
 	proofStore.stage = store.MigrationStage{Step: "canary", Activated: true, Plan: domain.ServingPlan{ID: "plan-2", RoutingPolicy: "weighted", MigrationVerdictID: "verdict-1"}, Evaluation: domain.EndpointReleaseGuardEvaluation{Decision: "PASS", ReasonCodesJSON: `["migration_canary_admitted_on_quality_verdict"]`}}
-	response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"canary","verdict_id":"verdict-1","canary_basis_points":250}`)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"migration_verdict_id":"verdict-1"`) || proofStore.stagedWith[0] != "tenant-a/support-bot/canary/verdict-1/250/1h0m0s" {
+	response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"canary","verdict_id":"verdict-1","canary_basis_points":250,"expected_plan_id":" plan-1 "}`)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"migration_verdict_id":"verdict-1"`) || proofStore.stagedWith[0] != "tenant-a/support-bot/canary/verdict-1/250/1h0m0s/plan-1" {
 		t.Fatalf("canary status=%d body=%s staged=%v", response.Code, response.Body.String(), proofStore.stagedWith)
 	}
 	proofStore.stage = store.MigrationStage{Step: "primary", Evaluation: domain.EndpointReleaseGuardEvaluation{Decision: "REJECT", ReasonCodesJSON: `["ttft_regression"]`}}
@@ -221,8 +221,32 @@ func TestMigrationStepNeedsAVerdictAndReportsGuardRefusal(t *testing.T) {
 	}
 	proofStore.stageErr = nil
 	proofStore.stage = store.MigrationStage{Step: "finish", Activated: true}
-	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"finish"}`); response.Code != http.StatusOK || proofStore.stagedWith[len(proofStore.stagedWith)-1] != "tenant-a/support-bot/finish//0/1h0m0s" {
+	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"finish"}`); response.Code != http.StatusOK || proofStore.stagedWith[len(proofStore.stagedWith)-1] != "tenant-a/support-bot/finish//0/1h0m0s/" {
 		t.Fatalf("finish status=%d body=%s staged=%v", response.Code, response.Body.String(), proofStore.stagedWith)
+	}
+}
+
+// A step refused before it changed anything carries a code a client can act
+// on: the endpoint serves another plan than the caller decided from (or
+// another step landed first), or abandon from primary would commit to the new
+// model. Other refusals stay a plain conflict.
+func TestMigrationStepRefusalsCarryTheirCode(t *testing.T) {
+	proofStore, handler := migrationAPI(t)
+	for code, err := range map[string]error{
+		"migration_plan_changed":         fmt.Errorf("%w: %w: the endpoint no longer serves the plan this step was taken from", domain.ErrConflict, domain.ErrMigrationPlanChanged),
+		"migration_abandon_would_commit": fmt.Errorf("%w: %w; run infercrane migrate finish support-bot", domain.ErrConflict, domain.ErrMigrationAbandonWouldCommit),
+		"conflict":                       fmt.Errorf("%w: the endpoint is not on a migration plan", domain.ErrConflict),
+	} {
+		proofStore.stageErr = err
+		response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"abandon","expected_plan_id":"plan-1"}`)
+		var body struct {
+			Error struct {
+				Code, Category, Message string
+			} `json:"error"`
+		}
+		if decodeErr := json.Unmarshal(response.Body.Bytes(), &body); decodeErr != nil || response.Code != http.StatusConflict || body.Error.Code != code || body.Error.Category != "conflict" || body.Error.Message != err.Error() {
+			t.Fatalf("%s: status=%d body=%s", code, response.Code, response.Body.String())
+		}
 	}
 }
 
@@ -328,13 +352,24 @@ func TestMigrationCampaignChecksItsBaselineBeforeItIsStored(t *testing.T) {
 		request.Migration = &migration
 		test.edit(proofStore, &request)
 		response := httptest.NewRecorder()
-		ok := (API{Store: proofStore}).validMigrationCampaign(response, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.Background()), "tenant-a", request)
+		kind, ok := (API{Store: proofStore}).validMigrationCampaign(response, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.Background()), "tenant-a", request)
 		var body struct {
 			Error struct{ Code string } `json:"error"`
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
 		if ok != (test.code == "") || body.Error.Code != test.code {
 			t.Fatalf("%s: ok=%v code=%q body=%s", name, ok, body.Error.Code, response.Body.String())
+		}
+		// An accepted baseline returns the kind the campaign records.
+		wantKind := ""
+		if ok {
+			wantKind = domain.MigrationBaselineClosedAPI
+			if request.Migration.Binding == "qwen-32b" {
+				wantKind = domain.MigrationBaselineDeployment
+			}
+		}
+		if kind != wantKind {
+			t.Fatalf("%s: baseline kind %q, want %q", name, kind, wantKind)
 		}
 	}
 }
@@ -372,5 +407,54 @@ func TestTheGuardRouteAnswersAnUnreadableMigrationWith500(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "connection reset") {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+// A migration campaign's response says which kind of baseline it is compared
+// with, as recorded when it was created. One created before the kind was
+// recorded reads unknown, not a guess from the binding it names, which may
+// have changed since. Other campaigns carry no migration.
+func TestMigrationCampaignStatesItsRecordedBaselineKind(t *testing.T) {
+	stored, err := json.Marshal(optimizer.Proposal{Input: optimizer.Request{Migration: &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "qwen-32b", Dialect: optimizer.MigrationDialectOpenAICompatible, MaxQualityRegressionPercent: 5}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for recorded, want := range map[string]string{domain.MigrationBaselineDeployment: "deployment", domain.MigrationBaselineClosedAPI: "closed_api", "": "unknown"} {
+		encoded, err := json.Marshal(optimizationCampaignResponse(domain.OptimizationCampaign{ProposalJSON: string(stored), MigrationBaselineKind: recorded}, campaignQualityInputs{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Migration map[string]any `json:"migration"`
+		}
+		if err = json.Unmarshal(encoded, &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Migration["baseline_kind"] != want || body.Migration["endpoint"] != "support-bot" || body.Migration["binding"] != "qwen-32b" || body.Migration["dialect"] != "openai-compatible" || body.Migration["max_quality_regression_percent"] != 5.0 || len(body.Migration) != 5 {
+			t.Fatalf("recorded %q: migration %v, want baseline_kind %q", recorded, body.Migration, want)
+		}
+	}
+	plain, err := json.Marshal(optimizationCampaignResponse(domain.OptimizationCampaign{ProposalJSON: `{"schema_version":"infercrane.optimizer.proposal/v1"}`, MigrationBaselineKind: domain.MigrationBaselineDeployment}, campaignQualityInputs{}))
+	if err != nil || strings.Contains(string(plain), `"migration"`) || strings.Contains(string(plain), "baseline_kind") {
+		t.Fatalf("a campaign without a migration: %s %v", plain, err)
+	}
+}
+
+// expected_plan_id, when sent, names a plan: an empty or blank value is
+// refused rather than read as absent, and so is one over 255 characters,
+// without echoing it. Nothing reaches the store.
+func TestAStepsExpectedPlanMustNameAPlan(t *testing.T) {
+	proofStore, handler := migrationAPI(t)
+	long := strings.Repeat("p", 256)
+	for name, value := range map[string]string{"empty": `""`, "blank": `"   "`, "too long": `"` + long + `"`} {
+		before := len(proofStore.stagedWith)
+		response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"rollback","expected_plan_id":`+value+`}`)
+		if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), "validation_failed") || strings.Contains(response.Body.String(), long) || len(proofStore.stagedWith) != before {
+			t.Errorf("%s: status=%d body=%s staged=%v", name, response.Code, response.Body.String(), proofStore.stagedWith[before:])
+		}
+	}
+	proofStore.stage = store.MigrationStage{Step: "rollback", Activated: true}
+	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"rollback"}`); response.Code != http.StatusOK || proofStore.stagedWith[len(proofStore.stagedWith)-1] != "tenant-a/support-bot/rollback//0/1h0m0s/" {
+		t.Fatalf("without the field: status=%d staged=%v", response.Code, proofStore.stagedWith)
 	}
 }
