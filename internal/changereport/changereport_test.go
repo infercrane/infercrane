@@ -328,7 +328,7 @@ func TestMissingEvidenceReadsNotKnownNeverKept(t *testing.T) {
 }
 
 // A migration setup reads kept or passed only when the signed verdict
-// recorded for its run and revision says PASS or WATCH.
+// recorded for its run and revision says PASS.
 func TestMigrationSetupFollowsItsRecordedVerdict(t *testing.T) {
 	build := func(state string, entered map[string]float64) *fakeStore {
 		return newStore(t, run{id: "run-m", intent: optimizationcampaign.IntentNewEndpoint, state: optimizationcampaign.CampaignQualified, updated: 2,
@@ -350,7 +350,7 @@ func TestMigrationSetupFollowsItsRecordedVerdict(t *testing.T) {
 		if state == optimizationcampaign.CandidatePromoted {
 			entered = promoted
 		}
-		for value, want := range map[string]string{"": OutcomeNotKnown, "UNKNOWN": OutcomeNotKnown, "BLOCK": OutcomeRefused} {
+		for value, want := range map[string]string{"": OutcomeNotKnown, "UNKNOWN": OutcomeNotKnown, "WATCH": OutcomeNotKnown, "BLOCK": OutcomeRefused} {
 			store := build(state, entered)
 			if value != "" {
 				store.verdicts["run-m"] = verdict(value)

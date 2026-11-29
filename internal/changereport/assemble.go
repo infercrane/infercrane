@@ -397,7 +397,7 @@ func migrationVerdict(run RunRecords, result optimizationreport.CandidateResult,
 		return OutcomeNotKnown, unknown, false
 	}
 	switch strings.ToUpper(strings.TrimSpace(verdict.Verdict)) {
-	case releaseguard.QualityPass, releaseguard.QualityWatch:
+	case releaseguard.QualityPass:
 		return "", Reason{}, true
 	case releaseguard.QualityBlock:
 		blocked := Reason{Code: "migration_verdict_block", Text: "Its signed verdict against the baseline is BLOCK: its answers did not hold.", Detail: unknown.Detail}
