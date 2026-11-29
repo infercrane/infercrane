@@ -32,12 +32,32 @@ fi
 export COMPOSE_PROJECT_NAME="$project"
 export INFERCRANE_DEV_PORT="$port"
 export INFERCRANE_SMOKE_URL="http://127.0.0.1:$port"
+# Every Docker project this run starts is named under its own prefix, so the
+# run removes exactly what it created and never another run's resources.
+export INFERCRANE_HA_PROJECT="$project-ha"
+export INFERCRANE_RESTORE_PROJECT="$project-restore"
+export INFERCRANE_PRODUCTION_COMPOSE_PROJECT="$project-production"
 
+case "$mode" in
+full|ci-container|ci-stack) uses_docker=true ;;
+*) uses_docker=false ;;
+esac
+
+# On success, failure and interrupt alike: remove this run's containers,
+# networks, volumes and the images it built (--rmi local leaves pulled images
+# and the build cache), then fail if anything under this run's prefix is left.
 cleanup() {
-  docker compose --profile test down --volumes --remove-orphans >/dev/null 2>&1 || true
+  status=$?
+  trap - EXIT HUP INT TERM
+  docker compose --file "$root/compose.yaml" --profile test down --rmi local --volumes --remove-orphans >/dev/null 2>&1 || true
+  if [ "$uses_docker" = true ] && ! "$root/scripts/check-docker-leftovers.sh" "$project"; then
+    [ "$status" -ne 0 ] || status=1
+  fi
   rm -rf "$lock"
+  exit "$status"
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
 
 step() {
   name=$1

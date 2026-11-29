@@ -16,7 +16,7 @@ runpod_rendered=$(mktemp)
 aws_rendered=$(mktemp)
 gcp_rendered=$(mktemp)
 kubernetes_rendered=$(mktemp)
-production_project="infercrane-production-compose-test-$$"
+production_project=${INFERCRANE_PRODUCTION_COMPOSE_PROJECT:-"infercrane-production-compose-test-$$"}
 stop_production_stack() {
   INFERCRANE_IMAGE=ghcr.io/infercrane/infercrane:test \
   INFERCRANE_URL=https://infercrane.invalid \
@@ -30,6 +30,7 @@ cleanup() {
   rm -f "$fixture_key" "$fixture_kubeconfig" "$base_rendered" "$runpod_rendered" "$aws_rendered" "$gcp_rendered" "$kubernetes_rendered"
 }
 trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
 
 chmod 600 "$fixture_key"
 printf '%s\n' 'test-only-runpod-key' >"$fixture_key"

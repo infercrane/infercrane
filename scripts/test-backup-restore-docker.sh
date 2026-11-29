@@ -6,8 +6,8 @@ project=${INFERCRANE_RESTORE_PROJECT:-"infercrane-restore-$(date -u +%Y%m%d%H%M%
 evidence=$(mktemp -d)
 compose="docker compose --project-name $project --file $root/compose.yaml --file $root/compose.ha.yaml"
 cleanup() {
-  docker rm -f "$project-restored-control" >/dev/null 2>&1 || true
-  $compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  docker rm -f --volumes "$project-restored-control" >/dev/null 2>&1 || true
+  $compose down --rmi local --volumes --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$evidence"
 }
 trap cleanup EXIT HUP INT TERM

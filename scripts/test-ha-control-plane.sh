@@ -4,7 +4,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 project=${INFERCRANE_HA_PROJECT:-"infercrane-ha-$(date -u +%Y%m%d%H%M%S)-$$"}
 compose="docker compose --project-name $project --file $root/compose.yaml --file $root/compose.ha.yaml"
-cleanup() { $compose down --volumes --remove-orphans >/dev/null 2>&1 || true; }
+cleanup() { $compose down --rmi local --volumes --remove-orphans >/dev/null 2>&1 || true; }
 trap cleanup EXIT HUP INT TERM
 
 $compose up --build -d postgres worker-a worker-b infercrane infercrane-2 >/dev/null

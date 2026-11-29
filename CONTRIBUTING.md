@@ -28,7 +28,9 @@ make dev-check
 
 Use `make dev-check` for the normal seconds-scale loop. Before opening or updating a pull request,
 run `make dev-check-full` to exercise the isolated Docker stack, failure recovery, production
-configuration, and documentation. Logs are retained under `.infercrane/dev-check/`.
+configuration, and documentation. Logs are retained under `.infercrane/dev-check/`. Each run removes
+the containers, volumes, networks and images it created when it ends, on success, failure or
+interrupt, keeps pulled images and the build cache, and fails if anything named after the run is left.
 
 Provider adapters must pass `make test-provider-contracts`. Real-cloud tests are explicit paid
 qualification, not part of ordinary development. Use `make dev-check` for the normal contributor
