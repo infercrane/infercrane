@@ -95,6 +95,11 @@ docker pull ghcr.io/infercrane/infercrane:v2.2.0
   `--endpoint`, the run measures your agent-served endpoint's own servers. The GitHub Action gains
   `proof: upgrade`. Read [upgrade Proofs](/features/upgrade-proof) and
   [GitHub Actions](/integrations/github-actions).
+- **Change report.** `infercrane report changes` and `GET /api/v1/changes` list every change
+  InferCrane tried on your models in a time window (the last 24 hours by default), each as kept,
+  rolling out, proven but not rolled out, refused, or not known, with its recorded reason and the
+  records that hold its evidence. Setups still being measured are listed apart. Read
+  [the change report](/features/change-report).
 - **The agent says why it skips a server.** A server that fails the agent's health probe is logged
   once per change, with the probe path and the reason, never a header value.
 - **Commands are handed back at once.** When an agent's long poll disconnects, its leased commands
