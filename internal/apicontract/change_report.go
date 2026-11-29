@@ -85,7 +85,7 @@ func changeReportSchemas() map[string]any {
 			"summary": object([]string{"tried", "kept", "kept_without_acceptance", "rolling_out", "proven_not_rolled_out", "refused", "not_known", "in_progress", "headline"}, map[string]any{
 				"tried": count, "kept": count, "rolling_out": count, "proven_not_rolled_out": count, "refused": count, "not_known": count,
 				"kept_without_acceptance": map[string]any{"type": "integer", "minimum": 0, "description": "The kept changes that serve, or served, although Release Guard's latest evaluation did not accept them. They are part of kept."},
-				"in_progress":             map[string]any{"type": "integer", "minimum": 0, "description": "Setups still being measured or judged. Counted in none of the outcomes and not in tried."},
+				"in_progress":             map[string]any{"type": "integer", "minimum": 0, "description": "Setups still being measured or judged, and the setups of a run that was approved and has not started. Counted in none of the outcomes and not in tried."},
 				"headline":                map[string]any{"type": "string", "description": "The counts in words. On a truncated report it says first that they cover only the newest part of the window."}}),
 			"changes":     map[string]any{"type": "array", "items": change, "description": "The decided changes, newest decision first."},
 			"in_progress": map[string]any{"type": "array", "items": pending},

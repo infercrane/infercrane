@@ -3516,7 +3516,7 @@
                 "type": "string"
               },
               "in_progress": {
-                "description": "Setups still being measured or judged. Counted in none of the outcomes and not in tried.",
+                "description": "Setups still being measured or judged, and the setups of a run that was approved and has not started. Counted in none of the outcomes and not in tried.",
                 "minimum": 0,
                 "type": "integer"
               },

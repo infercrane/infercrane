@@ -24,14 +24,14 @@ type fakeChangeStore struct {
 	windows  [][2]time.Time
 }
 
-func (f *fakeChangeStore) OptimizationCampaignActivityBetween(_ context.Context, tenant string, since, until time.Time, _ int) ([]domain.CampaignActivity, error) {
+func (f *fakeChangeStore) OptimizationCampaignActivityBetween(_ context.Context, tenant string, since, until time.Time, _ int) ([]domain.CampaignActivity, int, error) {
 	f.saw(tenant)
 	f.windows = append(f.windows, [2]time.Time{since, until})
 	at := f.campaign.UpdatedAt.Add(-time.Hour)
 	if tenant != f.campaign.TenantID || at.Before(since) || at.After(until) {
-		return nil, nil
+		return nil, 0, nil
 	}
-	return []domain.CampaignActivity{{CampaignID: f.campaign.ID, At: at}}, nil
+	return []domain.CampaignActivity{{CampaignID: f.campaign.ID, At: at}}, 0, nil
 }
 
 func (f *fakeChangeStore) OptimizationCampaignsByIDs(_ context.Context, tenant string, ids []string) (map[string]domain.OptimizationCampaign, error) {

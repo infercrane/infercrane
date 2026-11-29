@@ -49,7 +49,7 @@ func TestReportSplitsAWindowIntoKeptRefusedAndNotKnown(t *testing.T) {
 	if !report.Window.Until.Equal(readAt) || !report.Window.Since.Equal(readAt.Add(-24*time.Hour)) {
 		t.Fatalf("default window = %+v, want the 24 hours before the read", report.Window)
 	}
-	want := Summary{Tried: 4, Kept: 1, Refused: 2, NotKnown: 1, InProgress: 1, Headline: "4 tried: 1 kept, 2 refused, 1 not known. 1 still being measured."}
+	want := Summary{Tried: 4, Kept: 1, Refused: 2, NotKnown: 1, InProgress: 1, Headline: "4 tried: 1 kept, 2 refused, 1 not known. 1 in progress."}
 	if report.Summary != want {
 		t.Fatalf("summary = %+v, want %+v", report.Summary, want)
 	}
@@ -629,8 +629,15 @@ func TestARolloutIsReadFromItsRevisionWhileTheRunLags(t *testing.T) {
 	if change = agent("", ""); change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingWaiting {
 		t.Fatalf("agent setup nobody rolled out = %+v", change)
 	}
-	if change = agent("running", ""); change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRolloutStarted {
-		t.Fatalf("agent setup being rolled out = %+v", change)
+	// Its server is still starting: nothing serves yet.
+	if change = agent("waiting", "optimization_agent_rollout_registering"); change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRolloutStarted {
+		t.Fatalf("agent setup whose server is starting = %+v", change)
+	}
+	// The traffic is switched and Release Guard watches it: it serves, and
+	// the row says the fact is the rollout's operation.
+	change = agent("waiting", optimizationcampaign.ActivationWatching)
+	if change.Outcome != OutcomeRollingOut || change.Standing != StandingWatching || change.StandingBasis != BasisRolloutOperation || change.Reason.Code != "rollout_watched" || len(change.Reason.Detail) != 1 || !strings.Contains(change.Reason.Detail[0], "rollout's operation") {
+		t.Fatalf("agent setup being watched = %+v", change)
 	}
 	// A rollout the run recorded on an agent's endpoint reads kept, and the
 	// row itself says the fact is the run's record, not a read of what the
@@ -782,10 +789,18 @@ func TestWhyARunWasTried(t *testing.T) {
 		run{id: "run-p", intent: evolve, state: optimizationcampaign.CampaignAwaitingApproval, deployment: "support-bot", updated: 2, setups: []setup{
 			control(), {id: "proposed", state: optimizationcampaign.CandidateProposed, entered: map[string]float64{"proposed": 2}},
 		}},
+		// Approved, and not started: in progress, and it says so.
+		run{id: "run-ok", intent: evolve, state: optimizationcampaign.CampaignApproved, deployment: "support-bot", updated: 2, setups: []setup{
+			{id: "control", state: optimizationcampaign.CandidateProposed, entered: map[string]float64{"proposed": 3}},
+			{id: "next", state: optimizationcampaign.CandidateProposed, entered: map[string]float64{"proposed": 3}},
+		}},
 	)
 	report := load(t, store, Request{})
-	if len(report.Changes) != 1 || len(report.InProgress) != 0 {
+	if len(report.Changes) != 1 || len(report.InProgress) != 1 {
 		t.Fatalf("changes = %+v, in progress = %+v", report.Changes, report.InProgress)
+	}
+	if waiting := report.InProgress[0]; waiting.ID != "run:run-ok/run-ok-next" || waiting.State != "proposed" || waiting.StateText != "approved; the run has not started" || !strings.Contains(Text(report), "approved; the run has not started") || report.Summary.InProgress != 1 || report.Summary.Tried != 1 {
+		t.Fatalf("approved run that has not started = %+v summary %+v", waiting, report.Summary)
 	}
 	tried := report.Changes[0].Run
 	if tried.Purpose != "upgrade" || tried.Upgrade != "engine: vllm 0.22.1 → vllm 0.34.0" || tried.Source != "stay_optimized" || len(tried.Triggers) != 2 || tried.Triggers[0].Text != "a new engine release" {
@@ -793,6 +808,27 @@ func TestWhyARunWasTried(t *testing.T) {
 	}
 	if text := Text(report); !strings.Contains(text, "Why it was tried: upgrade Proof (engine: vllm 0.22.1 → vllm 0.34.0) · Stay optimized proposed the run: a new engine release, a scheduled check") {
 		t.Fatalf("text = %s", text)
+	}
+}
+
+// A recorded state time that cannot be read is skipped, never an error, and
+// the report says how many were.
+func TestUnreadableStateTimesAreSkippedAndCounted(t *testing.T) {
+	store := overnight(t)
+	if report := load(t, store, Request{}); strings.Contains(strings.Join(report.NotCovered, " "), "could not be read and") {
+		t.Fatalf("a report with every time readable says otherwise: %v", report.NotCovered)
+	}
+	store.unreadable = 2
+	report := load(t, store, Request{})
+	if last := report.NotCovered[len(report.NotCovered)-1]; last != "2 recorded state times of the window's runs could not be read and were skipped; a setup placed only by such a time may be missing here." {
+		t.Fatalf("not covered = %q", last)
+	}
+	if report.Summary.Tried != 4 {
+		t.Fatalf("the report was not assembled: %+v", report.Summary)
+	}
+	store.unreadable = 1
+	if last := load(t, store, Request{}).NotCovered; !strings.HasPrefix(last[len(last)-1], "1 recorded state time of the window's runs could not be read and was skipped;") {
+		t.Fatalf("not covered = %q", last[len(last)-1])
 	}
 }
 
@@ -1228,8 +1264,8 @@ func TestTextListsEveryOutcomeWithItsEvidence(t *testing.T) {
 	for _, want := range []string{
 		"Changes tried, 28 Nov 2026 09:00 UTC to 29 Nov 2026 09:00 UTC",
 		"Read at 29 Nov 2026 09:00 UTC. Every outcome is what the records said then.",
-		"4 tried: 1 kept, 2 refused, 1 not known. 1 still being measured.",
-		"Kept (1)", "Refused (2)", "Not known (1)", "Still being measured (1)",
+		"4 tried: 1 kept, 2 refused, 1 not known. 1 in progress.",
+		"Kept (1)", "Refused (2)", "Not known (1)", "In progress (1)",
 		"Serving. It was rolled out and serves. (29 Nov 2026 05:00 UTC)",
 		"It measured worse than the current setup.",
 		"Its server was lost too often to finish measuring.",

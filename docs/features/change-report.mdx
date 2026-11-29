@@ -16,7 +16,7 @@ infercrane report changes
 Changes tried, 28 Nov 2026 09:00 UTC to 29 Nov 2026 09:00 UTC
 Read at 29 Nov 2026 09:00 UTC. Every outcome is what the records said then.
 
-4 tried: 1 kept, 2 refused, 1 not known. 1 still being measured.
+4 tried: 1 kept, 2 refused, 1 not known. 1 in progress.
 
 Kept (1)
   256 sequences at once · support-bot · Qwen/Qwen3-8B
@@ -48,7 +48,9 @@ with too.
 | **Refused** | A recorded rejection: it measured worse, showed no measurable difference, did not repeat its gain on fresh servers, changed answers too much, was rejected by Release Guard before or after its rollout, or was rolled out and then rolled back. |
 | **Not known** | The run could not decide, the setup failed before a decision, or a record the outcome needs is missing or could not be read. |
 
-Setups still being measured are listed apart and counted in none of the five.
+Setups still being measured or judged are listed apart, under `in_progress`, and counted in none
+of the five. So are the setups of a run that was approved and has not started, with words that say
+so. A run nobody has approved does not appear.
 
 Missing evidence never reads kept. A setup the run chose whose measurement record cannot be read is
 **not known**. So is a rollout with no readable Release Guard evaluation, a rolled-out setup whose
@@ -112,14 +114,16 @@ its run shows:
 | `rollout_operation` | The operation that rolls the setup out. |
 | `run_record` | The run's own record of the setup. This is not a read of what serves now. |
 
-On an endpoint an InferCrane agent serves, a rollout the run recorded reads kept with basis
-`run_record`: the run records it only after Release Guard's watch passed, and a rollback during the
-watch reads refused. What the endpoint serves later is not read, and the row says so.
+On an endpoint an InferCrane agent serves, the rollout switches the endpoint's traffic to the
+setup and then watches it. During that watch the change reads rolling out, standing `watching`,
+with basis `rollout_operation`. Once the watch has passed, the run records the rollout and the
+change reads kept with basis `run_record`; a rollback during the watch reads refused. What the
+endpoint serves later is not read, and the row says so.
 
 | Standing | Meaning |
 |---|---|
 | `serving` | It is the revision that serves, or its endpoint sends it traffic (a fallback that only takes over when the primary fails is not serving). |
-| `watching` | It serves, and Release Guard's watch window is still open. |
+| `watching` | It serves, and Release Guard's watch window is still open. Kept for a deployment's revision; rolling out on an agent-served endpoint, until the run records the rollout. |
 | `replaced` | It served until a later rollout replaced it. |
 | `deployment_deleted` | It served until its deployment was deleted. |
 | `rolled_out` | The run recorded the rollout after the watch window passed. What serves now is not read here (endpoints an InferCrane agent serves). |
@@ -201,7 +205,7 @@ Narrow the window to see the rest.
   "summary": {
     "tried": 4, "kept": 1, "kept_without_acceptance": 0, "rolling_out": 0,
     "proven_not_rolled_out": 0, "refused": 2, "not_known": 1, "in_progress": 1,
-    "headline": "4 tried: 1 kept, 2 refused, 1 not known. 1 still being measured."
+    "headline": "4 tried: 1 kept, 2 refused, 1 not known. 1 in progress."
   },
   "changes": [
     {
@@ -269,6 +273,9 @@ The response lists these under `not_covered`, so the report never reads as compl
 - What serves now on an endpoint an InferCrane agent serves, after a rollout the run recorded.
 - Why a rolled-out setup on a new or migrated endpoint stopped taking traffic.
 - Cost and savings: the report computes none.
+
+A recorded state time that cannot be read is skipped, never an error. When any was, `not_covered`
+gains a line that says how many, because a setup placed only by such a time may be missing.
 
 The report is not signed. Each setup links to its run report, which is signed when the control
 plane has a signing key (`signature` is null and `unsigned_reason` says why otherwise).

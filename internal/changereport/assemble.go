@@ -46,6 +46,10 @@ type Records struct {
 	// report then covers only the changes decided at or after CoveredFrom.
 	Truncated   bool
 	CoveredFrom time.Time
+	// UnreadableTimes counts recorded state times that could not be read
+	// while finding the window's runs. They are skipped, and the report says
+	// so: a setup placed only by such a time may be missing from it.
+	UnreadableTimes int
 	// EndpointExists says the endpoint the report is narrowed to exists.
 	// One that does not is still a name the window's rows may carry: a run
 	// that starts an endpoint names it before anything publishes it.
@@ -135,6 +139,9 @@ func assemble(records Records) (Report, bool) {
 	if records.Truncated {
 		covered := records.CoveredFrom.UTC()
 		report.Window.CoveredSince = &covered
+	}
+	if records.UnreadableTimes > 0 {
+		report.NotCovered = append(report.NotCovered, fmt.Sprintf("%d recorded state %s of the window's runs could not be read and %s skipped; a setup placed only by such a time may be missing here.", records.UnreadableTimes, plural(records.UnreadableTimes, "time", "times"), plural(records.UnreadableTimes, "was", "were")))
 	}
 	// claimed are the revisions a run measured: a rollout decision on one
 	// belongs to that run, not to a row of its own.
@@ -392,7 +399,12 @@ func runChanges(run RunRecords, records Records, claimed map[string]bool) ([]Cha
 		}
 		id := "run:" + campaign.ID + "/" + candidate.ID
 		if inFlight[result.State] {
-			pending = append(pending, Pending{ID: id, Label: result.Label, State: result.State, StateText: stateWords[result.State], Model: campaign.ModelIdentity, Endpoint: setupEndpoint, Run: meta, endpoints: bound})
+			words := stateWords[result.State]
+			if campaign.State == optimizationcampaign.CampaignApproved {
+				// Approved, and nothing was started for any of its setups.
+				words = notStartedWords
+			}
+			pending = append(pending, Pending{ID: id, Label: result.Label, State: result.State, StateText: words, Model: campaign.ModelIdentity, Endpoint: setupEndpoint, Run: meta, endpoints: bound})
 			continue
 		}
 		change := Change{
@@ -516,6 +528,15 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 	if activation, started := records.Activations[candidate.ID]; started {
 		ended, failed := activation.finished()
 		switch {
+		case !ended && campaign.AgentID != "" && activation.ErrorCode == optimizationcampaign.ActivationWatching:
+			// An agent's rollout switches the endpoint's traffic to the setup
+			// and then watches it. The run records the rollout only once the
+			// watch has passed; until then the rollout's operation says the
+			// setup already serves.
+			change.Outcome, change.Standing, change.StandingBasis = OutcomeRollingOut, StandingWatching, BasisRolloutOperation
+			change.Reason = Reason{Code: "rollout_watched", Text: "It passed its Proof, and its rollout switched the endpoint's traffic to it. Release Guard's watch window is still open.",
+				Detail: []string{"This comes from the rollout's operation. It is not a read of what the endpoint serves now."}}
+			return
 		case !ended, !failed:
 			// Started, or finished a moment ago with the run's own record
 			// still to follow.

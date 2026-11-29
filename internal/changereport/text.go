@@ -36,7 +36,7 @@ func Text(report Report) string {
 		}
 	}
 	if len(report.InProgress) > 0 {
-		fmt.Fprintf(&b, "\nStill being measured (%d)\n", len(report.InProgress))
+		fmt.Fprintf(&b, "\nIn progress (%d)\n", len(report.InProgress))
 		for _, setup := range report.InProgress {
 			state := setup.StateText
 			if state == "" {

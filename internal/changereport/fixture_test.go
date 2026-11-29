@@ -109,6 +109,8 @@ type fakeStore struct {
 	bound map[string][]string
 	// batchReads counts the reads of runs by ID.
 	batchReads int
+	// unreadable is how many recorded state times the store skipped.
+	unreadable int
 	tenants    []string
 	err        error
 }
@@ -259,12 +261,12 @@ func (f *fakeStore) MigrationVerdictsForCampaign(_ context.Context, tenant, id s
 // entered a state inside the window, by the latest such moment, newest
 // first and cut at the limit, as the PostgreSQL store does. Cleanup is not
 // such a moment.
-func (f *fakeStore) OptimizationCampaignActivityBetween(_ context.Context, tenant string, since, until time.Time, limit int) ([]domain.CampaignActivity, error) {
+func (f *fakeStore) OptimizationCampaignActivityBetween(_ context.Context, tenant string, since, until time.Time, limit int) ([]domain.CampaignActivity, int, error) {
 	if !f.saw(tenant) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if f.err != nil {
-		return nil, f.err
+		return nil, 0, f.err
 	}
 	var out []domain.CampaignActivity
 	for id, campaign := range f.campaigns {
@@ -283,6 +285,10 @@ func (f *fakeStore) OptimizationCampaignActivityBetween(_ context.Context, tenan
 				}
 			}
 		}
+		// A run that was approved and has not started counts by its approval.
+		if approved := campaign.UpdatedAt; campaign.State == optimizationcampaign.CampaignApproved && !approved.Before(since) && !approved.After(until) && approved.After(latest) {
+			latest = approved
+		}
 		if !latest.IsZero() {
 			out = append(out, domain.CampaignActivity{CampaignID: id, At: latest})
 		}
@@ -296,7 +302,7 @@ func (f *fakeStore) OptimizationCampaignActivityBetween(_ context.Context, tenan
 	if len(out) > limit {
 		out = out[:limit]
 	}
-	return out, nil
+	return out, f.unreadable, nil
 }
 
 func (f *fakeStore) OptimizationCampaignsByIDs(_ context.Context, tenant string, ids []string) (map[string]domain.OptimizationCampaign, error) {

@@ -135,8 +135,9 @@ type Report struct {
 	Summary      Summary   `json:"summary"`
 	// Changes are the decided changes, newest decision first.
 	Changes []Change `json:"changes"`
-	// InProgress are setups still being measured or judged. They are counted
-	// in none of the outcomes.
+	// InProgress are setups still being measured or judged, and the setups
+	// of a run that was approved and has not started. They are counted in
+	// none of the outcomes.
 	InProgress []Pending `json:"in_progress"`
 	// Truncated is true when the window held more runs or rollout decisions
 	// than one report reads. The report then covers only the newest part of
@@ -341,8 +342,8 @@ type Evidence struct {
 	Href string `json:"href,omitempty"`
 }
 
-// Pending is a setup still being measured or judged. StateText says its
-// state in words.
+// Pending is a setup still being measured or judged, or one whose run was
+// approved and has not started. StateText says its state in words.
 type Pending struct {
 	ID        string `json:"id"`
 	Label     string `json:"label"`

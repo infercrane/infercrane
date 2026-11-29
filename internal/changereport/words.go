@@ -38,13 +38,24 @@ var standingWords = map[string]string{
 
 // stateWords say the state of a setup still in progress.
 var stateWords = map[string]string{
-	optimizationcampaign.CandidateProposed:     "waiting for its server",
+	optimizationcampaign.CandidateProposed:     "waiting for its turn in the run",
 	optimizationcampaign.CandidateProvisioning: "its server is starting",
 	optimizationcampaign.CandidateReady:        "its server is ready; measuring starts next",
 	optimizationcampaign.CandidateMeasuring:    "being measured",
 	optimizationcampaign.CandidateValidating:   "its answers are being checked",
 	optimizationcampaign.CandidateRanked:       "being compared with the other setups",
 	optimizationcampaign.CandidateGuarding:     "Release Guard is checking it",
+}
+
+// notStartedWords say the state of a setup whose run was approved and has
+// not started.
+const notStartedWords = "approved; the run has not started"
+
+func plural(count int, one, many string) string {
+	if count == 1 {
+		return one
+	}
+	return many
 }
 
 // answerWords say an answer check's verdict.
@@ -195,7 +206,7 @@ func headline(summary Summary, coveredSince *time.Time) string {
 		text = fmt.Sprintf("%d tried: %s.", summary.Tried, strings.Join(parts, ", "))
 	}
 	if summary.InProgress > 0 {
-		text += fmt.Sprintf(" %d still being measured.", summary.InProgress)
+		text += fmt.Sprintf(" %d in progress.", summary.InProgress)
 	}
 	if coveredSince != nil {
 		if summary.Tried == 0 {

@@ -180,14 +180,14 @@ func TestChangeReportReadsRecordedRolloutsAndRuns(t *testing.T) {
 	}
 
 	// The run is found by when its setups entered a state, newest first.
-	activity, err := s.OptimizationCampaignActivityBetween(ctx, "global", started, finished, 100)
-	if err != nil || len(activity) != 1 || activity[0].CampaignID != campaign.ID || activity[0].At.Before(started) || activity[0].At.After(finished) {
+	activity, unreadable, err := s.OptimizationCampaignActivityBetween(ctx, "global", started, finished, 100)
+	if err != nil || unreadable != 0 || len(activity) != 1 || activity[0].CampaignID != campaign.ID || activity[0].At.Before(started) || activity[0].At.After(finished) {
 		t.Fatalf("runs decided in the window = %+v, %v", activity, err)
 	}
-	if activity, err = s.OptimizationCampaignActivityBetween(ctx, "global", finished, finished.Add(time.Hour), 100); err != nil || len(activity) != 0 {
+	if activity, _, err = s.OptimizationCampaignActivityBetween(ctx, "global", finished, finished.Add(time.Hour), 100); err != nil || len(activity) != 0 {
 		t.Fatalf("runs decided after the window = %+v, %v", activity, err)
 	}
-	if activity, err = s.OptimizationCampaignActivityBetween(ctx, "tenant-b", started, finished, 100); err != nil || len(activity) != 0 {
+	if activity, _, err = s.OptimizationCampaignActivityBetween(ctx, "tenant-b", started, finished, 100); err != nil || len(activity) != 0 {
 		t.Fatalf("another tenant read runs: %+v, %v", activity, err)
 	}
 	byID, err := s.OptimizationCampaignsByIDs(ctx, "global", []string{campaign.ID, "missing"})
@@ -275,11 +275,62 @@ func TestChangeReportReadsRecordedRolloutsAndRuns(t *testing.T) {
 			t.Fatalf("clean up: %v", err)
 		}
 	}
-	if activity, err = s.OptimizationCampaignActivityBetween(ctx, "global", decided, decided.Add(time.Hour), 100); err != nil || len(activity) != 0 {
+	if activity, _, err = s.OptimizationCampaignActivityBetween(ctx, "global", decided, decided.Add(time.Hour), 100); err != nil || len(activity) != 0 {
 		t.Fatalf("a window that holds only the cleanup found %+v, %v", activity, err)
 	}
-	if activity, err = s.OptimizationCampaignActivityBetween(ctx, "global", started, decided.Add(time.Hour), 100); err != nil || len(activity) != 1 || !activity[0].At.Before(decided) {
+	if activity, _, err = s.OptimizationCampaignActivityBetween(ctx, "global", started, decided.Add(time.Hour), 100); err != nil || len(activity) != 1 || !activity[0].At.Before(decided) {
 		t.Fatalf("after cleanup the run is placed by its decisions: %+v, %v", activity, err)
+	}
+
+	// One malformed state time must not take the read down: it is skipped
+	// and counted, and the run is still placed by its readable times. A
+	// history that is not an object is skipped whole.
+	if _, err = s.db.ExecContext(ctx, `UPDATE optimization_candidate_runs SET state_entered_at=state_entered_at || '{"measuring":"not a time","validating":"2026-13-45 10:00"}'::jsonb WHERE id=$1`, challenger); err != nil {
+		t.Fatal(err)
+	}
+	activity, unreadable, err = s.OptimizationCampaignActivityBetween(ctx, "global", started, decided.Add(time.Hour), 100)
+	if err != nil || unreadable != 2 || len(activity) != 1 || activity[0].CampaignID != campaign.ID || !activity[0].At.Before(decided) {
+		t.Fatalf("with two malformed state times: activity=%+v unreadable=%d err=%v", activity, unreadable, err)
+	}
+	damaged, err := changereport.Load(ctx, s, "global", changereport.Request{}, changereport.Options{})
+	if err != nil || damaged.Summary.Tried == 0 || !strings.Contains(damaged.NotCovered[len(damaged.NotCovered)-1], "2 recorded state times of the window's runs could not be read") {
+		t.Fatalf("report over a malformed state time: %+v not covered %v err %v", damaged.Summary, damaged.NotCovered, err)
+	}
+
+	// A run that was approved and has not started is found by its approval,
+	// and its setups are in progress with words that say so. A run nobody
+	// approved is not found.
+	waiting, _, err := s.CreateOptimizationCampaign(ctx, domain.OptimizationCampaign{TenantID: "global", IdempotencyKey: "change-report-approved", InputDigest: strings.Repeat("f", 64), ModelIdentity: "Qwen/Qwen3-0.6B", Objective: "throughput", Source: "fixture", Intent: optimizationcampaign.IntentEvolveEndpoint, TargetDeployment: deployment, ProposalJSON: string(proposal), MaxCandidates: 2}, []domain.OptimizationCandidateRun{
+		{ProposalCandidateID: controlProposalID, Rank: 1, EvidenceState: "unmeasured", DeploymentSpecJSON: spec(), PredictedEvidenceJSON: `{}`, ActualEvidenceJSON: `{}`},
+		{ProposalCandidateID: challengerProposalID, Rank: 2, EvidenceState: "unmeasured", DeploymentSpecJSON: spec("--max-num-seqs", "512"), PredictedEvidenceJSON: `{}`, ActualEvidenceJSON: `{}`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := func() bool {
+		rows, _, readErr := s.OptimizationCampaignActivityBetween(ctx, "global", started, time.Now().UTC().Add(time.Hour), 100)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		for _, row := range rows {
+			if row.CampaignID == waiting.ID {
+				return true
+			}
+		}
+		return false
+	}
+	if found() {
+		t.Fatal("a run nobody approved was found")
+	}
+	if _, err = s.ApproveOptimizationCampaign(ctx, "global", waiting.ID, "operator", 5, time.Now().Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if !found() {
+		t.Fatal("an approved run that has not started was not found")
+	}
+	pending, err := changereport.Load(ctx, s, "global", changereport.Request{}, changereport.Options{})
+	if err != nil || len(pending.InProgress) != 1 || pending.InProgress[0].StateText != "approved; the run has not started" || pending.InProgress[0].Endpoint != "support-bot" {
+		t.Fatalf("in progress = %+v, %v", pending.InProgress, err)
 	}
 
 	// A deleted deployment's revision keeps its state; the read says the

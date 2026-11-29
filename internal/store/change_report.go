@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
@@ -35,35 +37,87 @@ func changeReportLimit(limit int) int {
 // only cleaned up inside a window decided nothing in it.
 var activityStates = []string{"provisioning", "ready", "measuring", "validating", "ranked", "qualified", "guarding", "guard_passed", "rejected", "inconclusive", "promoted", "observed", "failed", "cancelled"}
 
+// A recorded state time is compared as text, never cast: one malformed
+// value must not fail the read. timeKeyOfValue turns a time written as
+// RFC 3339 in UTC, with up to nine fraction digits, into a fixed-width key
+// that sorts as the time does, and is NULL for anything else.
+// timeKeyOfColumn is the same key for a timestamp column, and timeKey for a
+// Go time. The pattern has no question mark, which rebind would take for a
+// placeholder.
+const timeKeyOfValue = `CASE WHEN e.value ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9}|)Z$' THEN left(e.value,19) || rpad(translate(substring(e.value from 20),'.Z',''),9,'0') END`
+
+func timeKeyOfColumn(column string) string {
+	return `to_char(` + column + ` AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SSUS') || '000'`
+}
+
+const timeKeyLayout = "2006-01-02T15:04:05"
+
+func timeKey(at time.Time) string {
+	at = at.UTC()
+	return at.Format(timeKeyLayout) + fmt.Sprintf("%09d", at.Nanosecond())
+}
+
+// parseTimeKey reads a key back. ok is false for a key that has the shape of
+// a time and is none, such as the 30th of February.
+func parseTimeKey(key string) (time.Time, bool) {
+	if len(key) != len(timeKeyLayout)+9 {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(timeKeyLayout, key[:len(timeKeyLayout)])
+	nanos, nanoErr := strconv.Atoi(key[len(timeKeyLayout):])
+	if err != nil || nanoErr != nil {
+		return time.Time{}, false
+	}
+	return at.Add(time.Duration(nanos)), true
+}
+
 // OptimizationCampaignActivityBetween returns the tenant's optimization runs
 // in which a setup entered a state inside the window, with the latest such
 // moment, newest first. It orders runs by when their setups were decided,
 // not by the run's last change: cleaning a run up changes the run and
-// decides nothing. A setup with no recorded state history counts by its own
-// last change. The read goes from the tenant's runs that changed since the
-// window began (optimization_campaigns_tenant_created_idx) to their setups
+// decides nothing. A setup that left the proposed state and has no recorded
+// state history counts by its own last change, and a run that was approved
+// and has not started counts by its approval. unreadable is how many recorded state times could not be read;
+// they are skipped, never an error. The read goes from the tenant's runs
+// that changed since the window began
+// (optimization_campaigns_tenant_created_idx) to their setups
 // (optimization_candidate_runs_campaign_rank_idx).
-func (s *Store) OptimizationCampaignActivityBetween(ctx context.Context, tenant string, since, until time.Time, limit int) ([]domain.CampaignActivity, error) {
+func (s *Store) OptimizationCampaignActivityBetween(ctx context.Context, tenant string, since, until time.Time, limit int) (activity []domain.CampaignActivity, unreadable int, err error) {
 	if tenant == "" {
 		tenant = "global"
 	}
 	from, to := since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano)
-	rows, err := s.QueryContext(ctx, `SELECT c.campaign_id,MAX(m.at) AS latest FROM optimization_campaigns p JOIN optimization_candidate_runs c ON c.tenant_id=p.tenant_id AND c.campaign_id=p.id CROSS JOIN LATERAL (SELECT (e.value)::timestamptz AS at FROM jsonb_each_text(c.state_entered_at) e WHERE e.key=ANY(?) UNION ALL SELECT c.updated_at WHERE c.state_entered_at='{}'::jsonb) m WHERE p.tenant_id=? AND p.updated_at>=? AND p.created_at<=? AND m.at>=? AND m.at<=? GROUP BY c.campaign_id ORDER BY latest DESC,c.campaign_id LIMIT ?`, activityStates, tenant, from, to, from, to, changeReportLimit(limit))
+	const runs = `optimization_campaigns p JOIN optimization_candidate_runs c ON c.tenant_id=p.tenant_id AND c.campaign_id=p.id`
+	const history = `CASE WHEN jsonb_typeof(c.state_entered_at)='object' THEN c.state_entered_at ELSE '{}'::jsonb END`
+	query := `SELECT a.campaign_id,MAX(a.k) FILTER (WHERE a.k>=? AND a.k<=?) AS latest,SUM(COUNT(*) FILTER (WHERE a.k IS NULL)) OVER () AS unreadable FROM (` +
+		`SELECT c.campaign_id,` + timeKeyOfValue + ` AS k FROM ` + runs + ` CROSS JOIN LATERAL jsonb_each_text(` + history + `) e WHERE p.tenant_id=? AND p.updated_at>=? AND p.created_at<=? AND e.key=ANY(?)` +
+		` UNION ALL SELECT c.campaign_id,` + timeKeyOfColumn("c.updated_at") + ` FROM ` + runs + ` WHERE p.tenant_id=? AND p.updated_at>=? AND p.created_at<=? AND c.state<>'proposed' AND ` + history + `='{}'::jsonb` +
+		` UNION ALL SELECT p.id,` + timeKeyOfColumn("p.approved_at") + ` FROM optimization_campaigns p WHERE p.tenant_id=? AND p.updated_at>=? AND p.created_at<=? AND p.state='approved' AND p.approved_at IS NOT NULL` +
+		`) a GROUP BY a.campaign_id ORDER BY latest DESC NULLS LAST,a.campaign_id LIMIT ?`
+	rows, err := s.QueryContext(ctx, query, timeKey(since), timeKey(until), tenant, from, to, activityStates, tenant, from, to, tenant, from, to, changeReportLimit(limit))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
-	var out []domain.CampaignActivity
 	for rows.Next() {
-		var row domain.CampaignActivity
-		var at time.Time
-		if err = rows.Scan(&row.CampaignID, &at); err != nil {
-			return nil, err
+		var id string
+		var latest sql.NullString
+		var skipped int
+		if err = rows.Scan(&id, &latest, &skipped); err != nil {
+			return nil, 0, err
 		}
-		row.At = at.UTC()
-		out = append(out, row)
+		unreadable = skipped
+		if !latest.Valid {
+			continue
+		}
+		at, ok := parseTimeKey(latest.String)
+		if !ok {
+			unreadable++
+			continue
+		}
+		activity = append(activity, domain.CampaignActivity{CampaignID: id, At: at})
 	}
-	return out, rows.Err()
+	return activity, unreadable, rows.Err()
 }
 
 // OptimizationCampaignsByIDs returns the tenant's optimization runs with the

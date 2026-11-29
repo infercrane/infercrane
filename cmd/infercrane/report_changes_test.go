@@ -24,7 +24,7 @@ func changesFixture(t *testing.T) []byte {
 	run := changereport.Run{ID: "run-1", CandidateID: "setup-2", Purpose: "optimize", Source: "person"}
 	report := changereport.Report{
 		SchemaVersion: changereport.SchemaVersion, Window: changereport.Window{Since: until.Add(-24 * time.Hour), Until: until, Default: true}, StandingAsOf: until,
-		Summary: changereport.Summary{Tried: 2, Refused: 1, NotKnown: 1, InProgress: 1, Headline: "2 tried: 1 refused, 1 not known. 1 still being measured."},
+		Summary: changereport.Summary{Tried: 2, Refused: 1, NotKnown: 1, InProgress: 1, Headline: "2 tried: 1 refused, 1 not known. 1 in progress."},
 		Changes: []changereport.Change{
 			{ID: "run:run-1/setup-2", Kind: changereport.KindSetup, Outcome: changereport.OutcomeRefused, OutcomeText: "Refused", DecidedAt: &decided, Model: "Qwen/Qwen3-8B", Endpoint: "support-bot", Label: "FP8 KV cache", Run: &run,
 				Reason: changereport.Reason{Code: "measured_candidate_regressed", Text: "It measured worse than the current setup."},
@@ -79,8 +79,8 @@ func TestReportChangesPrintsTextAndJSON(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Changes tried, 28 Nov 2026 09:00 UTC to 29 Nov 2026 09:00 UTC",
-		"2 tried: 1 refused, 1 not known. 1 still being measured.",
-		"Refused (1)", "Not known (1)", "Still being measured (1)",
+		"2 tried: 1 refused, 1 not known. 1 in progress.",
+		"Refused (1)", "Not known (1)", "In progress (1)",
 		"FP8 KV cache · support-bot · Qwen/Qwen3-8B",
 		"It measured worse than the current setup. (29 Nov 2026 06:00 UTC)",
 		"Measured: throughput changed -8.0% against a 2.0% noise floor (worse). Hardware: NVIDIA-L4. Each setup ran on its own server, in the same window.",

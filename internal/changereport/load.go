@@ -19,7 +19,7 @@ import (
 // method filters by tenant, and none writes.
 type Store interface {
 	optimizationreport.Store
-	OptimizationCampaignActivityBetween(context.Context, string, time.Time, time.Time, int) ([]domain.CampaignActivity, error)
+	OptimizationCampaignActivityBetween(context.Context, string, time.Time, time.Time, int) ([]domain.CampaignActivity, int, error)
 	OptimizationCampaignsByIDs(context.Context, string, []string) (map[string]domain.OptimizationCampaign, error)
 	OptimizationCampaignsOfRevisions(context.Context, string, []string, []string) (map[string]string, error)
 	RolloutEventsBetween(context.Context, string, time.Time, time.Time, int) ([]domain.RolloutEvent, error)
@@ -110,10 +110,11 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 	}
 	records := Records{EndpointExists: exists, Window: window, Now: now.UTC(), ManagedCompute: options.ManagedCompute, Rollouts: map[string]domain.RevisionRollout{}, Endpoints: map[string]EndpointRecord{}, Activations: map[string]Activation{}, DeploymentEndpoints: map[string][]string{}}
 
-	activity, err := store.OptimizationCampaignActivityBetween(ctx, tenant, window.Since, window.Until, MaxRuns+1)
+	activity, unreadable, err := store.OptimizationCampaignActivityBetween(ctx, tenant, window.Since, window.Until, MaxRuns+1)
 	if err != nil {
 		return Report{}, fmt.Errorf("read the window's optimization runs: %w", err)
 	}
+	records.UnreadableTimes = unreadable
 	events, err := store.RolloutEventsBetween(ctx, tenant, window.Since, window.Until, MaxEvents+1)
 	if err != nil {
 		return Report{}, fmt.Errorf("read the window's rollout decisions: %w", err)
