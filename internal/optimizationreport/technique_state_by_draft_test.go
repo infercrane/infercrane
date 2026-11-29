@@ -92,7 +92,7 @@ func TestTheProductCollectsTheOneEngineEvidenceItself(t *testing.T) {
 	task := &domain.QualityEvidence{ID: "q", Evaluator: qualitycheck.TaskEvaluator, Passed: true}
 	mixed := patchedMetrics(48, 80, 12)
 	campaign, run := oneEngineCampaign(t, patchedImage, optimizer.StateByDraftCommand, manifest.Disclosures, oneEngineMeasured(mixed))
-	view := CandidateTechnique(campaign, run, task)
+	view := CandidateTechnique(campaign, run, task, nil)
 	if view == nil || view.Result == nil {
 		t.Fatalf("view %+v", view)
 	}
@@ -129,7 +129,7 @@ func TestTheProductCollectsTheOneEngineEvidenceItself(t *testing.T) {
 	// Behind poc-modal's proxy the deployment names the proxy, not the
 	// engine's image; the engine's own report still carries the evidence.
 	proxied, run := oneEngineCampaign(t, "registry.example/modal-gpu-proxy@sha256:"+strings.Repeat("f", 64), "/modal-gpu-proxy", manifest.Disclosures, oneEngineMeasured(mixed))
-	if claim := manifest.ClaimOf(withCommit(CandidateTechnique(proxied, run, task))); claim != technique.ClaimShown {
+	if claim := manifest.ClaimOf(withCommit(CandidateTechnique(proxied, run, task, nil))); claim != technique.ClaimShown {
 		t.Fatalf("behind a proxy: claim %s", claim)
 	}
 	for name, test := range map[string]struct {
@@ -146,7 +146,7 @@ func TestTheProductCollectsTheOneEngineEvidenceItself(t *testing.T) {
 		"a setup shown without one of its disclosures": {patchedImage, optimizer.StateByDraftCommand, manifest.Disclosures[1:], oneEngineMeasured(mixed), nil},
 	} {
 		campaign, run := oneEngineCampaign(t, test.image, test.command, test.limitations, test.measured)
-		view := CandidateTechnique(campaign, run, task)
+		view := CandidateTechnique(campaign, run, task, nil)
 		result := withCommit(view)
 		if claim := manifest.ClaimOf(result); claim != technique.ClaimNotShown {
 			t.Errorf("%s: claim %s", name, claim)
@@ -166,7 +166,7 @@ func TestSetupResultCarriesTheTechniqueDisclosures(t *testing.T) {
 	manifest, _ := optimizer.TechniqueManifest(optimizer.TechniqueAdaptiveSpeculationOneEngine)
 	task := &domain.QualityEvidence{ID: "q", Evaluator: qualitycheck.TaskEvaluator, Passed: true}
 	campaign, run := oneEngineCampaign(t, patchedImage, optimizer.StateByDraftCommand, manifest.Disclosures, oneEngineMeasured(patchedMetrics(48, 80, 12)))
-	result, _ := SetupResult(campaign, run, task)
+	result, _ := SetupResult(campaign, run, task, nil)
 	if result == nil || !slices.Equal(result.Disclosures, manifest.Disclosures) {
 		t.Fatalf("result %+v", result)
 	}
@@ -177,7 +177,7 @@ func TestSetupResultCarriesTheTechniqueDisclosures(t *testing.T) {
 		t.Fatalf("claim %s, unknown %v", claim, stamped.Unknown())
 	}
 	campaign, run = oneEngineCampaign(t, patchedImage, optimizer.StateByDraftCommand, manifest.Disclosures[1:], oneEngineMeasured(patchedMetrics(48, 80, 12)))
-	result, claim := SetupResult(campaign, run, task)
+	result, claim := SetupResult(campaign, run, task, nil)
 	if result == nil || claim != technique.ClaimNotShown || slices.Contains(result.Disclosures, manifest.Disclosures[0]) {
 		t.Fatalf("without a disclosure: claim %s, result %+v", claim, result)
 	}

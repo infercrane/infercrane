@@ -11,6 +11,7 @@ import (
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
+	"github.com/infercrane/infercrane/internal/releaseguard"
 	"github.com/infercrane/infercrane/internal/support"
 	"github.com/infercrane/infercrane/internal/technique"
 )
@@ -60,10 +61,10 @@ func confirmed(first float64, firstDecision string, second float64, decision str
 // is measured its claim is "not shown" for that reason.
 func TestATechniqueSetupShowsItsManifestBeforeItIsMeasured(t *testing.T) {
 	campaign, control, kernels := techniqueCampaign(t, nil)
-	if view := CandidateTechnique(campaign, control, nil); view != nil {
+	if view := CandidateTechnique(campaign, control, nil, nil); view != nil {
 		t.Fatalf("a setup no technique made shows %+v", view)
 	}
-	view := CandidateTechnique(campaign, kernels, nil)
+	view := CandidateTechnique(campaign, kernels, nil, nil)
 	if view == nil || view.ID != kerneltuning.TechniqueID || view.Label == "" || !view.ChangesAnswers || !slices.Equal(view.RequiredEvidence, []string{kerneltuning.EvidenceKernelInvocation}) {
 		t.Fatalf("view = %+v", view)
 	}
@@ -82,7 +83,7 @@ func TestATechniqueSetupShowsItsManifestBeforeItIsMeasured(t *testing.T) {
 func TestATechniqueResultIsTheCampaignsMeasurementJudgedByItsManifest(t *testing.T) {
 	task := &domain.QualityEvidence{ID: "q", Evaluator: qualitycheck.TaskEvaluator, Passed: true}
 	campaign, _, kernels := techniqueCampaign(t, confirmed(0.3, optimizationcampaign.DecisionImproved, 0.2, optimizationcampaign.DecisionImproved))
-	view := CandidateTechnique(campaign, kernels, task)
+	view := CandidateTechnique(campaign, kernels, task, nil)
 	result := view.Result
 	if result == nil || result.Measured.Decision != technique.DecisionImproved || result.Measured.Change != 0.2 || result.Measured.NoiseFloor != 0.04 || result.Measured.Metric != "output_token_throughput" {
 		t.Fatalf("measured = %+v", result)
@@ -108,11 +109,11 @@ func TestATechniqueResultIsTheCampaignsMeasurementJudgedByItsManifest(t *testing
 		"a loss": {confirmed(-0.2, regressed, 0, ""), technique.DecisionWorse},
 	} {
 		campaign, _, kernels := techniqueCampaign(t, test.measured)
-		if got := CandidateTechnique(campaign, kernels, task).Result.Measured.Decision; got != test.want {
+		if got := CandidateTechnique(campaign, kernels, task, nil).Result.Measured.Decision; got != test.want {
 			t.Errorf("%s: decision = %s, want %s", name, got, test.want)
 		}
 	}
-	if CandidateTechnique(campaign, kernels, nil).Result.Correctness.Verdict != technique.DecisionUnknown {
+	if CandidateTechnique(campaign, kernels, nil, nil).Result.Correctness.Verdict != technique.DecisionUnknown {
 		t.Fatal("a setup without quality evidence has a verdict")
 	}
 }
@@ -128,7 +129,7 @@ func TestTheReportRowCarriesTheSameTechniqueView(t *testing.T) {
 			row = &report.Candidates[index]
 		}
 	}
-	direct := CandidateTechnique(campaign, kernels, nil)
+	direct := CandidateTechnique(campaign, kernels, nil, nil)
 	if row == nil || row.Technique == nil || row.Technique.Claim != direct.Claim || !slices.Equal(row.Technique.Unknown, direct.Unknown) {
 		t.Fatalf("row = %+v direct = %+v", row, direct)
 	}
@@ -142,7 +143,7 @@ func TestACampaignGainIsShownOnlyWithItsFreshServerWindow(t *testing.T) {
 	task := &domain.QualityEvidence{ID: "q", Evaluator: qualitycheck.TaskEvaluator, Passed: true}
 	manifest, _ := optimizer.TechniqueManifest(kerneltuning.TechniqueID)
 	campaign, _, kernels := techniqueCampaign(t, confirmed(0.3, optimizationcampaign.DecisionImproved, 0.2, optimizationcampaign.DecisionImproved))
-	view := CandidateTechnique(campaign, kernels, task)
+	view := CandidateTechnique(campaign, kernels, task, nil)
 	if slices.Contains(view.Unknown, "evidence."+technique.EvidenceFreshMachineConfirmation) || !slices.Contains(view.Unknown, "evidence."+kerneltuning.EvidenceKernelInvocation) || view.Result.Baseline.Basis != "interleaved+fresh-servers" {
 		t.Fatalf("confirmed: unknown = %v basis = %s", view.Unknown, view.Result.Baseline.Basis)
 	}
@@ -155,7 +156,7 @@ func TestACampaignGainIsShownOnlyWithItsFreshServerWindow(t *testing.T) {
 	}
 
 	campaign, _, kernels = techniqueCampaign(t, confirmed(0.3, optimizationcampaign.DecisionImproved, 0, ""))
-	view = CandidateTechnique(campaign, kernels, task)
+	view = CandidateTechnique(campaign, kernels, task, nil)
 	if view.Claim != technique.ClaimNotShown || !slices.Contains(view.Unknown, "evidence."+technique.EvidenceFreshMachineConfirmation) || view.Result.Baseline.Basis != "interleaved" {
 		t.Fatalf("first window only: claim = %s unknown = %v", view.Claim, view.Unknown)
 	}
@@ -168,7 +169,7 @@ func TestACampaignGainIsShownOnlyWithItsFreshServerWindow(t *testing.T) {
 		measured.Confirmation.FreshCandidate = fresh
 		campaign, _, kernels = techniqueCampaign(t, measured)
 		kernels.ActualEvidenceJSON = measuredByAgent(t, kernels.ActualEvidenceJSON)
-		view = CandidateTechnique(campaign, kernels, task)
+		view = CandidateTechnique(campaign, kernels, task, nil)
 		missing := slices.Contains(view.Unknown, "evidence."+technique.EvidenceFreshMachineConfirmation)
 		if missing == fresh || fresh != (view.Result.Baseline.Basis == "interleaved+fresh-servers") || !fresh && !strings.Contains(view.Result.Baseline.Basis, "second GPU node") || !strings.Contains(view.Result.Baseline.Setup, "declared by the endpoint's operator") {
 			t.Fatalf("agent, fresh node %v: unknown = %v basis = %s", fresh, view.Unknown, view.Result.Baseline.Basis)
@@ -188,4 +189,39 @@ func measuredByAgent(t *testing.T, actual string) string {
 	outer["workload"], _ = json.Marshal(workload)
 	encoded, _ := json.Marshal(outer)
 	return string(encoded)
+}
+
+// A migration setup's correctness follows its signed verdict alone, by the
+// shared reading: a customer-evaluated BLOCK whose own row passed reads
+// failed, and an UNKNOWN (whose graded row is marked passed, since only BLOCK
+// fails it) or a verdict not known reads unknown, so it never supports a
+// claim.
+func TestAMigrationSetupsCorrectnessFollowsItsVerdict(t *testing.T) {
+	t.Parallel()
+	graded := &domain.QualityEvidence{Evaluator: qualitycheck.GradedEvaluator, Passed: true}
+	customer := &domain.QualityEvidence{Evaluator: "acme-eval", Source: domain.QualityEvidenceSourceCustomer, Passed: true}
+	known := func(verdict string) *optimizationcampaign.MigrationVerdictReading {
+		return &optimizationcampaign.MigrationVerdictReading{Known: true, Verdict: verdict}
+	}
+	for name, test := range map[string]struct {
+		row     *domain.QualityEvidence
+		verdict *optimizationcampaign.MigrationVerdictReading
+		method  string
+		want    string
+	}{
+		"graded PASS":                   {graded, known(releaseguard.QualityPass), "graded", "passed"},
+		"graded UNKNOWN":                {graded, known(releaseguard.QualityUnknown), "graded", technique.DecisionUnknown},
+		"graded, no verdict known":      {graded, &optimizationcampaign.MigrationVerdictReading{}, "graded", technique.DecisionUnknown},
+		"your own evaluator, BLOCK":     {customer, known(releaseguard.QualityBlock), "acme-eval", "failed"},
+		"your own evaluator, PASS":      {customer, known(releaseguard.QualityPass), "acme-eval", "passed"},
+		"the row missing, PASS":         {nil, known(releaseguard.QualityPass), "", "passed"},
+		"not a migration: its row says": {customer, nil, "acme-eval", "passed"},
+	} {
+		if got := correctness(test.row, test.verdict); got.Method != test.method || got.Verdict != test.want {
+			t.Errorf("%s: correctness %+v, want method %q verdict %q", name, got, test.method, test.want)
+		}
+	}
+	if (technique.Result{Correctness: correctness(graded, known(releaseguard.QualityUnknown))}).Claim() == technique.ClaimShown {
+		t.Fatal("an UNKNOWN verdict supported a claim")
+	}
 }

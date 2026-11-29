@@ -170,7 +170,7 @@ func (f runFixture) evidence(t *testing.T) RunEvidence {
 		}
 		answers := records.Quality[run.QualityEvidenceID]
 		out.Answers = &answers
-		out.Result, out.Claim = optimizationreport.SetupResult(campaign, run, out.Answers)
+		out.Result, out.Claim = optimizationreport.SetupResult(campaign, run, out.Answers, nil)
 		if out.Result != nil && !f.unstamped {
 			out.Result.Reproduction.Commit = fixtureCommit
 			out.Claim = out.Result.Claim()

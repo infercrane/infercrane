@@ -15,6 +15,7 @@ import (
 	"github.com/infercrane/infercrane/internal/authz"
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/optimizationreport"
+	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/resultmetrics"
 )
 
@@ -178,6 +179,51 @@ func TestResultMetricsReadsEachReportOnce(t *testing.T) {
 	scrape(handler, prometheusAccept, "viewer-token", "")
 	if store.loadCount() != before+1 {
 		t.Fatalf("changed run was not read again: %d", store.loadCount())
+	}
+}
+
+// verdictFailingStore fails a migration run's verdict read that many times
+// first, then reads none.
+type verdictFailingStore struct {
+	*fakeResultMetricsStore
+	failures int
+}
+
+func (s *verdictFailingStore) MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error) {
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	if s.failures > 0 {
+		s.failures--
+		return nil, errors.New("database unavailable")
+	}
+	return nil, nil
+}
+
+// A migration run's report with unread verdicts is not cached: a finished run
+// keeps its UpdatedAt, so a cached unknown would stick. The next scrape reads
+// the report again and caches it once the verdicts are read.
+func TestResultMetricsDoNotCacheAReportWithUnreadVerdicts(t *testing.T) {
+	base, _ := resultMetricsFixture(t)
+	var proposal optimizer.Proposal
+	if err := json.Unmarshal([]byte(base.campaign.ProposalJSON), &proposal); err != nil {
+		t.Fatal(err)
+	}
+	proposal.Input.Migration = &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "primary"}
+	encoded, _ := json.Marshal(proposal)
+	base.campaign.ProposalJSON = string(encoded)
+	store := &verdictFailingStore{fakeResultMetricsStore: base, failures: 1}
+	handler := (API{Store: store, Authenticator: store, ResultReports: &ResultReports{}}).Handler()
+	first := scrape(handler, prometheusAccept, "viewer-token", "")
+	if first.Code != http.StatusOK || strings.Contains(first.Body.String(), "infercrane_campaign_outcome{") || store.loadCount() != 1 {
+		t.Fatalf("unread verdicts: status=%d loads=%d outcome exported=%v", first.Code, store.loadCount(), strings.Contains(first.Body.String(), "infercrane_campaign_outcome{"))
+	}
+	second := scrape(handler, prometheusAccept, "viewer-token", "")
+	if !strings.Contains(second.Body.String(), "infercrane_campaign_outcome{") || store.loadCount() != 2 {
+		t.Fatalf("verdicts read: loads=%d outcome exported=%v", store.loadCount(), strings.Contains(second.Body.String(), "infercrane_campaign_outcome{"))
+	}
+	scrape(handler, prometheusAccept, "viewer-token", "")
+	if store.loadCount() != 2 {
+		t.Fatalf("a report with its verdicts read was not cached: loads=%d", store.loadCount())
 	}
 }
 

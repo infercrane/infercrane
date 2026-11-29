@@ -2,6 +2,7 @@ package notification
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -22,6 +23,18 @@ type memoryStore struct {
 	transitions   []domain.OptimizationCampaignTransition
 	evalSets      map[string]bool
 	next          int
+	// verdictFailures fails that many migration verdict reads first.
+	verdictFailures int
+}
+
+func (m *memoryStore) MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.verdictFailures > 0 {
+		m.verdictFailures--
+		return nil, errors.New("database unavailable")
+	}
+	return nil, nil
 }
 
 func newMemoryStore(now func() time.Time) *memoryStore {

@@ -3,6 +3,7 @@ package optimizationreport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/modelapicatalog"
 	"github.com/infercrane/infercrane/internal/optimizer"
+	"github.com/infercrane/infercrane/internal/qualitycheck"
 	"github.com/infercrane/infercrane/internal/qualityevidence"
 	"github.com/infercrane/infercrane/internal/releaseguard"
 )
@@ -31,6 +33,154 @@ func migrationEvidence(t *testing.T, card *apibaseline.RateCard) Evidence {
 	encoded, _ := json.Marshal(shapes)
 	evidence.Replay.ShapeJSON = string(encoded)
 	return evidence
+}
+
+// Each setup's answer check in a migration report follows the signed verdict
+// recorded for its run and revision, by the same rule the run's quality step
+// uses. A graded share right is never read by the agreement rule ("answers
+// matched the reference 89%; more than 10% different blocks a setup"), and
+// without a recorded verdict, or with the verdicts unread, it is unknown.
+func TestAMigrationSetupsAnswerCheckFollowsItsVerdict(t *testing.T) {
+	t.Parallel()
+	verdict := func(outcome, code, revision string) []domain.MigrationQualityVerdict {
+		return []domain.MigrationQualityVerdict{{ID: "verdict-1", CandidateRunID: "winner", BindingID: "binding-1", RevisionID: revision, Verdict: outcome, Code: code, MarginPercent: 5}}
+	}
+	graded := func(passed bool) *domain.QualityEvidence {
+		return &domain.QualityEvidence{ID: "quality-winner", RevisionID: "rev-winner", Source: domain.QualityEvidenceSourceInferCrane, Evaluator: qualitycheck.GradedEvaluator, Suite: "gsm8k-500", Score: 0.89, Passed: passed, SampleCount: 500}
+	}
+	customer := &domain.QualityEvidence{ID: "quality-winner", RevisionID: "rev-winner", Source: domain.QualityEvidenceSourceCustomer, Evaluator: "acme-eval", Suite: "support", Score: 0.91, Passed: true, SampleCount: 500}
+	for name, test := range map[string]struct {
+		row      *domain.QualityEvidence
+		verdicts []domain.MigrationQualityVerdict
+		unread   bool
+		want     string
+		says     string
+	}{
+		"PASS at 0.89 right":             {graded(true), verdict(releaseguard.QualityPass, "quality_within_policy", "rev-winner"), false, releaseguard.QualityPass, "89.0% of 500 graded prompts right; PASS against the baseline: the upper bound of the drop is within the 5% margin"},
+		"PASS whatever the row's flag":   {graded(false), verdict(releaseguard.QualityPass, "quality_within_policy", "rev-winner"), false, releaseguard.QualityPass, "PASS against the baseline"},
+		"BLOCK":                          {graded(true), verdict(releaseguard.QualityBlock, "quality_bootstrap_regression", "rev-winner"), false, releaseguard.QualityBlock, "BLOCK against the baseline: the lower bound of the drop is above the 5% margin"},
+		"UNKNOWN":                        {graded(true), verdict(releaseguard.QualityUnknown, "quality_bootstrap_insufficient", "rev-winner"), false, releaseguard.QualityUnknown, "UNKNOWN against the baseline: too few paired scores for the paired bootstrap to decide"},
+		"no verdict recorded":            {graded(true), nil, false, releaseguard.QualityUnknown, "not known: no signed verdict is recorded for this setup's revision"},
+		"a verdict for another revision": {graded(true), verdict(releaseguard.QualityPass, "quality_within_policy", "rev-old"), false, releaseguard.QualityUnknown, "no signed verdict is recorded"},
+		"verdicts unread":                {graded(true), verdict(releaseguard.QualityPass, "quality_within_policy", "rev-winner"), true, releaseguard.QualityUnknown, "89.0% of 500 graded prompts right; not known: the verdicts could not be read"},
+		"your own evaluator, BLOCK":      {customer, verdict(releaseguard.QualityBlock, "quality_bootstrap_regression", "rev-winner"), false, releaseguard.QualityBlock, "the signed eval support scored 0.91; BLOCK against the baseline"},
+		"your own evaluator, UNKNOWN":    {customer, verdict(releaseguard.QualityUnknown, "quality_bootstrap_inconclusive", "rev-winner"), false, releaseguard.QualityUnknown, "the signed eval support scored 0.91; UNKNOWN against the baseline: the 95% interval of the drop straddles the 5% margin"},
+		"the row missing, PASS":          {nil, verdict(releaseguard.QualityPass, "quality_within_policy", "rev-winner"), false, releaseguard.QualityPass, "PASS against the baseline"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			evidence := migrationEvidence(t, rateCard())
+			delete(evidence.Quality, "quality-winner")
+			if test.row != nil {
+				evidence.Quality["quality-winner"] = *test.row
+			}
+			evidence.CurrentAPI.Verdicts, evidence.CurrentAPI.VerdictsUnread = test.verdicts, test.unread
+			check := candidateByID(t, Assemble(evidence), "winner").AnswerCheck
+			if check == nil || check.Verdict != test.want || !strings.Contains(check.Reason, test.says) {
+				t.Fatalf("answer check %+v, want %s saying %q", check, test.want, test.says)
+			}
+			if check.WatchThresholdPercent != nil || check.BlockThresholdPercent != nil || check.RegressionPercent != nil || strings.Contains(check.Reason, "matched the reference") {
+				t.Fatalf("a migration row read by the agreement rule: %+v", check)
+			}
+			if (test.row == nil) != (check.Score == nil) {
+				t.Fatalf("the row's score is shown only when the row was found: %+v", check)
+			}
+		})
+	}
+}
+
+// The report's headline quality follows the winner's signed verdict too, with
+// the scores it compared. The reviewer's case: a winner graded 0.80 with a
+// signed PASS against a control graded 0.93 read BLOCK with watch 5 and block
+// 10 by the agreement rule.
+func TestAMigrationReportsHeadlineQualityFollowsTheVerdict(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		outcome string
+		unread  bool
+		want    string
+		says    string
+	}{
+		"PASS":            {releaseguard.QualityPass, false, releaseguard.QualityPass, "PASS against the baseline"},
+		"BLOCK":           {releaseguard.QualityBlock, false, releaseguard.QualityBlock, "BLOCK against the baseline"},
+		"verdicts unread": {releaseguard.QualityPass, true, releaseguard.QualityUnknown, "not known: the verdicts could not be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			evidence := migrationEvidence(t, rateCard())
+			evidence.Quality["quality-winner"] = domain.QualityEvidence{ID: "quality-winner", RevisionID: "rev-winner", Source: domain.QualityEvidenceSourceInferCrane, Evaluator: qualitycheck.GradedEvaluator, Suite: "support-graded", Score: 0.80, Passed: true, SampleCount: 500}
+			evidence.Quality["quality-control"] = domain.QualityEvidence{ID: "quality-control", RevisionID: "rev-control", Source: domain.QualityEvidenceSourceInferCrane, Evaluator: qualitycheck.GradedEvaluator, Suite: "support-graded", Score: 0.93, Passed: true, SampleCount: 500}
+			evidence.CurrentAPI.Verdicts[0].Verdict, evidence.CurrentAPI.VerdictsUnread = test.outcome, test.unread
+			quality := Assemble(evidence).Quality
+			if quality.Verdict != test.want || !strings.Contains(quality.Reason, test.says) || quality.WatchThresholdPercent != nil || quality.BlockThresholdPercent != nil || quality.RegressionPercent != nil {
+				t.Fatalf("headline quality %+v, want %s saying %q and no agreement thresholds", quality, test.want, test.says)
+			}
+			if !test.unread && (quality.Basis != BasisCampaignGate || quality.WinnerScore == nil || *quality.WinnerScore != 0.94 || quality.BaselineScore == nil || *quality.BaselineScore != 0.95) {
+				t.Fatalf("the headline does not carry the verdict's own scores: %+v", quality)
+			}
+		})
+	}
+}
+
+// The report reads the verdicts even when the baseline no longer resolves,
+// and a failed verdict read leaves them not known instead of failing it.
+func TestALoadReadsTheVerdictsWhateverTheBaseline(t *testing.T) {
+	evidence := migrationEvidence(t, rateCard())
+	evidence.Quality["quality-winner"] = domain.QualityEvidence{ID: "quality-winner", RevisionID: "rev-winner", Source: domain.QualityEvidenceSourceInferCrane, Evaluator: qualitycheck.GradedEvaluator, Suite: "support-graded", Score: 0.80, Passed: true, SampleCount: 500}
+	var proposal optimizer.Proposal
+	if err := json.Unmarshal([]byte(evidence.Campaign.ProposalJSON), &proposal); err != nil {
+		t.Fatal(err)
+	}
+	proposal.Input.Migration = &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "primary"}
+	encoded, _ := json.Marshal(proposal)
+	evidence.Campaign.ProposalJSON = string(encoded)
+	verdicts := evidence.CurrentAPI.Verdicts
+	gone := &baselineStore{fakeStore: &fakeStore{evidence: evidence, owner: "tenant-a"}, baselineErr: domain.ErrNotFound, verdicts: verdicts}
+	report, err := Load(t.Context(), gone, "tenant-a", "campaign-1", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.CurrentAPI == nil || report.CurrentAPI.Quality.Verdict != releaseguard.QualityPass || report.Quality.Verdict != releaseguard.QualityPass ||
+		candidateByID(t, report, "winner").AnswerCheck.Verdict != releaseguard.QualityPass || !strings.Contains(report.CurrentAPI.Latency.Reason, "no longer exists") {
+		t.Fatalf("a baseline that no longer resolves hid its verdicts: current %+v, quality %+v", report.CurrentAPI, report.Quality)
+	}
+	failing := &baselineStore{fakeStore: &fakeStore{evidence: evidence, owner: "tenant-a"}, verdictsErr: errors.New("database unavailable")}
+	report, err = Load(t.Context(), failing, "tenant-a", "campaign-1", Options{})
+	if err != nil {
+		t.Fatalf("a failed verdict read failed the whole report: %v", err)
+	}
+	check := candidateByID(t, report, "winner").AnswerCheck
+	if check.Verdict != releaseguard.QualityUnknown || !strings.Contains(check.Reason, "the verdicts could not be read") || report.Quality.Verdict != releaseguard.QualityUnknown ||
+		!strings.Contains(report.CurrentAPI.Quality.Reason, "could not be read") {
+		t.Fatalf("unread verdicts: answer check %+v, quality %+v, current %+v", check, report.Quality, report.CurrentAPI.Quality)
+	}
+}
+
+// A migration run that qualified a setup and was then cleaned up recovers its
+// winner from the recorded verdict (decidedBeforeCleanup). With the verdicts
+// unread, the report states no outcome, never "No setup qualified", and says it
+// is not ready; once they are read, it shows the recorded winner.
+func TestACleanedMigrationRunStatesNoOutcomeWithoutItsVerdicts(t *testing.T) {
+	t.Parallel()
+	evidence := func(unread bool) Evidence {
+		f := cleanedFixture("winner")
+		f.arms[1].failure = "approval_expired_before_activation"
+		e := f.evidence()
+		e.CurrentAPI = &CurrentAPIEvidence{Endpoint: "support-bot", Binding: "primary", BindingID: "binding-1", Now: time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC), VerdictsUnread: unread,
+			Verdicts: []domain.MigrationQualityVerdict{{ID: "verdict-1", CandidateRunID: "winner", BindingID: "binding-1", RevisionID: "rev-winner", Verdict: releaseguard.QualityPass, Code: "quality_within_policy", MarginPercent: 5}}}
+		if unread {
+			e.CurrentAPI.Verdicts = nil
+		}
+		return e
+	}
+	unread := Assemble(evidence(true))
+	if unread.Outcome.Kind != OutcomeUnknown || !strings.Contains(unread.Outcome.Headline, "Not known: the verdicts could not be read") || strings.Contains(unread.Outcome.Headline, "No setup qualified") || !unread.VerdictsUnread() {
+		t.Fatalf("unread verdicts stated an outcome: %+v (not ready %v)", unread.Outcome, unread.VerdictsUnread())
+	}
+	read := Assemble(evidence(false))
+	if read.Outcome.Kind != OutcomeWinnerSelected || read.Outcome.WinnerCandidateID != "winner" || read.VerdictsUnread() {
+		t.Fatalf("the recorded winner was not recovered once the verdicts were read: %+v", read.Outcome)
+	}
 }
 
 func rateCard() *apibaseline.RateCard {
@@ -248,13 +398,20 @@ func TestADeploymentBaselineNamesTheModelServedTodayInEveryReason(t *testing.T) 
 	}
 }
 
-// baselineStore serves a migration campaign's baseline binding.
+// baselineStore serves a migration campaign's baseline binding and its
+// verdicts, or fails either read.
 type baselineStore struct {
 	*fakeStore
-	baseline domain.MigrationBaseline
+	baseline    domain.MigrationBaseline
+	baselineErr error
+	verdicts    []domain.MigrationQualityVerdict
+	verdictsErr error
 }
 
 func (s *baselineStore) MigrationBaseline(_ context.Context, tenant, endpoint, binding string) (domain.MigrationBaseline, error) {
+	if s.baselineErr != nil {
+		return domain.MigrationBaseline{}, s.baselineErr
+	}
 	if tenant != s.owner || endpoint != "support-bot" || binding != "primary" {
 		return domain.MigrationBaseline{}, domain.ErrNotFound
 	}
@@ -266,7 +423,7 @@ func (s *baselineStore) BindingRateCard(context.Context, string, string) (*apiba
 }
 
 func (s *baselineStore) MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error) {
-	return nil, nil
+	return s.verdicts, s.verdictsErr
 }
 
 func TestLoadCarriesTheBaselineKind(t *testing.T) {
