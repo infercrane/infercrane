@@ -164,19 +164,19 @@ func TestMigrationSwitchStagesCanaryPrimaryAndRollback(t *testing.T) {
 	}
 	// A BLOCK verdict, or a PASS for another revision, admits no plan.
 	blocked := f.verdict(t, ctx, s, releaseguard.QualityBlock, f.deployment.ActiveRevisionID)
-	if _, err = s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, blocked.ID, 0, time.Hour); !errors.Is(err, ErrConflict) {
+	if _, err = s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, blocked.ID, 0, time.Hour, ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("BLOCK verdict canary error=%v", err)
 	}
 	stale := f.verdict(t, ctx, s, releaseguard.QualityPass, "another-revision")
-	if _, err = s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, stale.ID, 0, time.Hour); !errors.Is(err, ErrConflict) {
+	if _, err = s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, stale.ID, 0, time.Hour, ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale revision canary error=%v", err)
 	}
-	if _, err = s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, stale.ID, 2000, time.Hour); err == nil {
+	if _, err = s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, stale.ID, 2000, time.Hour, ""); err == nil {
 		t.Fatal("a 20% canary was accepted")
 	}
 
 	pass := f.verdict(t, ctx, s, releaseguard.QualityPass, f.deployment.ActiveRevisionID)
-	canary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour)
+	canary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestMigrationSwitchStagesCanaryPrimaryAndRollback(t *testing.T) {
 	f.record(t, ctx, s, f.closedAPI, "closed-2", 320, 100, 60, 20)
 	f.record(t, ctx, s, owned, "owned-1", 900, 100, 0, 20)
 	f.record(t, ctx, s, owned, "owned-2", 950, 100, 0, 20)
-	slow, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour)
+	slow, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestMigrationSwitchStagesCanaryPrimaryAndRollback(t *testing.T) {
 	if _, err = s.SetEndpointReleaseGuardPolicy(ctx, "global", f.endpoint.Name, policy); err != nil {
 		t.Fatal(err)
 	}
-	primary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour)
+	primary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestMigrationSwitchStagesCanaryPrimaryAndRollback(t *testing.T) {
 		t.Fatalf("primary plan=%+v", resolved.ActivePlan)
 	}
 
-	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour)
+	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, "")
 	if err != nil || !rollback.Activated || rollback.Plan.ID != f.closedPlan.ID {
 		t.Fatalf("rollback=%+v err=%v", rollback, err)
 	}
@@ -383,7 +383,7 @@ func TestMigrationSwitchFromAnOpenModelYouServe(t *testing.T) {
 		t.Fatalf("a primary-fallback plan with the baseline first was admitted: %v", err)
 	}
 
-	canary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour)
+	canary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +420,7 @@ func TestMigrationSwitchFromAnOpenModelYouServe(t *testing.T) {
 	}
 	f.record(t, ctx, s, owned, "owned-open-1", 250, 100, 0, 20)
 	f.record(t, ctx, s, owned, "owned-open-2", 260, 100, 0, 20)
-	primary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour)
+	primary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestMigrationSwitchFromAnOpenModelYouServe(t *testing.T) {
 		t.Fatalf("primary plan=%+v", resolved.ActivePlan)
 	}
 
-	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour)
+	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, "")
 	if err != nil {
 		t.Fatal(err)
 	}

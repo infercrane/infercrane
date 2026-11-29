@@ -629,13 +629,21 @@ type MigrationStage struct {
 // API, or an open model the endpoint already serves) to an owned deployment
 // on an endpoint: it creates (or reuses) the step's plan,
 // stages it as the candidate, evaluates Release Guard, and activates it on
-// PASS. The caller refreshes routes after an activation.
-func (s *Store) StageMigration(ctx context.Context, tenant, endpointName, step, verdictID string, canaryBasis int, window time.Duration) (MigrationStage, error) {
+// PASS. The caller refreshes routes after an activation. A non-empty
+// expectedPlanID is the active plan the caller decided from: when the
+// endpoint serves another, the step is refused and nothing changes.
+func (s *Store) StageMigration(ctx context.Context, tenant, endpointName, step, verdictID string, canaryBasis int, window time.Duration, expectedPlanID string) (MigrationStage, error) {
 	resolved, err := s.ResolveEndpointForTenant(ctx, tenant, endpointName)
 	if err != nil {
 		return MigrationStage{}, err
 	}
 	stage := MigrationStage{Step: step}
+	if expectedPlanID != "" && resolved.ActivePlan.ID != expectedPlanID {
+		// The step is prepared against the plan read here, and the candidate
+		// and activation below hold the endpoint row's lock and refuse it if
+		// that plan changed, so a match here is also checked under the lock.
+		return stage, fmt.Errorf("%w: %w: it no longer serves %s, the plan this step was taken from (expected_plan_id); read the endpoint and decide again", ErrConflict, domain.ErrMigrationPlanChanged, expectedPlanID)
+	}
 	var plan domain.ServingPlan
 	switch step {
 	case MigrationStepCanary:
@@ -742,7 +750,7 @@ func (s *Store) StageMigration(ctx context.Context, tenant, endpointName, step, 
 		case !ready && active.RoutingPolicy == "primary-fallback":
 			// From primary, abandoning never commits to the owned deployment:
 			// that is finish, taken explicitly.
-			return stage, fmt.Errorf("%w: the migration is on primary and its baseline cannot serve, so abandon would commit to the new model; run infercrane migrate finish %s to keep the new model alone (rollback then ends), or start the baseline (or wake it if it scales to zero) and roll back", ErrConflict, endpointName)
+			return stage, fmt.Errorf("%w: %w; run infercrane migrate finish %s to keep the new model alone (rollback then ends), or start the baseline (or wake it if it scales to zero) and roll back", ErrConflict, domain.ErrMigrationAbandonWouldCommit, endpointName)
 		case !ready:
 			// From a canary the baseline cannot take traffic back: the owned
 			// deployment stays alone, if its PASS verdict still holds. The
@@ -877,7 +885,7 @@ func (s *Store) findOrCreatePlan(ctx context.Context, tenant string, resolved do
 // StartMigrationCanary is the canary step a migration campaign's activation
 // takes: at most 5% of the endpoint's traffic to the verdict's deployment.
 func (s *Store) StartMigrationCanary(ctx context.Context, tenant, endpoint, verdictID string) (bool, string, error) {
-	stage, err := s.StageMigration(ctx, tenant, endpoint, MigrationStepCanary, verdictID, MaxMigrationCanaryBasisPoints, time.Hour)
+	stage, err := s.StageMigration(ctx, tenant, endpoint, MigrationStepCanary, verdictID, MaxMigrationCanaryBasisPoints, time.Hour, "")
 	if errors.Is(err, errServingPlanAlreadyActive) {
 		// A retried activation: this verdict's canary already serves.
 		return true, "", nil

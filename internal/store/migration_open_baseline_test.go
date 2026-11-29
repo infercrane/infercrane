@@ -84,7 +84,7 @@ func TestOpenModelMigrationPinsTheBaselineRevision(t *testing.T) {
 	if _, err = s.CreateServingPlan(ctx, "global", m.canaryPlan(stale.ID, 1, 19)); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "another revision") {
 		t.Fatalf("a plan on a verdict for another baseline revision: %v", err)
 	}
-	if _, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, stale.ID, 0, time.Hour); !errors.Is(err, ErrConflict) {
+	if _, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, stale.ID, 0, time.Hour, ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("a canary on a verdict for another baseline revision: %v", err)
 	}
 	unpinned, err := m.recordPinnedVerdict(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID, "", "")
@@ -98,7 +98,7 @@ func TestOpenModelMigrationPinsTheBaselineRevision(t *testing.T) {
 		t.Fatalf("the endpoint left the large model: %+v", plan)
 	}
 	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
-	canary, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour)
+	canary, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, "")
 	if err != nil || !canary.Activated {
 		t.Fatalf("a canary on the current revision: %+v %v", canary.Evaluation, err)
 	}
@@ -113,7 +113,7 @@ func TestOpenModelMigrationCanaryWaitsForARoutedReadyBaseline(t *testing.T) {
 	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
 	refused := func(name string) {
 		t.Helper()
-		stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour)
+		stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, "")
 		if err != nil || stage.Activated || stage.Evaluation.Decision != "REJECT" || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_canary_baseline_not_routed") {
 			t.Fatalf("%s: %+v %v", name, stage.Evaluation, err)
 		}
@@ -135,7 +135,7 @@ func TestOpenModelMigrationCanaryWaitsForARoutedReadyBaseline(t *testing.T) {
 	if err := s.SetTargetHealth(ctx, m.bigTarget.ID, "healthy"); err != nil {
 		t.Fatal(err)
 	}
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("a routed, ready baseline: %+v %v", stage.Evaluation, err)
 	}
 }
@@ -147,7 +147,7 @@ func TestOpenModelMigrationKeepsItsRollbackTarget(t *testing.T) {
 	s := openStore(t, ctx)
 	m := newOpenModelMigration(t, ctx, s)
 	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("canary: %+v %v", stage.Evaluation, err)
 	}
 	if endpoint, err := migrationRollbackEndpoint(ctx, s, "global", m.bigDeployment.ID); err != nil || endpoint != m.endpoint.Name {
@@ -165,7 +165,7 @@ func TestOpenModelMigrationKeepsItsRollbackTarget(t *testing.T) {
 	if err := s.SetTargetHealth(ctx, m.bigTarget.ID, "unhealthy"); err != nil {
 		t.Fatal(err)
 	}
-	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour)
+	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, "")
 	if err != nil || stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_rollback_baseline_not_ready") {
 		t.Fatalf("rollback to a baseline that cannot serve: %+v %v", stage.Evaluation, err)
 	}
@@ -175,7 +175,7 @@ func TestOpenModelMigrationKeepsItsRollbackTarget(t *testing.T) {
 	if err = s.SetTargetHealth(ctx, m.bigTarget.ID, "healthy"); err != nil {
 		t.Fatal(err)
 	}
-	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("rollback to a ready baseline: %+v %v", stage.Evaluation, err)
 	}
 	if endpoint, err := migrationRollbackEndpoint(ctx, s, "global", m.bigDeployment.ID); err != nil || endpoint != "" {
@@ -190,10 +190,10 @@ func TestOpenModelMigrationFinishes(t *testing.T) {
 	s := openStore(t, ctx)
 	m := newOpenModelMigration(t, ctx, s)
 	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("canary: %+v %v", stage.Evaluation, err)
 	}
-	if _, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepFinish, "", 0, time.Hour); !errors.Is(err, ErrConflict) {
+	if _, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepFinish, "", 0, time.Hour, ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("finish from a canary: %v", err)
 	}
 	policy, err := s.EndpointReleaseGuardPolicy(ctx, "global", m.endpoint.Name)
@@ -212,7 +212,7 @@ func TestOpenModelMigrationFinishes(t *testing.T) {
 	}
 	m.record(t, ctx, s, m.small, "small-finish-1", 250, 100, 0, 20)
 	m.record(t, ctx, s, m.small, "small-finish-2", 260, 100, 0, 20)
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("primary: %+v %v", stage.Evaluation, err)
 	}
 
@@ -220,20 +220,20 @@ func TestOpenModelMigrationFinishes(t *testing.T) {
 	if _, err = s.ExecContext(ctx, `UPDATE targets SET health='unhealthy' WHERE id IN (SELECT target_id FROM deployment_targets WHERE deployment_id=?)`, m.deployment.ID); err != nil {
 		t.Fatal(err)
 	}
-	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepFinish, "", 0, time.Hour)
+	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepFinish, "", 0, time.Hour, "")
 	if err != nil || stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_finish_owned_not_ready") {
 		t.Fatalf("finish with the small model down: %+v %v", stage.Evaluation, err)
 	}
 	if _, err = s.ExecContext(ctx, `UPDATE targets SET health='healthy' WHERE id IN (SELECT target_id FROM deployment_targets WHERE deployment_id=?)`, m.deployment.ID); err != nil {
 		t.Fatal(err)
 	}
-	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepFinish, "", 0, time.Hour); err != nil || !stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_finished") {
+	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepFinish, "", 0, time.Hour, ""); err != nil || !stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_finished") {
 		t.Fatalf("finish: %+v %v", stage.Evaluation, err)
 	}
 	if plan := activePlan(t, ctx, s, m.endpoint.Name); plan.RoutingPolicy != "manual" || plan.MigrationVerdictID != "" || len(plan.Bindings) != 1 || plan.Bindings[0].BindingID != m.small.ID {
 		t.Fatalf("finished plan = %+v", plan)
 	}
-	if _, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour); !errors.Is(err, ErrConflict) {
+	if _, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("rollback after finish: %v", err)
 	}
 	if _, _, err = s.SubmitDeploymentDelete(ctx, "global", m.bigDeployment.Name, m.bigDeployment.ID, domain.Operation{Kind: workflows.DeleteKind, IdempotencyKey: "delete-big-" + m.suffix}); err != nil {
@@ -275,7 +275,7 @@ func TestOpenModelMigrationStaysOnItsEndpointAndTenant(t *testing.T) {
 	if _, err = m.recordVerdictAs(t, ctx, s, "other-tenant", m.big); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("another tenant recorded a verdict: %v", err)
 	}
-	if _, err = s.StageMigration(ctx, "other-tenant", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); !errors.Is(err, domain.ErrNotFound) {
+	if _, err = s.StageMigration(ctx, "other-tenant", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("another tenant staged a canary: %v", err)
 	}
 	if ready, readyErr := s.MigrationBindingReady(ctx, "other-tenant", m.big); readyErr != nil || ready {
@@ -294,7 +294,7 @@ func TestOpenModelMigrationSerializesSwitchesAndCapsTheCanary(t *testing.T) {
 	m := newOpenModelMigration(t, ctx, s)
 	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
 
-	if _, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, MaxMigrationCanaryBasisPoints+1, time.Hour); err == nil {
+	if _, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, MaxMigrationCanaryBasisPoints+1, time.Hour, ""); err == nil {
 		t.Fatal("a canary above 5% was staged")
 	}
 	wide, err := s.CreateServingPlan(ctx, "global", m.canaryPlan(pass.ID, 1, 1))
@@ -343,19 +343,19 @@ func TestClosedAPIMigrationBehavesAsBefore(t *testing.T) {
 	if err := s.SetEndpointState(ctx, "global", f.endpoint.ID, "degraded"); err != nil {
 		t.Fatal(err)
 	}
-	canary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour)
+	canary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, "")
 	if err != nil || !canary.Activated || !strings.Contains(canary.Evaluation.MetricsJSON, `"closed_api_binding":"primary"`) {
 		t.Fatalf("a closed API's canary on a degraded endpoint: %+v %v", canary.Evaluation, err)
 	}
 	for _, step := range []string{MigrationStepFinish, MigrationStepAbandon} {
-		if _, err = s.StageMigration(ctx, "global", f.endpoint.Name, step, "", 0, time.Hour); !errors.Is(err, ErrConflict) {
+		if _, err = s.StageMigration(ctx, "global", f.endpoint.Name, step, "", 0, time.Hour, ""); !errors.Is(err, ErrConflict) {
 			t.Fatalf("%s for a closed API: %v", step, err)
 		}
 	}
 	if _, err = s.ExecContext(ctx, `UPDATE targets SET health='unhealthy' WHERE id=?`, f.closedAPI.TargetID); err != nil {
 		t.Fatal(err)
 	}
-	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour)
+	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, "")
 	if err != nil || !rollback.Activated || !strings.Contains(rollback.Evaluation.ReasonCodesJSON, "migration_rollback_to_closed_api") {
 		t.Fatalf("rollback to a closed API whose health check failed: %+v %v", rollback.Evaluation, err)
 	}
@@ -370,11 +370,11 @@ func TestOpenModelMigrationCanBeAbandoned(t *testing.T) {
 	s := openStore(t, ctx)
 	m := newOpenModelMigration(t, ctx, s)
 	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("canary: %+v %v", stage.Evaluation, err)
 	}
 	// The large model is ready: abandoning is a rollback to it.
-	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour)
+	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour, "")
 	if err != nil || !stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_rollback_to_baseline") {
 		t.Fatalf("abandon with the large model ready: %+v %v", stage.Evaluation, err)
 	}
@@ -384,16 +384,16 @@ func TestOpenModelMigrationCanBeAbandoned(t *testing.T) {
 
 	// Canary again; then the large model goes down, rollback is refused, and
 	// abandon leaves the small model alone.
-	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("second canary: %+v %v", stage.Evaluation, err)
 	}
 	if err = s.SetTargetHealth(ctx, m.bigTarget.ID, "unhealthy"); err != nil {
 		t.Fatal(err)
 	}
-	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour); err != nil || stage.Activated || !strings.Contains(stage.Evaluation.MetricsJSON, "wake it") {
+	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, ""); err != nil || stage.Activated || !strings.Contains(stage.Evaluation.MetricsJSON, "wake it") {
 		t.Fatalf("rollback with the large model down: %+v %v", stage.Evaluation, err)
 	}
-	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour); err != nil || !stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_abandoned_to_owned") {
+	if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour, ""); err != nil || !stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_abandoned_to_owned") {
 		t.Fatalf("abandon with the large model down: %+v %v", stage.Evaluation, err)
 	}
 	if plan := activePlan(t, ctx, s, m.endpoint.Name); plan.MigrationVerdictID != "" || len(plan.Bindings) != 1 || plan.Bindings[0].BindingID != m.small.ID {
@@ -428,7 +428,7 @@ func TestOpenModelMigrationFinishAndAbandonCheckTheJudgedRevision(t *testing.T) 
 	if err := s.SetTargetHealth(ctx, m.bigTarget.ID, "unhealthy"); err != nil {
 		t.Fatal(err)
 	}
-	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour)
+	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour, "")
 	if err != nil || stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_abandon_revision_not_judged") || !strings.Contains(stage.Evaluation.MetricsJSON, "put the judged revision back") {
 		t.Fatalf("abandon to a revision the verdict did not judge: %+v %v", stage.Evaluation, err)
 	}
@@ -462,7 +462,7 @@ func TestOpenModelMigrationAbandonFromPrimaryNeverCommits(t *testing.T) {
 	s := openStore(t, ctx)
 	m := newOpenModelMigration(t, ctx, s)
 	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("canary: %+v %v", stage.Evaluation, err)
 	}
 	policy, err := s.EndpointReleaseGuardPolicy(ctx, "global", m.endpoint.Name)
@@ -481,7 +481,7 @@ func TestOpenModelMigrationAbandonFromPrimaryNeverCommits(t *testing.T) {
 	}
 	m.record(t, ctx, s, m.small, "small-abandon-1", 250, 100, 0, 20)
 	m.record(t, ctx, s, m.small, "small-abandon-2", 260, 100, 0, 20)
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("primary: %+v %v", stage.Evaluation, err)
 	}
 
@@ -489,7 +489,7 @@ func TestOpenModelMigrationAbandonFromPrimaryNeverCommits(t *testing.T) {
 	if err = s.SetTargetHealth(ctx, m.bigTarget.ID, "unhealthy"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "migrate finish") || !strings.Contains(err.Error(), "roll back") {
+	if _, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour, ""); !errors.Is(err, ErrConflict) || !errors.Is(err, domain.ErrMigrationAbandonWouldCommit) || !strings.Contains(err.Error(), "migrate finish") || !strings.Contains(err.Error(), "roll back") {
 		t.Fatalf("abandon from primary with the large model down: %v", err)
 	}
 	if plan := activePlan(t, ctx, s, m.endpoint.Name); plan.RoutingPolicy != "primary-fallback" || plan.MigrationVerdictID != pass.ID {
@@ -500,7 +500,7 @@ func TestOpenModelMigrationAbandonFromPrimaryNeverCommits(t *testing.T) {
 	if err = s.SetTargetHealth(ctx, m.bigTarget.ID, "healthy"); err != nil {
 		t.Fatal(err)
 	}
-	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour)
+	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour, "")
 	if err != nil || !stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_rollback_to_baseline") || strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_finished") {
 		t.Fatalf("abandon from primary with the large model ready: %+v %v", stage.Evaluation, err)
 	}

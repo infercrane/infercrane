@@ -401,7 +401,7 @@ var errServingPlanAlreadyActive = fmt.Errorf("%w: the endpoint already serves th
 // errEndpointPlanChanged: another change to the endpoint's plans landed while
 // a migration step was being taken, so the step is refused, not applied to a
 // state it was not prepared for.
-var errEndpointPlanChanged = fmt.Errorf("%w: another change to the endpoint's serving plans landed while this step was taken; read the endpoint and try again", ErrConflict)
+var errEndpointPlanChanged = fmt.Errorf("%w: %w while this step was taken: another step landed first; read the endpoint and try again", ErrConflict, domain.ErrMigrationPlanChanged)
 
 // setEndpointPlan sets one of the endpoint's plan slots under the endpoint
 // row's lock. With expectedActive, the endpoint must still serve that plan.
