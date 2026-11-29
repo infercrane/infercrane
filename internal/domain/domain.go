@@ -1096,6 +1096,20 @@ type RouterGeneration struct {
 // transient; the canary can be taken once the baseline serves.
 var ErrMigrationBaselineNotRouted = errors.New("the migration's baseline is not routed and ready on the endpoint yet")
 
+// ErrDatasetNoUpload: a registration was to be deleted with its uploaded
+// copy, and the set has none. Nothing is deleted.
+var ErrDatasetNoUpload = errors.New("the set has no copy uploaded to InferCrane")
+
+// DatasetReferences counts what still names a set whose uploaded copy was
+// deleted: runs awaiting approval, runs in progress (approved, running, or
+// ranked with checks still to come), and Stay optimized policies. Each waits
+// until the set is uploaded again.
+type DatasetReferences struct {
+	RunsAwaitingApproval  int `json:"runs_awaiting_approval"`
+	RunsInProgress        int `json:"runs_in_progress"`
+	StayOptimizedPolicies int `json:"stay_optimized_policies"`
+}
+
 // ErrMigrationVerdictSuperseded: a migration step cited a PASS verdict that a
 // newer verdict for the same campaign, setup and revision (an UNKNOWN or a
 // BLOCK from later evidence) replaced. The newest verdict decides, so the

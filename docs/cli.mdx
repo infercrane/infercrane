@@ -482,13 +482,17 @@ infercrane data list
 infercrane data inspect sha256:DIGEST
 infercrane data register support-tasks.task-set.manifest.json
 infercrane data delete sha256:DIGEST
+infercrane data delete --with-upload sha256:DIGEST
 ```
 
 `data` manages the evaluation and training sets registered with the control plane. A registration
 is a manifest: names, counts, digests, licence, and dates, never text. `register` checks the
 manifest with the control plane's rules before sending it; `list` and `inspect` show where you keep
 each set, when it expires, and whether InferCrane also stores its text because you uploaded it;
-`delete` removes the registration and leaves your files alone.
+`delete` removes the registration and leaves your files alone. With `--with-upload` it also removes
+the copy you uploaded to InferCrane, in the same step, and says how many runs and Stay optimized
+policies still name the set; they wait until it is uploaded again. A set with no uploaded copy is
+refused and nothing is deleted.
 
 ### `results`
 

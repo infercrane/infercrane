@@ -85,18 +85,22 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		servers = append(servers, &http.Server{Addr: cfg.AdminListen, Handler: sw.AdminHandler(), ReadHeaderTimeout: 10 * time.Second})
 	}
 	failed := make(chan error, len(servers))
-	for _, server := range servers {
+	// The log names the addresses the listeners hold, so a port of 0 shows the
+	// one the system picked.
+	attributes := []any{"awake", specswitch.InitialEngine(cfg), "policy", cfg.Policy}
+	for index, server := range servers {
 		listener, listenErr := net.Listen("tcp", server.Addr)
 		if listenErr != nil {
 			return listenErr
 		}
+		attributes = append(attributes, []string{"listen", "admin"}[index], listener.Addr().String())
 		go func() {
 			if serveErr := server.Serve(listener); !errors.Is(serveErr, http.ErrServerClosed) {
 				failed <- serveErr
 			}
 		}()
 	}
-	logger.Info("speculation switch serving", "listen", cfg.Listen, "awake", specswitch.InitialEngine(cfg), "policy", cfg.Policy)
+	logger.Info("speculation switch serving", attributes...)
 	go sw.Run(ctx)
 	select {
 	case <-ctx.Done():

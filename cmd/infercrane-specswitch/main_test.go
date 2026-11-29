@@ -72,19 +72,34 @@ func fakeEngine(args []string) int {
 	return 0
 }
 
-func freePort(t *testing.T) string {
+// freePorts returns n different loopback ports for the engines, free a moment
+// ago. It keeps all n open until it has them all: on Linux a listener on port
+// 0 gets one of about 7,000 ports (the odd ones in the lower half of the
+// ephemeral range), so ports taken and let go one at a time can repeat. On 29
+// November CI gave the switch's address and drafts-3's the same port, and the
+// test talked to drafts-3 without the switch. The switch itself listens on port
+// 0 (startCommand).
+func freePorts(t *testing.T, n int) []string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	ports := make([]string, n)
+	listeners := make([]net.Listener, 0, n)
+	defer func() {
+		for _, listener := range listeners {
+			listener.Close()
+		}
+	}()
+	for index := range ports {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners = append(listeners, listener)
+		_, ports[index], _ = net.SplitHostPort(listener.Addr().String())
 	}
-	defer listener.Close()
-	_, port, _ := net.SplitHostPort(listener.Addr().String())
-	return port
+	return ports
 }
 
-func engineFor(t *testing.T, name string, drafts int) specswitch.Engine {
-	port := freePort(t)
+func engineFor(t *testing.T, name string, drafts int, port string) specswitch.Engine {
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -116,33 +131,27 @@ func TestCheckEngineCommandKeepsEnginesOnTheLoopback(t *testing.T) {
 }
 
 func TestCommandStartsEnginesSleepsAllButOneAndServes(t *testing.T) {
-	three, one := engineFor(t, "drafts-3", 3), engineFor(t, "drafts-1", 1)
-	listen := "127.0.0.1:" + freePort(t)
-	admin := "127.0.0.1:" + freePort(t)
-	cfg := specswitch.Config{Listen: listen, AdminListen: admin, Engines: []specswitch.Engine{three, one},
-		Policies: map[string][]specswitch.Band{"throughput": {{UpTo: 8, Engine: "drafts-3"}, {Engine: "drafts-1"}}}, Policy: "throughput"}
-	encoded, _ := json.Marshal(cfg)
-	ctx, cancel := context.WithCancel(context.Background())
-	var out lockedBuffer
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, []string{"--config-json", string(encoded), "--start-timeout", "30s"}, &out) }()
+	ports := freePorts(t, 2)
+	three, one := engineFor(t, "drafts-3", 3, ports[0]), engineFor(t, "drafts-1", 1, ports[1])
+	served, out, stop := startCommand(t, specswitch.Config{Listen: "127.0.0.1:0", AdminListen: "127.0.0.1:0",
+		Engines:  []specswitch.Engine{three, one},
+		Policies: map[string][]specswitch.Band{"throughput": {{UpTo: 8, Engine: "drafts-3"}, {Engine: "drafts-1"}}}, Policy: "throughput"})
 
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		response, err := http.Get("http://" + listen + "/health")
-		if err == nil {
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatalf("the switch never became healthy:\n%s", out.String())
-		}
-		time.Sleep(50 * time.Millisecond)
+	// The switch answers /health itself, with the engine it keeps awake.
+	health, err := http.Get("http://" + served.Listen + "/health")
+	if err != nil {
+		t.Fatal(err)
 	}
-	response, err := http.Post("http://"+listen+"/v1/completions", "application/json", strings.NewReader(`{"model":"fake/model","prompt":"hi"}`))
+	var switchHealth struct {
+		Healthy bool   `json:"healthy"`
+		Awake   string `json:"awake"`
+	}
+	_ = json.NewDecoder(health.Body).Decode(&switchHealth)
+	health.Body.Close()
+	if health.StatusCode != http.StatusOK || !switchHealth.Healthy || switchHealth.Awake != "drafts-3" {
+		t.Fatalf("/health answered %d %+v, want the switch healthy with drafts-3 awake", health.StatusCode, switchHealth)
+	}
+	response, err := http.Post("http://"+served.Listen+"/v1/completions", "application/json", strings.NewReader(`{"model":"fake/model","prompt":"hi"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +175,7 @@ func TestCommandStartsEnginesSleepsAllButOneAndServes(t *testing.T) {
 	if sleeping(three) || !sleeping(one) {
 		t.Fatalf("drafts-3 asleep=%t, drafts-1 asleep=%t; want only drafts-1 asleep", sleeping(three), sleeping(one))
 	}
-	state, err := http.Get("http://" + admin + "/switch/state")
+	state, err := http.Get("http://" + served.Admin + "/switch/state")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,8 +183,7 @@ func TestCommandStartsEnginesSleepsAllButOneAndServes(t *testing.T) {
 	if state.StatusCode != http.StatusOK {
 		t.Fatalf("admin state answered %d", state.StatusCode)
 	}
-	cancel()
-	if err := <-done; err != nil {
+	if err := stop(); err != nil {
 		t.Fatalf("run ended with %v", err)
 	}
 	if _, err := http.Get(three.URL + "/health"); err == nil {
@@ -187,10 +195,11 @@ func TestCommandStartsEnginesSleepsAllButOneAndServes(t *testing.T) {
 }
 
 func TestCommandExitsWhenAnEngineCannotStart(t *testing.T) {
-	three, one := engineFor(t, "drafts-3", 3), engineFor(t, "drafts-1", 1)
+	ports := freePorts(t, 2)
+	three, one := engineFor(t, "drafts-3", 3, ports[0]), engineFor(t, "drafts-1", 1, ports[1])
 	one.Env = nil // the test binary then runs its tests instead of serving, and exits
-	one.Command = []string{"/usr/bin/false", "--host", "127.0.0.1", "--port", strings.TrimPrefix(one.URL, "http://127.0.0.1:"), "--enable-sleep-mode"}
-	cfg := specswitch.Config{Listen: "127.0.0.1:" + freePort(t), Engines: []specswitch.Engine{three, one},
+	one.Command = []string{"/usr/bin/false", "--host", "127.0.0.1", "--port", ports[1], "--enable-sleep-mode"}
+	cfg := specswitch.Config{Listen: "127.0.0.1:0", Engines: []specswitch.Engine{three, one},
 		Policies: map[string][]specswitch.Band{"throughput": {{UpTo: 8, Engine: "drafts-3"}, {Engine: "drafts-1"}}}, Policy: "throughput"}
 	encoded, _ := json.Marshal(cfg)
 	var out lockedBuffer
@@ -200,14 +209,66 @@ func TestCommandExitsWhenAnEngineCannotStart(t *testing.T) {
 	}
 }
 
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
+// startCommand runs the command with cfg until stop is called or the test
+// ends. It returns once the command logs that it serves, with the addresses
+// that line names. stop ends the command and returns what run returned.
+func startCommand(t *testing.T, cfg specswitch.Config) (served servingLine, out *lockedBuffer, stop func() error) {
+	t.Helper()
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	out = &lockedBuffer{serving: make(chan servingLine, 1)}
+	var runErr error
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		runErr = run(ctx, []string{"--config-json", string(encoded), "--start-timeout", "30s"}, out)
+	}()
+	stop = func() error {
+		cancel()
+		<-ended
+		return runErr
+	}
+	t.Cleanup(func() { _ = stop() })
+	select {
+	case served = <-out.serving:
+	case <-ended:
+		t.Fatalf("the command ended before it served: %v\n%s", runErr, out.String())
+	case <-time.After(time.Minute):
+		t.Fatalf("the command did not serve within a minute:\n%s", out.String())
+	}
+	return served, out, stop
 }
 
+// servingLine is the log record in which the command says it serves.
+type servingLine struct {
+	Msg    string `json:"msg"`
+	Listen string `json:"listen"`
+	Admin  string `json:"admin"`
+}
+
+// lockedBuffer keeps the command's output and passes the serving line on to
+// serving, when that is set.
+type lockedBuffer struct {
+	mu      sync.Mutex
+	b       bytes.Buffer
+	serving chan servingLine
+}
+
+// Write takes whole lines: the command writes each log record, and each line
+// of an engine's output, with one call.
 func (l *lockedBuffer) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	var line servingLine
+	if l.serving != nil && json.Unmarshal(p, &line) == nil && line.Msg == "speculation switch serving" {
+		select {
+		case l.serving <- line:
+		default:
+		}
+	}
 	return l.b.Write(p)
 }
 
@@ -218,40 +279,21 @@ func (l *lockedBuffer) String() string {
 }
 
 func TestCommandSizesEnginesFromWhatTheFirstKeepsAsleep(t *testing.T) {
-	three, one, none := engineFor(t, "drafts-3", 3), engineFor(t, "drafts-1", 1), engineFor(t, "drafts-0", 0)
+	ports := freePorts(t, 3)
+	three, one, none := engineFor(t, "drafts-3", 3, ports[0]), engineFor(t, "drafts-1", 1, ports[1]), engineFor(t, "drafts-0", 0, ports[2])
 	three.Command = append(three.Command, "--gpu-memory-utilization", specswitch.MemoryShareToken)
 	one.Command = append(one.Command, "--gpu-memory-utilization", specswitch.MemoryShareToken)
 	none.Command = append(none.Command, "--gpu-memory-utilization", "0.80")
-	listen := "127.0.0.1:" + freePort(t)
-	cfg := specswitch.Config{Listen: listen, Engines: []specswitch.Engine{three, one, none},
+	served, out, stop := startCommand(t, specswitch.Config{Listen: "127.0.0.1:0", Engines: []specswitch.Engine{three, one, none},
 		Policies: map[string][]specswitch.Band{"throughput": {{UpTo: 8, Engine: "drafts-3"}, {Engine: "drafts-1"}}}, Policy: "throughput",
 		// One engine asleep keeps 900 MiB of an 81,559 MiB GPU.
-		Memory: specswitch.Memory{Probe: []string{"/bin/sh", "-c", "echo '900, 81559'"}, MarginMiB: 512, MaxShare: 0.98}}
-	encoded, _ := json.Marshal(cfg)
-	ctx, cancel := context.WithCancel(context.Background())
-	var out lockedBuffer
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, []string{"--config-json", string(encoded), "--start-timeout", "30s"}, &out) }()
+		Memory: specswitch.Memory{Probe: []string{"/bin/sh", "-c", "echo '900, 81559'"}, MarginMiB: 512, MaxShare: 0.98}})
 	defer func() {
-		cancel()
-		if err := <-done; err != nil {
+		if err := stop(); err != nil {
 			t.Errorf("run ended with %v", err)
 		}
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if response, err := http.Get("http://" + listen + "/health"); err == nil {
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the switch never became healthy:\n%s", out.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	response, err := http.Post("http://"+listen+"/v1/completions", "application/json", strings.NewReader(`{"model":"fake/model","prompt":"hi"}`))
+	response, err := http.Post("http://"+served.Listen+"/v1/completions", "application/json", strings.NewReader(`{"model":"fake/model","prompt":"hi"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,6 +35,21 @@ type stayOptimizedFake struct {
 	kernelMoves map[string]string
 	autoSpent   float64
 	trace       domain.ReplayTrace
+	// registered are the Data area's registrations, by digest; registryErr
+	// fails every read of them.
+	registered  map[string]domain.Dataset
+	registryErr error
+}
+
+func (f *stayOptimizedFake) Dataset(_ context.Context, _, digest string) (domain.Dataset, error) {
+	if f.registryErr != nil {
+		return domain.Dataset{}, f.registryErr
+	}
+	item, ok := f.registered[digest]
+	if !ok {
+		return domain.Dataset{}, domain.ErrNotFound
+	}
+	return item, nil
 }
 
 func newStayOptimizedFake(t *testing.T, policy continualoptimizer.Policy) *stayOptimizedFake {
@@ -317,6 +333,103 @@ func TestStayOptimizedRunsUseThePolicyEvalSet(t *testing.T) {
 	}
 	if got := optimizationcampaign.QualityEvalSetDigest(store.campaign); got != policy.QualityEvalSet {
 		t.Fatalf("proposed run eval set = %q, want %q", got, policy.QualityEvalSet)
+	}
+}
+
+// A policy whose eval set the Data area refuses makes no run: an expired or
+// training-only registration is refused as for any plan, and the recorded
+// decision says why.
+func TestStayOptimizedMakesNoRunOnARefusedEvalSet(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	expired := time.Now().UTC().Add(-time.Hour)
+	for name, test := range map[string]struct {
+		item domain.Dataset
+		code string
+	}{
+		"expired":       {domain.Dataset{ContentDigest: digest, Name: "support-cases", Kind: "graded_eval_set", ExpiresAt: &expired, Manifest: json.RawMessage(`{"uses":["evaluation"]}`)}, "quality_eval_set_expired"},
+		"training only": {domain.Dataset{ContentDigest: digest, Name: "support-pairs", Kind: "pairs_set", Manifest: json.RawMessage(`{"uses":["training"]}`)}, "quality_eval_set_training_only"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := continualoptimizer.DefaultPolicy()
+			policy.QualityEvalSet = digest
+			store := newStayOptimizedFake(t, policy)
+			store.registered = map[string]domain.Dataset{digest: test.item}
+			loop := StayOptimized{API: stayOptimizedAPI(t, store), Owner: "instance-a"}
+			if _, err := loop.RunOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if store.campaign.ID != "" || len(store.decisions) != 1 || store.decisions[0].Action == continualoptimizer.ActionStartExperiment || !strings.Contains(strings.Join(store.decisions[0].Reasons, " "), test.code) {
+				t.Fatalf("campaign=%q decisions=%+v", store.campaign.ID, store.decisions)
+			}
+		})
+	}
+}
+
+// A registry that cannot be read is not a refusal of the policy's set: the
+// decision says whether it holds is not known, no run is made, and the
+// check's changes are not used up, so the next check fires on them again and
+// makes the run once the set reads as kept.
+func TestStayOptimizedTriesAgainWhenTheRegistryCannotBeRead(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	policy := continualoptimizer.DefaultPolicy()
+	policy.QualityEvalSet = digest
+	store := newStayOptimizedFake(t, policy)
+	store.registryErr = errors.New("connection reset")
+	loop := StayOptimized{API: stayOptimizedAPI(t, store), Owner: "instance-a"}
+	if _, err := loop.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reasons := strings.Join(store.decisions[0].Reasons, " ")
+	if store.campaign.ID != "" || !strings.Contains(reasons, "not known: the policy's eval set could not be checked") || strings.Contains(reasons, "refused") {
+		t.Fatalf("campaign=%q reasons=%q", store.campaign.ID, reasons)
+	}
+	store.registryErr = nil
+	past := time.Now().Add(-time.Minute)
+	store.state.NextCheckAt = &past
+	if ran, err := loop.RunOnce(context.Background()); err != nil || ran != 1 || store.campaign.ID == "" || len(store.decisions) != 2 || len(store.decisions[1].Triggers) == 0 {
+		t.Fatalf("the next check with the registry read: ran=%d err=%v campaign=%q decisions=%+v", ran, err, store.campaign.ID, store.decisions)
+	}
+}
+
+// A price move alone fires a check. When the registry cannot be read, the
+// price it moved from stays recorded, so the next check fires on the same
+// move again rather than finding nothing changed.
+func TestStayOptimizedKeepsAPriceMoveWhenTheRegistryCannotBeRead(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	policy := continualoptimizer.DefaultPolicy()
+	policy.QualityEvalSet = digest
+	store := newStayOptimizedFake(t, policy)
+	var spec domain.DeploymentRevisionSpec
+	_ = json.Unmarshal([]byte(store.revisions[0].SpecJSON), &spec)
+	spec.RuntimeVersion = support.DefaultRuntimeVersion
+	encoded, _ := json.Marshal(spec)
+	store.revisions[0].SpecJSON = string(encoded)
+	yesterday := time.Now().UTC().Add(-24 * time.Hour)
+	observed, _ := json.Marshal(continualoptimizer.Observed{ScheduledAt: &yesterday, HourlyUSDPerReplica: 1, EngineRelease: "vllm@" + support.DefaultRuntimeVersion})
+	store.state.ObservedJSON = string(observed)
+	past := time.Now().Add(-time.Minute)
+	store.state.NextCheckAt = &past
+	store.registryErr = errors.New("connection reset")
+	loop := StayOptimized{API: stayOptimizedAPI(t, store), Owner: "instance-a"}
+	if _, err := loop.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	firesOnPrice := func(decision continualoptimizer.Decision) bool {
+		for _, trigger := range decision.Triggers {
+			if trigger.Kind == continualoptimizer.TriggerPriceChange {
+				return true
+			}
+		}
+		return false
+	}
+	var kept continualoptimizer.Observed
+	if len(store.decisions) != 1 || !firesOnPrice(store.decisions[0]) || store.campaign.ID != "" || json.Unmarshal([]byte(store.state.ObservedJSON), &kept) != nil || kept.HourlyUSDPerReplica != 1 {
+		t.Fatalf("decisions=%+v campaign=%q observed=%s", store.decisions, store.campaign.ID, store.state.ObservedJSON)
+	}
+	store.registryErr = nil
+	store.state.NextCheckAt = &past
+	if _, err := loop.RunOnce(context.Background()); err != nil || len(store.decisions) != 2 || !firesOnPrice(store.decisions[1]) {
+		t.Fatalf("the next check did not fire on the price again: err=%v decisions=%+v", err, store.decisions)
 	}
 }
 

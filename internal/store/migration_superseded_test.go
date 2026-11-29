@@ -447,3 +447,36 @@ func TestMigrationPlanRestsOnThePassOnlyForTheJudgedDeployment(t *testing.T) {
 		}
 	}
 }
+
+// A graded row's verdicts are found by the evidence digest their signed
+// payload names, newest first, and only in the row's tenant.
+func TestMigrationVerdictsAreFoundByTheEvidenceTheyName(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	f := newMigrationFixture(t, ctx, s)
+	first := f.verdict(t, ctx, s, releaseguard.QualityPass, f.deployment.ActiveRevisionID)
+	second := later(t, ctx, s, f.verdict(t, ctx, s, releaseguard.QualityBlock, f.deployment.ActiveRevisionID), time.Second)
+	named := "sha256:" + strings.Repeat("b", 64) // the fixture's candidate evidence digest
+	found, err := s.MigrationVerdictsNamingEvidence(ctx, "global", []string{named})
+	ids := map[string]int{}
+	for index, verdict := range found {
+		ids[verdict.ID] = index
+	}
+	if err != nil || ids[second.ID] > ids[first.ID] {
+		t.Fatalf("verdicts naming the evidence: %+v %v", found, err)
+	}
+	if _, ok := ids[first.ID]; !ok {
+		t.Fatalf("the first verdict was not found: %+v", found)
+	}
+	if _, ok := ids[second.ID]; !ok {
+		t.Fatalf("the second verdict was not found: %+v", found)
+	}
+	for name, query := range map[string]struct {
+		tenant  string
+		digests []string
+	}{"another digest": {"global", []string{"sha256:" + strings.Repeat("c", 64)}}, "another tenant": {"other-tenant", []string{named}}, "no digest": {"global", nil}} {
+		if rows, err := s.MigrationVerdictsNamingEvidence(ctx, query.tenant, query.digests); err != nil || len(rows) != 0 {
+			t.Errorf("%s: %+v %v", name, rows, err)
+		}
+	}
+}

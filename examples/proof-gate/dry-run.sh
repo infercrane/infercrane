@@ -37,7 +37,9 @@ export INFERCRANE_URL INFERCRANE_API_KEY INFERCRANE_CONFIG
 public_key=$(field public_key)
 
 # run_action NAME [VAR=VALUE ...] runs the action as GitHub would and prints
-# the verdict line of its job summary.
+# the verdict line of its job summary. The run it is part of is fixed here, so
+# a dry run inside a GitHub Actions job does not take that job's event,
+# repository, run or attempt.
 run_action() {
   name=$1
   shift
@@ -46,6 +48,7 @@ run_action() {
     INPUT_VERSION=v0.0.0 INPUT_ON_WATCH=neutral INPUT_PROOF_TIMEOUT=1m \
     INPUT_OUTPUT_PATH="$work/$name.json" INPUT_REPORT_PATH="$work/$name.report.json" \
     GITHUB_OUTPUT="$work/$name.out" GITHUB_STEP_SUMMARY="$work/$name.md" RUNNER_TEMP="$work" \
+    GITHUB_EVENT_PATH= GITHUB_REPOSITORY=acme/serving GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 \
     "$@" node "$root/actions/infercrane/index.js" >"$work/$name.log" 2>&1 || status=$?
   verdict=$(grep -m1 '^### ' "$work/$name.md" 2>/dev/null | sed 's/^### //' || true)
   printf '%-16s exit %s  %s\n' "$name" "$status" "${verdict:-$(tail -n 1 "$work/$name.log")}"
