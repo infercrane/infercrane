@@ -295,6 +295,18 @@ setup and each setup every item, 32 at a time, and judges them with the product'
 the same 1,000 items and the same rule that decided FP8 at load in the fast-track map's step 2.
 A 1,000-item set takes about 12 minutes of each server on an L4.
 
+### A model change judged by the migration Proof
+
+`migrate --model SMALLER --current-model CURRENT` runs a migration through the product: the
+endpoint serves CURRENT, the run's traffic goes to it through the gateway and is captured, and
+the migration Proof judges SMALLER against it on the committed task set
+(`right-size-demo-2026-11-28/`). The driver checks those inputs against their record
+(`inputs.json`) before it starts and refuses a folder that differs. After the verdict it tries
+the switch: on a PASS, activation as a canary and then rollback to CURRENT alone; on a BLOCK or
+UNKNOWN, a canary that must be refused. It writes `right-size-demo-result.json`. The rules are
+`rules-right-size-demo-2026-11-28.md`, and the run of 29 November 2026 is in
+`docs/testing/qwen3-8b-to-4b-migration-l4-2026-11-29.md`, with its commands.
+
 ### A live endpoint after the campaign
 
 `run --keep-endpoint MINUTES` (at most 60) serves the current setup again after the campaign, as
