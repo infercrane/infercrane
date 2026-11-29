@@ -84,6 +84,12 @@ docker pull ghcr.io/infercrane/infercrane:v2.2.0
 - **Managed compute's rate is not shown.** On a control plane that sells managed compute, reports,
   the Proof Report and benchmarks show "priced at InferCrane's rate, not shown" instead of a price;
   every decision is unchanged. A self-hosted control plane is not affected.
+- **Graded rows say passed only for a PASS.** A migration's graded evidence (evaluator version 3)
+  reads `passed` only when its verdict is PASS. Release Guard reads a graded row that did not pass,
+  or one from an earlier evaluator version, as unknown with its own reason, never as a failed
+  evaluation.
+- **Unknown says not known.** The `unknown` outcome's wordings in reports say the result is not
+  known, never that it failed or held.
 - **Wording.** Product text, the API contract and reports say that each setup runs on its own
   server, in the same time window.
 
@@ -100,6 +106,10 @@ docker pull ghcr.io/infercrane/infercrane:v2.2.0
   rolling out, proven but not rolled out, refused, or not known, with its recorded reason and the
   records that hold its evidence. Setups still being measured are listed apart. Read
   [the change report](/features/change-report).
+- **A superseded PASS moves no traffic.** A PASS that a later BLOCK or UNKNOWN for the same run and
+  revision supersedes no longer lets a migration step to the new model: canary, primary, finish
+  and abandon to the new model are refused with `migration_verdict_superseded`, naming the verdict,
+  and the refusal is recorded. Rolling back is never refused. Read [migration](/features/migration).
 - **The agent says why it skips a server.** A server that fails the agent's health probe is logged
   once per change, with the probe path and the reason, never a header value.
 - **Commands are handed back at once.** When an agent's long poll disconnects, its leased commands
