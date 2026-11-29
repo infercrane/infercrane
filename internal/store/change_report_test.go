@@ -67,6 +67,10 @@ func TestChangeReportReadsRecordedRolloutsAndRuns(t *testing.T) {
 	if campaign, err = s.ApproveOptimizationCampaign(ctx, "global", campaign.ID, "operator", 5, time.Now().Add(4*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
+	lab, err := s.RecordLabEvaluation(ctx, "global", domain.LabEvaluation{ModelIdentity: "Qwen/Qwen3-0.6B", AlgorithmVersion: "inference-lab-v3", InputJSON: `{"objective":"throughput"}`, ResultsJSON: `[]`, InputDigest: strings.Repeat("5", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	challenger, challengerRevision := "", ""
 	for _, candidate := range campaign.Candidates {
 		failure, seed := "measured_candidate_superseded", "c"
@@ -87,7 +91,7 @@ func TestChangeReportReadsRecordedRolloutsAndRuns(t *testing.T) {
 			{optimizationcampaign.CandidateMeasuring, domain.OptimizationCandidateRun{}},
 			{optimizationcampaign.CandidateValidating, domain.OptimizationCandidateRun{BenchmarkID: current.benchmark.ID}},
 			{optimizationcampaign.CandidateRanked, domain.OptimizationCandidateRun{BenchmarkID: current.benchmark.ID, QualityEvidenceID: current.quality.ID}},
-			{optimizationcampaign.CandidateRejected, domain.OptimizationCandidateRun{FailureCode: failure}},
+			{optimizationcampaign.CandidateRejected, domain.OptimizationCandidateRun{LabEvaluationID: lab.ID, FailureCode: failure}},
 		} {
 			if _, err = s.TransitionOptimizationCandidate(ctx, "global", campaign.ID, candidate.ID, state, step.to, step.updates); err != nil {
 				t.Fatalf("transition %s -> %s: %v", state, step.to, err)
