@@ -2123,17 +2123,22 @@ def bands(campaigns: list[str]) -> None:
     log("bands", f"{verdict.get('summary')}: " + "; ".join(f"{band.get('key')} {band.get('decision')}" for band in verdict.get("bands") or []) + f"; wrote {path}")
 
 
-def stop_on_signals() -> None:
+def stop_on_signals() -> list[int]:
     """TERM, HUP and INT unwind the run like Ctrl-C, so its `finally` deletes the endpoints and
     stops the broker and every server. Without this, TERM and HUP end the process at once, and
     the broker (in its own session) keeps the servers up until it sees this process gone.
-    A second signal while the run unwinds is ignored: the teardown finishes."""
+    A signal this process was started ignoring stays ignored: under `nohup` HUP is, so closing
+    the terminal does not end a run. A second signal while the run unwinds is ignored: the
+    teardown finishes. Returns the signals it handles."""
+    handled = [signum for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if signal.getsignal(signum) is not signal.SIG_IGN]
+
     def stopped(signum: int, _frame: object) -> None:
-        for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        for each in handled:
             signal.signal(each, lambda *_: log("stop", "already stopping: the servers are being stopped"))
         raise KeyboardInterrupt(f"stopped by {signal.Signals(signum).name}")
-    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for signum in handled:
         signal.signal(signum, stopped)
+    return handled
 
 
 def main() -> int:

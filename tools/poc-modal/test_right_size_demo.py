@@ -318,6 +318,25 @@ class StopTest(unittest.TestCase):
             for signum, handler in saved.items():
                 signal.signal(signum, handler)
 
+    def test_a_signal_ignored_at_start_stays_ignored(self) -> None:
+        # The rules launch the run under nohup, which starts it with HUP ignored: closing the
+        # terminal must not tear down a paid run.
+        saved = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+        try:
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            self.assertEqual(poc_modal.stop_on_signals(), [signal.SIGTERM, signal.SIGINT])
+            self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(0.1)  # nothing raised: the run goes on
+            with self.assertRaises(KeyboardInterrupt):
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(1)
+            # The second signal is ignored by the run's own handler; HUP stays ignored.
+            self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+        finally:
+            for signum, handler in saved.items():
+                signal.signal(signum, handler)
+
     def test_the_broker_is_told_which_process_to_watch(self) -> None:
         command = poc_modal.broker_command(8.0, False, 6)
         self.assertEqual(command[command.index("--harness-pid") + 1], str(os.getpid()))

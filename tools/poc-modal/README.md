@@ -391,9 +391,13 @@ The broker is the spend guard. Every remote container stops when the first of th
 - the broker exits: the Modal app is ephemeral and stops with it (`poc_modal.py stop-gpus`),
 - the driver is stopped: TERM, HUP and INT unwind it like Ctrl-C, so it deletes the endpoints and
   stops the broker. The pods would keep renewing their leases otherwise, because the broker runs in
-  its own session,
+  its own session. A signal the driver was started ignoring stays ignored: under `nohup` HUP is,
+  so closing the terminal does not end a run. The teardown's CLI calls have no timeout, so a
+  teardown that hangs is ended with KILL or QUIT, and the broker then stops the servers,
 - the driver is gone without unwinding (killed outright): the broker watches the driver's process
-  (`--harness-pid`), stops every container, and exits,
+  (`--harness-pid`), stops every container, and exits. The watch checks the pid only, every 5
+  seconds: if another process reuses the pid within one tick, the run falls back to the cap and the
+  timeout. It cannot stop a run whose driver is still running,
 - the function timeout, the hard cap per container: 6 hours, or less with `--gpu-timeout-minutes`
   (30 to 360). The broker defines the app, so the run's value reaches every container.
 

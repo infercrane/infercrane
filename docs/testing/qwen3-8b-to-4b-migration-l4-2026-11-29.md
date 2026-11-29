@@ -127,8 +127,9 @@ At this load on one L4, the 4B answered slowly: in every pass, about one request
   every server on TERM, HUP and INT, and the broker stops every server and exits when its driver is
   gone.
 - **Teardown asked for one more GPU.** After the broker stopped every server, the 4B's pod
-  restarted and was granted a new lease. It lasted 2.5 seconds, until the broker exited, and no
-  container started for it. The broker grants no lease after it has stopped every server since.
+  restarted and was granted a new lease. Its Modal call was started; the lease lasted 2.5 seconds,
+  until the broker exited, and no container reported a start for it. The broker grants no lease
+  after it has stopped every server since.
 - **Labels.** The run's log and record call the 4B's setup "Your current setup", the harness's name
   for a campaign's control. In a migration, the current setup is the 8B. The progress line
   "measuring against your current setup, taking turns" was also inaccurate. Both are fixed in the
@@ -137,8 +138,8 @@ At this load on one L4, the 4B answered slowly: in every pass, about one request
 ## Spend
 
 The harness's broker estimated $2.44 from three leases: the 8B's server for 4,738.8 seconds ($1.55),
-the 4B's for 2,715.8 seconds ($0.89), and the 2.5-second teardown lease above, which started no
-container. It prices each second at Modal's list rates for an L4 container with the 4 cores and
+the 4B's for 2,715.8 seconds ($0.89), and the 2.5-second teardown lease above, for which no
+container reported a start. It prices each second at Modal's list rates for an L4 container with the 4 cores and
 24 GiB of memory it requests: $0.00032768 a second, the GPU's $0.000222 (read 25 November) plus CPU
 and memory (read 20 November). It counts each lease from 120 seconds before its container's reported
 start, for image loading, to its end.

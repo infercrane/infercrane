@@ -554,8 +554,10 @@ def main() -> int:
     def interrupt(*_: object) -> None:
         raise KeyboardInterrupt
 
+    # A signal the broker was started ignoring stays ignored (HUP under `nohup`).
     for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(signum, interrupt)
+        if signal.getsignal(signum) is not signal.SIG_IGN:
+            signal.signal(signum, interrupt)
 
     def serve() -> None:
         threading.Thread(target=broker.watch, daemon=True).start()
