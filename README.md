@@ -35,11 +35,11 @@ it.
 
 | Job | Works today | Planned |
 |---|---|---|
-| **[Start](docs/showcase/build-inference.mdx)**: run an open model in your own cloud | Deploy vLLM, SGLang or your own image on Kubernetes, AWS, GCP or RunPod from a reviewed configuration, behind one OpenAI-compatible endpoint; or connect a server you already run | Describe the workload, targets and budget in a guided form and get a starting setup |
+| **[Start](docs/start.mdx)**: run an open model in your own cloud | Describe your workload, latency target and budget with `infercrane start` and get a starting setup that names the source of every number; deploy vLLM, SGLang or your own image on Kubernetes, AWS, GCP or RunPod behind one OpenAI-compatible endpoint; or connect a server you already run | |
 | **[Optimize](docs/features/optimization.mdx)**: serve it with less compute | Engine settings, the model's own speculation, and FP8 weights and KV cache, proposed for your measured bottleneck | Drafts trained on your traffic and load-adaptive speculation (lab-proven); tuned MoE kernels (in testing) |
 | **[Prove](docs/features/proof-report.mdx)**: show a change holds before it ships | Each setup on its own server beside a copy of your current one, a gain measured again on fresh servers, answers checked on your eval set, refusals recorded, and a signed Proof Report | |
-| **[Operate](docs/features/release-guard.md)**: change it safely | Rollout with your current server as the fallback and automatic rollback, a proof gate on pull requests, and re-checks with Stay optimized | Upgrade proofs packaged for new engine and model releases |
-| **[Own](docs/features/migration.mdx)**: keep the model, data and evals yours | Leave a closed API with a migration Proof and a 5% canary; bring your own eval sets and fine-tuned weights; keep prompts in your cluster with the agent | Eval sets built from your own traffic, right-sizing to a smaller model, and a named offline mode ([what works offline today](docs/offline.mdx)) |
+| **[Operate](docs/features/release-guard.md)**: change it safely | Rollout with your current server as the fallback and automatic rollback, a proof gate on pull requests, re-checks with Stay optimized, and [upgrade Proofs](docs/features/upgrade-proof.mdx) for a new engine release or another model | |
+| **[Own](docs/features/migration.mdx)**: keep the model, data and evals yours | Leave a closed API with a migration Proof and a 5% canary, or check a smaller open model against the one you serve; build [eval sets from your own traffic](docs/features/evals-from-your-traffic.mdx) or bring your own, and fine-tuned weights; keep prompts in your cluster with the agent | Right-sizing to a smaller model, and a named offline mode ([what works offline today](docs/offline.mdx)) |
 
 InferCrane doesn't replace your engine or your serving stack. It runs
 [vLLM](https://github.com/vllm-project/vllm) and [SGLang](https://github.com/sgl-project/sglang) as
@@ -68,6 +68,7 @@ quality.
 | You want to… | Start here |
 |---|---|
 | serve a model you already run with less compute, on Kubernetes | [Install on your GPU cluster](docs/integrations/kubernetes-install.mdx) |
+| start from your workload and budget, never having served an open model | [Start from your workload](docs/start.mdx) |
 | run an open model in your own cloud | [Build new inference](docs/showcase/build-inference.mdx) |
 | leave a closed API | [Migrate from a closed API](docs/features/migration.mdx) |
 | check a model or setting change in CI | [Proof gate GitHub Action](docs/integrations/github-actions.mdx) |
