@@ -579,6 +579,9 @@ infercrane start qwen3-8b --gpu L4 --peak 16 --input-tokens 40 --output-tokens 2
 infercrane deploy start.yaml --wait
 ```
 
+The answer writes money one way, such as `$1,500.00`, and names every default it used as the flag
+that sets it: `Defaults used: --kind chat, --cloud runpod.`
+
 | Option | Meaning |
 | --- | --- |
 | `MODEL` | Only this model's starting setups |
@@ -587,7 +590,7 @@ infercrane deploy start.yaml --wait
 | `--ttft-p95-ms`, `--tpot-p95-ms` | Latency target |
 | `--budget` | Monthly budget in US dollars |
 | `--closed-model` | The closed model you use today; the answer points to the migration Proof |
-| `--cloud`, `--region`, `--gpu` | Where to plan for |
+| `--cloud`, `--region`, `--gpu` | Where to plan for. Without `--cloud`, each setup is priced on a cloud InferCrane chose, and the answer names it |
 | `--spec FILE` | Write the suggested setup as a DeploymentSpec |
 | `--output` | `human` or `json` |
 
@@ -1130,7 +1133,7 @@ Supported strategies are `round-robin`, `consistent-hash`, `power-of-two`, and `
 |---|---|
 | `inbox [--limit N]` | Rank persisted fleet and optimization run state requiring attention without mutation |
 | `observe ENDPOINT_OR_DEPLOYMENT` | Join one resource's lifecycle, traffic, Guard, policy, operation, and event evidence |
-| `deployments [--output json]` | List logical deployments |
+| `deployments [list] [--output json]` | List logical deployments; `deployments list` and `ls` mean the same. A deployment name is refused with the commands to type instead (`infercrane status NAME` for one deployment) |
 | `system instances [--output json]` | Inspect live control-plane membership and mixed-version protocol evidence |
 | `status DEPLOYMENT [--watch]` | Show serving health separately from convergence, readiness, traffic, revisions, and the blocking operation |
 | `events DEPLOYMENT` | Show ordered durable deployment events |
@@ -1185,8 +1188,8 @@ infercrane explain cold-start qwen-prod
 
 ## Models and recipes
 
-Explore the built-in reviewed catalog without contacting a control plane (`models check` is the one
-subcommand that asks the control plane):
+Explore the built-in reviewed catalog without contacting a control plane or signing in (`models
+check` is the one subcommand that asks the control plane, and it needs sign-in):
 
 ```bash
 infercrane models

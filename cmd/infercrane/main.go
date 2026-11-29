@@ -380,6 +380,10 @@ func runLegacy(ctx context.Context, args []string) error {
 	if args[0] == "agent" {
 		return agentCommand(ctx, args[1:])
 	}
+	if args[0] == "models" && (len(args) == 1 || args[1] != "check" && args[1] != "import" && args[1] != "adapter-check") {
+		// The catalog is built into the CLI: browsing it needs no sign-in.
+		return modelsCommand(args[1:])
+	}
 	if args[0] == "profile" && profileIsLocal(args[1:]) {
 		// Analyzing without recording needs no control plane or sign-in.
 		return profileCommand(ctx, config.Config{}, args[1:])
@@ -2365,10 +2369,17 @@ type releaseGuardView struct {
 }
 
 func listDeployments(ctx context.Context, cfg config.Config, args []string) error {
+	// "deployments list" reads like "endpoints list", so it means the same.
+	if len(args) > 0 && (args[0] == "list" || args[0] == "ls") {
+		args = args[1:]
+	}
 	fs := newFlagSet("deployments")
 	output := fs.String("output", "human", "human or json")
-	if err := parseFlagsOnly(fs, args, "usage: infercrane deployments [--output human|json]"); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("infercrane deployments lists every deployment and takes no %q. Run `infercrane deployments`, or `infercrane status %s` for one deployment.\nusage: infercrane deployments [list] [--output human|json]", fs.Arg(0), fs.Arg(0))
 	}
 	if err := validateOutput(*output); err != nil {
 		return err

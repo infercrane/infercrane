@@ -17771,7 +17771,7 @@
         "additionalProperties": false,
         "properties": {
           "defaults_applied": {
-            "description": "Fields the request left out and InferCrane filled with defaults.",
+            "description": "Fields the request left out and InferCrane filled with defaults: kind, peak_concurrent_requests, input_tokens, output_tokens, and provider when no cloud was named and the suggested setup is priced and drafted on the cloud InferCrane chose (the setup's provider).",
             "items": {
               "type": "string"
             },

@@ -18,6 +18,7 @@ import (
 	"github.com/infercrane/infercrane/internal/config"
 	"github.com/infercrane/infercrane/internal/controlapi"
 	"github.com/infercrane/infercrane/internal/integration"
+	"github.com/infercrane/infercrane/internal/intentplan"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/pricing"
 	"github.com/infercrane/infercrane/internal/provision"
@@ -1771,5 +1772,77 @@ func TestOperatorRunPodPodsNeverStartWithTheControlPlaneAPIKey(t *testing.T) {
 	}
 	if provider, _, _, err = legacy(context.Background(), "tenant-a", "deployment-a"); err == nil || provider != nil || !strings.Contains(err.Error(), "INFERCRANE_WORKER_CREDENTIAL_KEY") {
 		t.Fatalf("another workspace was given the shared credential: provider=%#v err=%v", provider, err)
+	}
+}
+
+// "deployments list" means what "endpoints list" means; any other word gets
+// the exact commands to type instead.
+func TestDeploymentsAcceptsListAndSaysWhatToType(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/deployments" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		}
+		_, _ = w.Write([]byte(`{"data":[{"name":"qwen-chat","model":"Qwen/Qwen3-8B","runtime":"vllm","routing_strategy":"round-robin","observed_state":"ready"}]}`))
+	}))
+	defer server.Close()
+	t.Setenv("NO_COLOR", "1")
+	cfg := config.Config{ControlURL: server.URL, APIKey: "secret"}
+	for _, args := range [][]string{nil, {"list"}, {"ls"}, {"list", "--output", "json"}} {
+		output, err := captureStdout(t, func() error { return listDeployments(context.Background(), cfg, args) })
+		if err != nil || !strings.Contains(output, "qwen-chat") {
+			t.Fatalf("%v: err=%v output:\n%s", args, err, output)
+		}
+	}
+	before := requests
+	err := listDeployments(context.Background(), cfg, []string{"qwen-chat"})
+	if err == nil || !strings.Contains(err.Error(), "Run `infercrane deployments`, or `infercrane status qwen-chat` for one deployment.") || requests != before {
+		t.Fatalf("a deployment name: err=%v requests=%d", err, requests-before)
+	}
+}
+
+// Browsing the catalog is built into the CLI, so a new user can run
+// `infercrane models` before signing in; checking a Hugging Face model still
+// asks for sign-in, since the control plane runs the check.
+func TestModelsBrowsesTheCatalogBeforeSignIn(t *testing.T) {
+	t.Setenv("INFERCRANE_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+	t.Setenv("INFERCRANE_API_KEY", "")
+	t.Setenv("NO_COLOR", "1")
+	for _, args := range [][]string{{"models"}, {"models", "qwen"}, {"models", "inspect", "qwen3-8b"}} {
+		output, err := captureStdout(t, func() error { return run(context.Background(), args) })
+		if err != nil || !strings.Contains(output, "Qwen3") && !strings.Contains(output, "qwen3") {
+			t.Fatalf("%v: err=%v output:\n%s", args, err, output)
+		}
+	}
+	if _, err := captureStdout(t, func() error { return run(context.Background(), []string{"models", "check", "Qwen/Qwen3-8B"}) }); !errors.Is(err, config.ErrNotSignedIn) {
+		t.Fatalf("models check without sign-in: %v", err)
+	}
+}
+
+// start's numeric flags parse through the full command path, and its help
+// names their types.
+func TestStartHelpNamesNumericFlags(t *testing.T) {
+	output, err := captureStdout(t, func() error { return run(context.Background(), []string{"start", "--help"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"--peak int", "--input-tokens int", "--output-tokens int", "--ttft-p95-ms int", "--tpot-p95-ms int", "--budget float"} {
+		if !strings.Contains(output, expected) {
+			t.Fatalf("help is missing %q:\n%s", expected, output)
+		}
+	}
+	var received intentplan.Request
+	server := startServer(t, &received)
+	defer server.Close()
+	t.Setenv("INFERCRANE_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+	t.Setenv("INFERCRANE_URL", server.URL)
+	t.Setenv("INFERCRANE_API_KEY", "secret")
+	t.Setenv("NO_COLOR", "1")
+	output, err = captureStdout(t, func() error {
+		return run(context.Background(), []string{"start", "--peak", "4", "--input-tokens", "500", "--output-tokens", "200", "--budget", "1500.5"})
+	})
+	if err != nil || received.Workload == nil || received.Workload.PeakConcurrentRequests != 4 || received.MonthlyBudgetUSD == nil || *received.MonthlyBudgetUSD != 1500.5 || !strings.Contains(output, "$1,500.50 a month") {
+		t.Fatalf("err=%v request=%+v output:\n%s", err, received, output)
 	}
 }

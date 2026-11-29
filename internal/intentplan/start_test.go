@@ -617,3 +617,57 @@ func TestStartShowsNoPriceAtInferCranesRate(t *testing.T) {
 		t.Fatalf("own account: %+v err=%v", plan.Start.Suggested.Cost.PerMonth, err)
 	}
 }
+
+// Money in a Start answer has one format, with thousands separators: the
+// header's budget, the Budget line, and the monthly cost read alike.
+func TestStartWritesMoneyOneWay(t *testing.T) {
+	for value, expected := range map[float64]string{0: "$0.00", .44: "$0.44", 321.2: "$321.20", 1500: "$1,500.00", 1234567.891: "$1,234,567.89", -2.5: "-$2.50", 999.995: "$1,000.00"} {
+		if got := usd(value); got != expected {
+			t.Fatalf("usd(%v) = %q, want %q", value, got, expected)
+		}
+	}
+	plan, err := startPlanner(t).Plan(Request{Model: "qwen3-8b", GPU: "L4", Provider: "runpod", Workload: chat(16, 40, 264), MonthlyBudgetUSD: budget(1500)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason := plan.Start.Suggested.Fit.Budget.Reason; reason != "$321.20 a month at the listed price, within your $1,500.00." {
+		t.Fatalf("budget reason %q", reason)
+	}
+	plan, err = startPlanner(t).Plan(Request{Model: "qwen3-8b", GPU: "L4", Provider: "runpod", Workload: chat(16, 40, 264), MonthlyBudgetUSD: budget(100)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason := plan.Start.Suggested.Fit.Budget.Reason; reason != "$321.20 a month at the listed price, over your $100.00." {
+		t.Fatalf("budget reason %q", reason)
+	}
+	if reason := plan.Start.Suggested.Cost.PerMonth.Reason; !strings.HasPrefix(reason, "runpod's listed price of $0.44 an hour") {
+		t.Fatalf("monthly reason %q", reason)
+	}
+}
+
+// The cloud the planner chose is a default like the workload's: named in
+// defaults_applied when the request names none, and only then.
+func TestStartNamesTheCloudItChoseAsADefault(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		request  Request
+		expected string
+	}{
+		{"no cloud", Request{Model: "qwen3-8b", Workload: chat(4, 500, 200)}, "provider"},
+		{"no cloud, no workload", Request{MonthlyBudgetUSD: budget(500)}, "kind,peak_concurrent_requests,input_tokens,output_tokens,provider"},
+		{"cloud named", Request{Model: "qwen3-8b", Provider: "runpod", Workload: chat(4, 500, 200)}, ""},
+		{"cloud named in the intent", Request{Intent: "serve qwen3-8b on runpod", Model: "qwen3-8b", Workload: chat(4, 500, 200)}, ""},
+		{"nothing suggested", Request{Model: "qwen3-8b", Workload: &Workload{Kind: WorkloadAgent, PeakConcurrentRequests: 4, InputTokens: 500, OutputTokens: 200}}, ""},
+	} {
+		plan, err := startPlanner(t).Plan(test.request)
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		if applied := strings.Join(plan.Start.Workload.DefaultsApplied, ","); applied != test.expected {
+			t.Fatalf("%s: defaults applied %q, want %q", test.name, applied, test.expected)
+		}
+		if suggested := plan.Start.Suggested; test.expected != "" && strings.HasSuffix(test.expected, "provider") && (suggested == nil || suggested.Provider != "runpod") {
+			t.Fatalf("%s: the default cloud is not the suggested setup's: %+v", test.name, suggested)
+		}
+	}
+}

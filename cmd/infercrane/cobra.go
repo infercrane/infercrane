@@ -29,14 +29,14 @@ var publicCommandSpecs = []commandSpec{
 	{use: "models [QUERY] | models ACTION [arguments] [flags]", short: "Browse models, or check any Hugging Face model", section: "start", suggestFor: []string{"model"}},
 	{use: "doctor [flags]", short: "Check your setup and connection", section: "start"},
 
-	{use: "deployments [flags]", short: "List your deployments", section: "deployments", aliases: []string{"ls"}, suggestFor: []string{"list", "ps", "deployment"}},
+	{use: "deployments [list] [flags]", short: "List your deployments", section: "deployments", aliases: []string{"ls"}, suggestFor: []string{"list", "ps", "deployment"}},
 	{use: "endpoints [flags]", short: "List your endpoints", section: "deployments"},
 	{use: "status DEPLOYMENT [flags]", short: "Show a deployment's health and traffic", section: "deployments"},
 	{use: "logs DEPLOYMENT [flags]", short: "Stream what happens to a deployment", section: "deployments", suggestFor: []string{"log", "tail"}},
 	{use: "rollout ACTION [arguments]", short: "Roll out or roll back a revision", section: "deployments", suggestFor: []string{"rollback", "promote", "release"}},
 	{use: "delete DEPLOYMENT [flags]", short: "Preview and delete a deployment", section: "deployments", suggestFor: []string{"rm", "remove", "destroy", "down", "stop"}},
 
-	{use: "optimize ACTION [arguments]", short: "Make a model faster, proven on your traffic", section: "optimize", suggestFor: []string{"optimise", "tune"}},
+	{use: "optimize ACTION [arguments]", short: "Measure faster setups on your traffic before they ship", section: "optimize", suggestFor: []string{"optimise", "tune"}},
 	{use: "benchmark DEPLOYMENT [flags]", short: "Measure a deployment's speed", section: "optimize", suggestFor: []string{"bench", "perf"}},
 	{use: "profile ENDPOINT [flags]", short: "See where GPU time goes", section: "optimize", suggestFor: []string{"trace", "profiler"}},
 	{use: "recommend DEPLOYMENT [flags]", short: "Suggest a better setup from measured results", section: "legacy"},
@@ -219,10 +219,10 @@ var commandExamples = map[string]string{
   infercrane migrate canary support-bot --verdict VERDICT_ID
   infercrane migrate primary support-bot
   infercrane migrate rollback support-bot`,
-	"optimize": `  # One command: use pinned AIConfigurator when available, otherwise safe reviewed setups
+	"optimize": `  # Preview the setups a run would measure: pinned AIConfigurator when available, otherwise reviewed setups
   infercrane optimize propose Qwen/Qwen3-8B --provider aws --region eu-central-1 --gpu L40S --objective interactive
 
-  # Find the best setup for any model pinned to a commit; reads its public config.json
+  # Propose setups for any model pinned to a commit; reads its public config.json
   infercrane optimize propose acme/model --model-revision COMMIT --provider runpod-pods --gpu H200 --objective throughput --allow-model-metadata-network
 
   # Check the optional estimator toolchain without provisioning a GPU
@@ -388,6 +388,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 	stringFlag := func(flag, value, help string) { command.Flags().String(flag, value, help) }
 	boolFlag := func(flag, help string) { command.Flags().Bool(flag, false, help) }
 	intFlag := func(flag string, value int, help string) { command.Flags().Int(flag, value, help) }
+	floatFlag := func(flag, help string) { command.Flags().Float64(flag, 0, help) }
 	switch name {
 	case "init", "workload", "evaluation", "doctor", "connect", "adopt", "alert", "admission", "async", "plan", "deploy", "apply", "request", "deployments", "endpoints", "endpoint", "environment", "logical-model", "status", "events", "inspect", "explain", "benchmark", "replay", "migrate", "capacity", "artifact", "sandbox", "training", "finops", "autopilot", "session", "burst", "recipe", "recipes", "models", "lab", "optimize", "passport", "recommend", "slo", "delete", "orphans", "operation", "integrations", "observe", "telemetry", "profile", "inbox", "target", "provider", "model-api", "auth", "system", "secret", "external", "rollout", "route", "version", "login", "logout", "whoami", "data":
 		stringFlag("output", "human", "output format: human or json")
@@ -636,12 +637,12 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("eval-set", "", "a local eval set NAME=PATH for the answer check (repeatable); it never leaves this cluster")
 	case "start":
 		stringFlag("kind", "", "traffic: chat, agent, rag, or batch (default chat)")
-		stringFlag("peak", "", "most requests in flight at once")
-		stringFlag("input-tokens", "", "typical prompt length in tokens")
-		stringFlag("output-tokens", "", "typical answer length in tokens")
-		stringFlag("ttft-p95-ms", "", "latency target: p95 time to first token, in ms")
-		stringFlag("tpot-p95-ms", "", "latency target: p95 time between tokens, in ms")
-		stringFlag("budget", "", "monthly budget in US dollars")
+		intFlag("peak", 0, "most requests in flight at once")
+		intFlag("input-tokens", 0, "typical prompt length in tokens")
+		intFlag("output-tokens", 0, "typical answer length in tokens")
+		intFlag("ttft-p95-ms", 0, "latency target: p95 time to first token, in ms")
+		intFlag("tpot-p95-ms", 0, "latency target: p95 time between tokens, in ms")
+		floatFlag("budget", "monthly budget in US dollars")
 		stringFlag("closed-model", "", "the closed model you use today, such as gpt-4o-mini")
 		stringFlag("cloud", "", "cloud you deploy to: aws, gcp, runpod, or kubernetes")
 		stringFlag("region", "", "region in that cloud")
