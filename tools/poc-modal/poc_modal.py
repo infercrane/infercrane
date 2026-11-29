@@ -363,7 +363,10 @@ def up(corpus: Path | None = None) -> None:
 
 def broker_command(budget: float, dry: bool, max_starts: int) -> list[str]:
     command = ["uv", "run", "--quiet", "--no-project", "--with", MODAL_CLIENT, "python", str(HERE / "broker.py"), "--token-file", str(poc.STATE_FILE),
-               "--budget-usd", str(budget), "--listen", f"127.0.0.1:{BROKER_PORT}", "--ledger", str(LEDGER), "--max-starts", str(max_starts)]
+               "--budget-usd", str(budget), "--listen", f"127.0.0.1:{BROKER_PORT}", "--ledger", str(LEDGER), "--max-starts", str(max_starts),
+               # The broker runs in its own session, so a signal to this process does not reach
+               # it: it watches this process instead and stops every container when it is gone.
+               "--harness-pid", str(os.getpid())]
     if RUN["stand_in"] == "local":
         return command + ["--local", "--local-host", BROKER_HOST]
     if dry:
@@ -1575,6 +1578,23 @@ DEMO_CONSISTENCY_POINTS = 0.02
 DEMO_MAX_INPUT, DEMO_MAX_OUTPUT = 6000, 1024
 MIGRATION_PASS = "PASS"
 ACTIVATION_DONE = {"succeeded", "failed", "cancelled"}
+# The product's cap on a migration canary's share of the endpoint's traffic, in basis points
+# (store.MaxMigrationCanaryBasisPoints).
+CANARY_MAX_BASIS_POINTS = 500
+
+
+def canary_share(plan: dict, baseline_id: str) -> float | None:
+    """The share of the plan's traffic, in basis points, that goes to bindings other than the
+    baseline, from the plan's weights. None when the weights cannot be read or the plan does
+    not keep the baseline. It is the routing share the plan sets, not traffic that was sent."""
+    try:
+        weights = [(binding.get("binding_id"), int(binding["weight"])) for binding in plan.get("bindings") or []]
+    except (KeyError, TypeError, ValueError):
+        return None
+    total = sum(weight for _, weight in weights)
+    if total <= 0 or baseline_id not in {binding for binding, _ in weights}:
+        return None
+    return sum(weight for binding, weight in weights if binding != baseline_id) * 10000 / total
 
 
 def deployment_binding(endpoint: str) -> tuple[str, str]:
@@ -1676,10 +1696,14 @@ def try_switch(campaign: str, endpoint: str, baseline_id: str, verdicts: list[di
         status = activate(campaign, passing[0]["candidate_id"])
         canary = active()
         weighted = canary.get("routing_policy") == "weighted" and canary.get("migration_verdict_id") == passing[0]["id"]
+        share = canary_share(canary, baseline_id) if weighted else None
+        within = share is not None and 0 < share <= CANARY_MAX_BASIS_POINTS
         poc.cli("migrate", "rollback", endpoint, "--output", "json")
         back = on_baseline_alone(active())
-        return {"behaved": weighted and back, "why": f"PASS: activation {status}, canary {'admitted' if weighted else 'NOT admitted'} on verdict {passing[0]['id']}; "
-                                                     f"rollback {'returned to' if back else 'did NOT return to'} the baseline alone"}
+        weight = "its share unread" if share is None else f"{share / 100:g}% of the traffic by its weights{'' if within else ', NOT within 0 to 5%'}"
+        return {"behaved": weighted and within and back, "canary_basis_points": share,
+                "why": f"PASS: activation {status}, canary {'admitted' if weighted else 'NOT admitted'} on verdict {passing[0]['id']}"
+                       f"{f' at {weight}' if weighted else ''} (no traffic was sent through it); rollback {'returned to' if back else 'did NOT return to'} the baseline alone"}
     refused = []
     for verdict in verdicts:
         output = poc.cli("migrate", "canary", endpoint, "--verdict", verdict["id"], "--output", "json", check=False)
@@ -2099,6 +2123,19 @@ def bands(campaigns: list[str]) -> None:
     log("bands", f"{verdict.get('summary')}: " + "; ".join(f"{band.get('key')} {band.get('decision')}" for band in verdict.get("bands") or []) + f"; wrote {path}")
 
 
+def stop_on_signals() -> None:
+    """TERM, HUP and INT unwind the run like Ctrl-C, so its `finally` deletes the endpoints and
+    stops the broker and every server. Without this, TERM and HUP end the process at once, and
+    the broker (in its own session) keeps the servers up until it sees this process gone.
+    A second signal while the run unwinds is ignored: the teardown finishes."""
+    def stopped(signum: int, _frame: object) -> None:
+        for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(each, lambda *_: log("stop", "already stopping: the servers are being stopped"))
+        raise KeyboardInterrupt(f"stopped by {signal.Signals(signum).name}")
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, stopped)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("choose-model", "up", "download", "dry", "run", "ask-planner", "migrate", "bands", "stop-gpus", "down"))
@@ -2142,6 +2179,7 @@ def main() -> int:
                         help="stand-in servers instead of GPUs, and no measurement. `--stand-in` runs them as CPU containers on Modal, the same path for cents; "
                              "`--stand-in local` runs them on this machine, with no Modal at all (everything but the path through Modal)")
     args = parser.parse_args()
+    stop_on_signals()
     if args.gpu_usd_per_second is not None:
         if not 0 < args.gpu_usd_per_second < 0.01:
             fail("--gpu-usd-per-second is Modal's list price for the GPU alone in dollars a second, for example 0.000542")
@@ -2207,4 +2245,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt as stop:
+        log("stop", f"{stop or 'interrupted'}: the run's teardown has run")
+        raise SystemExit(130) from None

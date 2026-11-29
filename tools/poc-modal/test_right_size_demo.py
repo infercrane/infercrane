@@ -4,8 +4,11 @@ inputs, its consistency gate, and the driver's gates and switch checks. Nothing 
 from __future__ import annotations
 
 import json
+import os
+import signal
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -242,6 +245,24 @@ class SwitchTest(unittest.TestCase):
                 mock.patch.object(poc_modal.poc, "api", lambda *args, **kwargs: self.fail("no operation to read")):
             self.assertEqual(poc_modal.activate("run1", "c1"), "unread")
 
+    def test_the_canary_must_hold_at_most_five_percent_by_its_weights(self) -> None:
+        for plan, behaves in ((CANARY, True), (dict(CANARY, bindings=[{"binding_id": "bind-8b", "weight": 19}, {"binding_id": "bind-4b", "weight": 1}]), True),
+                              (dict(CANARY, bindings=[{"binding_id": "bind-8b", "weight": 9000}, {"binding_id": "bind-4b", "weight": 1000}]), False),
+                              (dict(CANARY, bindings=[{"binding_id": "bind-4b", "weight": 10000}]), False),
+                              (dict(CANARY, bindings=[{"binding_id": "bind-8b", "weight": 10000}, {"binding_id": "bind-4b", "weight": 0}]), False),
+                              (dict(CANARY, bindings=[{"binding_id": "bind-8b"}, {"binding_id": "bind-4b"}]), False)):
+            endpoint = Endpoint(BASELINE_ALONE)
+
+            def on_cli(args, plan=plan, endpoint=endpoint):
+                if args[:2] == ("optimize", "activate"):
+                    endpoint.plan = plan
+                    return json.dumps({"activation_operation": {"id": "op-7"}})
+                endpoint.plan = BASELINE_ALONE if args[:2] == ("migrate", "rollback") else endpoint.plan
+            result = self.run_switch([verdict("v1", "c1")], endpoint, on_cli)
+            self.assertEqual(result["behaved"], behaves, (plan["bindings"], result))
+            self.assertIn("no traffic was sent through it", result["why"])
+        self.assertEqual(poc_modal.canary_share(CANARY, "bind-8b"), 500)
+
     def test_a_pass_whose_canary_never_comes_does_not_behave(self) -> None:
         endpoint = Endpoint(BASELINE_ALONE)
         result = self.run_switch([verdict("v1", "c1")], endpoint, lambda args: None)
@@ -270,6 +291,36 @@ class SwitchTest(unittest.TestCase):
         with mock.patch.object(poc_modal.poc, "api", two), self.assertRaises(SystemExit):
             poc_modal.deployment_binding("chat")
 
+
+
+class StopTest(unittest.TestCase):
+    def test_term_hup_and_int_unwind_the_run_once(self) -> None:
+        saved = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+        try:
+            for signum in saved:
+                poc_modal.stop_on_signals()
+                unwound = []
+                try:
+                    try:
+                        os.kill(os.getpid(), signum)
+                        time.sleep(1)
+                    finally:
+                        unwound.append("finally ran")
+                        # A second signal while the run unwinds does not cut the teardown short.
+                        with mock.patch.object(poc_modal, "log"):
+                            os.kill(os.getpid(), signal.SIGTERM)
+                            time.sleep(0.1)
+                        unwound.append("teardown finished")
+                except KeyboardInterrupt as stop:
+                    self.assertIn(signal.Signals(signum).name, str(stop))
+                self.assertEqual(unwound, ["finally ran", "teardown finished"], signal.Signals(signum).name)
+        finally:
+            for signum, handler in saved.items():
+                signal.signal(signum, handler)
+
+    def test_the_broker_is_told_which_process_to_watch(self) -> None:
+        command = poc_modal.broker_command(8.0, False, 6)
+        self.assertEqual(command[command.index("--harness-pid") + 1], str(os.getpid()))
 
 
 class LabelsTest(unittest.TestCase):

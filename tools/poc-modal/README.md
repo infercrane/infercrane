@@ -302,7 +302,9 @@ endpoint serves CURRENT, the run's traffic goes to it through the gateway and is
 the migration Proof judges SMALLER against it on the committed task set
 (`right-size-demo-2026-11-28/`). The driver checks those inputs against their record
 (`inputs.json`) before it starts and refuses a folder that differs. After the verdict it tries
-the switch: on a PASS, activation as a canary and then rollback to CURRENT alone; on a BLOCK or
+the switch: on a PASS, activation as a canary, whose plan must cite the verdict and give the
+candidate more than 0% and at most 5% of the traffic by its weights (no traffic is sent through
+it), and then rollback to CURRENT alone; on a BLOCK or
 UNKNOWN, a canary that must be refused. It writes `right-size-demo-result.json`. The rules are
 `rules-right-size-demo-2026-11-28.md`, and the run of 29 November 2026 is in
 `docs/testing/qwen3-8b-to-4b-migration-l4-2026-11-29.md`, with its commands.
@@ -387,8 +389,16 @@ The broker is the spend guard. Every remote container stops when the first of th
 - the pod stops renewing its lease for 3 minutes (pod, broker, or laptop gone),
 - the broker's estimated spend reaches `--budget-usd` (no new GPU within 10 minutes of the cap),
 - the broker exits: the Modal app is ephemeral and stops with it (`poc_modal.py stop-gpus`),
+- the driver is stopped: TERM, HUP and INT unwind it like Ctrl-C, so it deletes the endpoints and
+  stops the broker. The pods would keep renewing their leases otherwise, because the broker runs in
+  its own session,
+- the driver is gone without unwinding (killed outright): the broker watches the driver's process
+  (`--harness-pid`), stops every container, and exits,
 - the function timeout, the hard cap per container: 6 hours, or less with `--gpu-timeout-minutes`
   (30 to 360). The broker defines the app, so the run's value reaches every container.
+
+Once the broker has stopped every container, for any of these reasons, it grants no new lease:
+a pod that restarts while the run ends gets no GPU.
 
 At most 4 GPUs run at once (the node also advertises only 4 lease slots), and at most 6
 start in one run, 12 with real text. The estimate uses Modal's list prices: H100 SXM5 $0.001097/s or H200
