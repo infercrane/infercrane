@@ -1638,6 +1638,27 @@ def demo_gates(verdicts: list[dict], candidates: list[dict], baseline_binding: s
     }
 
 
+def activate(campaign: str, candidate: str, wait_minutes: int = 15) -> str:
+    """Activates a setup and waits for its activation operation to end; returns its status.
+    Only the activation call names the operation (the campaign read does not), so its ID is
+    taken from that answer and the operation is read by it. An answer that names no operation
+    (a setup already active, for one) returns "unread" at once, without waiting."""
+    output = poc.cli("optimize", "activate", campaign, "--candidate", candidate, "--yes", "--output", "json")
+    try:
+        answer = json.loads(output or "{}")
+    except json.JSONDecodeError:
+        answer = {}
+    operation = str((answer.get("activation_operation") or {}).get("id") or "")
+    if not operation:
+        return "unread"
+    deadline, status = time.monotonic() + wait_minutes * 60, ""
+    while True:
+        status = str(poc.api("GET", f"/api/v1/operations/{urllib.parse.quote(operation, safe='')}").get("status") or "")
+        if status in ACTIVATION_DONE or time.monotonic() >= deadline:
+            return status or "unread"
+        time.sleep(10)
+
+
 def try_switch(campaign: str, endpoint: str, baseline_id: str, verdicts: list[dict]) -> dict:
     """On a PASS, activates the passing setup (its canary of at most 5%) and rolls back to the
     baseline alone. On a BLOCK or UNKNOWN, the canary must be refused with the verdict named and
@@ -1651,19 +1672,12 @@ def try_switch(campaign: str, endpoint: str, baseline_id: str, verdicts: list[di
 
     passing = [verdict for verdict in verdicts if verdict.get("verdict") == MIGRATION_PASS]
     if passing:
-        poc.cli("optimize", "activate", campaign, "--candidate", passing[0]["candidate_id"], "--yes", capture=False)
-        # Activation runs as an operation: the canary step is taken when it ends.
-        deadline, status = time.monotonic() + 15 * 60, ""
-        while time.monotonic() < deadline:
-            status = str((poc.api("GET", f"/api/v1/optimization/campaigns/{campaign}").get("activation_operation") or {}).get("status") or "")
-            if status in ACTIVATION_DONE:
-                break
-            time.sleep(10)
+        status = activate(campaign, passing[0]["candidate_id"])
         canary = active()
         weighted = canary.get("routing_policy") == "weighted" and canary.get("migration_verdict_id") == passing[0]["id"]
         poc.cli("migrate", "rollback", endpoint, "--output", "json")
         back = on_baseline_alone(active())
-        return {"behaved": weighted and back, "why": f"PASS: activation {status or 'unread'}, canary {'admitted' if weighted else 'NOT admitted'} on verdict {passing[0]['id']}; "
+        return {"behaved": weighted and back, "why": f"PASS: activation {status}, canary {'admitted' if weighted else 'NOT admitted'} on verdict {passing[0]['id']}; "
                                                      f"rollback {'returned to' if back else 'did NOT return to'} the baseline alone"}
     refused = []
     for verdict in verdicts:

@@ -184,12 +184,16 @@ class GatesTest(unittest.TestCase):
 class Endpoint:
     """The endpoint as the control plane answers it, with the plan the steps leave."""
 
-    def __init__(self, plan: dict) -> None:
-        self.plan, self.calls = plan, []
+    def __init__(self, plan: dict, operation_status: str = "succeeded") -> None:
+        self.plan, self.calls, self.reads, self.operation_status = plan, [], [], operation_status
 
     def api(self, method: str, path: str, *args, **kwargs) -> dict:
+        self.reads.append((method, path))
+        if path.startswith("/api/v1/operations/"):
+            return {"id": path.rsplit("/", 1)[1], "status": self.operation_status}
         if "/optimization/campaigns/" in path:
-            return {"campaign": {"id": "run1"}, "activation_operation": {"status": "succeeded"}}
+            # The campaign read does not carry the activation operation; only the activation call does.
+            return {"campaign": {"id": "run1"}}
         return {"active_plan": self.plan, "bindings": [{"name": "current", "id": "bind-8b", "kind": "deployment"}, {"name": "api", "id": "bind-api", "kind": "external"}]}
 
 
@@ -209,11 +213,34 @@ class SwitchTest(unittest.TestCase):
         endpoint = Endpoint(BASELINE_ALONE)
 
         def on_cli(args):
-            endpoint.plan = CANARY if args[:2] == ("optimize", "activate") else BASELINE_ALONE if args[:2] == ("migrate", "rollback") else endpoint.plan
+            if args[:2] == ("optimize", "activate"):
+                endpoint.plan = CANARY
+                return json.dumps({"campaign": {"id": "run1"}, "activation_operation": {"id": "op-7", "status": "pending"}})
+            endpoint.plan = BASELINE_ALONE if args[:2] == ("migrate", "rollback") else endpoint.plan
         result = self.run_switch([verdict("v1", "c1"), verdict("v2", "c2", "BLOCK")], endpoint, on_cli)
         self.assertTrue(result["behaved"], result)
+        self.assertIn("activation succeeded", result["why"])
         self.assertEqual([call[:2] for call in endpoint.calls], [("optimize", "activate"), ("migrate", "rollback")])
         self.assertIn("c1", endpoint.calls[0])
+        # The operation is read by the ID the activation call returned, not from the campaign.
+        self.assertIn(("GET", "/api/v1/operations/op-7"), endpoint.reads)
+
+    def test_the_wait_ends_when_the_operation_ends_and_stops_at_its_limit(self) -> None:
+        answer = json.dumps({"activation_operation": {"id": "op-7", "status": "pending"}})
+        reads = iter(["running", "running", "failed"])
+        api = lambda method, path, *args, **kwargs: {"status": next(reads)}  # noqa: E731
+        with mock.patch.object(poc_modal.poc, "cli", lambda *args, **kwargs: answer), mock.patch.object(poc_modal.poc, "api", api), \
+                mock.patch.object(poc_modal.time, "sleep", lambda seconds: None):
+            self.assertEqual(poc_modal.activate("run1", "c1"), "failed")
+        clock = iter([0.0, 0.0, 901.0])
+        with mock.patch.object(poc_modal.poc, "cli", lambda *args, **kwargs: answer), \
+                mock.patch.object(poc_modal.poc, "api", lambda *args, **kwargs: {"status": "running"}), \
+                mock.patch.object(poc_modal.time, "sleep", lambda seconds: None), mock.patch.object(poc_modal.time, "monotonic", lambda: next(clock)):
+            self.assertEqual(poc_modal.activate("run1", "c1"), "running")
+        # An answer naming no operation is not waited on.
+        with mock.patch.object(poc_modal.poc, "cli", lambda *args, **kwargs: json.dumps({"campaign": {"id": "run1"}})), \
+                mock.patch.object(poc_modal.poc, "api", lambda *args, **kwargs: self.fail("no operation to read")):
+            self.assertEqual(poc_modal.activate("run1", "c1"), "unread")
 
     def test_a_pass_whose_canary_never_comes_does_not_behave(self) -> None:
         endpoint = Endpoint(BASELINE_ALONE)
