@@ -43,7 +43,8 @@ var (
 	// a wrong answer.
 	ErrRateLimited = errors.New("rate limited (HTTP 429) after every retry")
 	// ErrRetryAfterTooLong means the server answered HTTP 429 with a
-	// Retry-After longer than maxRetryAfter, so nothing was retried. A
+	// Retry-After longer than maxRetryAfter, so that prompt was not sent again
+	// (it may have been retried before, after a shorter Retry-After). A
 	// 429 whose wait the check's deadline does not leave time for is neither
 	// of these: it is an ordinary failure, tried again with the check.
 	ErrRetryAfterTooLong = errors.New("rate limited (HTTP 429) with a Retry-After longer than the check waits")

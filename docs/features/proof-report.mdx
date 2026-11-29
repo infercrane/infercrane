@@ -62,6 +62,10 @@ Everything else stays as measured, with the reasons it does not count. Nothing i
 price, a run without your captured traffic, or a measurement that was not side by side stays
 **unknown**, and the report lists each one under "Unknown, never estimated".
 
+A migration run's outcome rests on its signed verdicts. If they cannot be read at that moment, the
+Proof Report is not assembled (HTTP 503, `migration_verdicts_unreadable`): try again, rather than
+receive a signed report whose outcome is not known.
+
 The monthly figure is cost per output token times your captured output-token volume. It assumes
 servers stay busy, so idle capacity is not included. The year is twelve such months, a projection.
 Prices are the hourly price recorded with each measurement, as its source names it: a price you

@@ -197,6 +197,35 @@ func TestNotifierDeliversSignedApprovalAndDecisionEventsOnce(t *testing.T) {
 	}
 }
 
+// A decided event for a migration run whose verdicts could not be read waits:
+// it is not queued with an outcome that depends on them, and the next pass,
+// with the verdicts read, queues it.
+func TestADecidedMigrationRunWaitsForItsVerdicts(t *testing.T) {
+	ctx := context.Background()
+	clk := &fakeClock{now: time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)}
+	store := newMemoryStore(clk.Now)
+	service := testService(t, store, newReceiver(t).poster(), clk.Now)
+	if _, _, err := service.Create(ctx, "tenant-a", "owner", CreateRequest{Destination: "webhook", URL: "https://hooks.example.test/infercrane", Events: []string{"decided"}}); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Minute)
+	proposal, err := json.Marshal(optimizer.Proposal{Input: optimizer.Request{Migration: &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "primary"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.setCampaign(domain.OptimizationCampaign{ID: "run-1", TenantID: "tenant-a", ModelIdentity: "Qwen/Qwen3-4B", Intent: optimizationcampaign.IntentNewEndpoint, State: optimizationcampaign.CampaignQualified, ProposalJSON: string(proposal), CreatedAt: clk.Now(), UpdatedAt: clk.Now(),
+		Candidates: []domain.OptimizationCandidateRun{{ID: "winner", TenantID: "tenant-a", CampaignID: "run-1", State: optimizationcampaign.CandidateQualified, RevisionID: "rev-winner", QualityEvidenceID: "q-winner", UpdatedAt: clk.Now()}}})
+	store.addTransition(domain.OptimizationCampaignTransition{TenantID: "tenant-a", CampaignID: "run-1", From: "running", To: "qualified", CreatedAt: clk.Now()})
+	store.verdictFailures = 1
+	notifier := Notifier{Service: service, Store: store, Reports: store, Now: clk.Now}
+	if queued, err := notifier.Queue(ctx); err != nil || queued != 0 || len(store.delivered(EventDecided)) != 0 {
+		t.Fatalf("unread verdicts: queued=%d err=%v", queued, err)
+	}
+	if queued, err := notifier.Queue(ctx); err != nil || queued != 1 {
+		t.Fatalf("verdicts read: queued=%d err=%v", queued, err)
+	}
+}
+
 func TestQualityWaitIsAnnouncedOnlyWhenTheRunWaitsOnTheCustomer(t *testing.T) {
 	ctx := context.Background()
 	clk := &fakeClock{now: time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)}

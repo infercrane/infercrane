@@ -1047,7 +1047,7 @@ func optimizationCampaignReportSchema() map[string]any {
 		"simulated_accelerator": map[string]any{"type": "boolean", "description": "True when any setup ran on a simulated accelerator or a CPU. Its numbers prove the pipeline, not GPU speed."},
 		"banner":                map[string]any{"type": "string", "description": "Fixed text every renderer must show: present only for simulated or CPU runs."},
 		"outcome": object([]string{"kind", "headline", "baseline_candidate_id", "baseline_label", "winner_candidate_id", "winner_label", "activated"}, map[string]any{
-			"kind":     map[string]any{"type": "string", "enum": []string{"winner_selected", "baseline_kept", "no_winner", "in_progress", "cancelled"}},
+			"kind":     map[string]any{"type": "string", "enum": []string{"winner_selected", "baseline_kept", "no_winner", "in_progress", "cancelled", "unknown"}},
 			"headline": text, "baseline_candidate_id": text, "baseline_label": text, "winner_candidate_id": text, "winner_label": text, "activated": boolean,
 		}),
 		"metrics": map[string]any{"type": "array", "items": metric},

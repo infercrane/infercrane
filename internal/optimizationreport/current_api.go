@@ -8,6 +8,7 @@ import (
 
 	"github.com/infercrane/infercrane/internal/apibaseline"
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/qualityevidence"
 	"github.com/infercrane/infercrane/internal/releaseguard"
 	"github.com/infercrane/infercrane/internal/replay"
@@ -39,8 +40,21 @@ type CurrentAPIEvidence struct {
 	BindingKind                         string
 	RateCard                            *apibaseline.RateCard
 	Verdicts                            []domain.MigrationQualityVerdict
-	Reason                              string
-	Now                                 time.Time
+	// VerdictsUnread is set when the verdicts could not be read; every
+	// setup's verdict is then not known. They are read whether or not the
+	// baseline still resolves.
+	VerdictsUnread bool
+	Reason         string
+	Now            time.Time
+}
+
+// migrationVerdicts are the report's verdicts for the shared reading; none
+// are read for a campaign that is not a migration.
+func (e *CurrentAPIEvidence) migrationVerdicts() optimizationcampaign.MigrationVerdicts {
+	if e == nil {
+		return optimizationcampaign.MigrationVerdicts{}
+	}
+	return optimizationcampaign.MigrationVerdicts{Rows: e.Verdicts, Read: !e.VerdictsUnread}
 }
 
 // CurrentAPI is the baseline a migration campaign compares the open-model
@@ -146,7 +160,9 @@ func currentAPI(e Evidence, report Report) *CurrentAPI {
 		result.BaselineKind = BaselineKindDeployment
 	}
 	if evidence.Reason != "" {
-		result.Cost.Reason, result.Latency.Reason, result.Quality.Reason = evidence.Reason, evidence.Reason, evidence.Reason
+		// The verdicts do not depend on the baseline still resolving.
+		result.Cost.Reason, result.Latency.Reason = evidence.Reason, evidence.Reason
+		currentAPIQuality(&result.Quality, e, report.Outcome.WinnerCandidateID, "the "+result.words().score)
 		return result
 	}
 	for _, metric := range report.Metrics {
@@ -156,7 +172,7 @@ func currentAPI(e Evidence, report Report) *CurrentAPI {
 	}
 	currentAPICost(&result.Cost, evidence, e.Replay, e.ReplayReason, report.Monthly)
 	currentAPILatency(&result.Latency, e.Replay, e.ReplayReason)
-	currentAPIQuality(&result.Quality, evidence, report.Outcome.WinnerCandidateID, "the "+result.words().score)
+	currentAPIQuality(&result.Quality, e, report.Outcome.WinnerCandidateID, "the "+result.words().score)
 	return result
 }
 
@@ -251,33 +267,47 @@ func currentAPILatency(latency *CurrentAPILatency, trace *domain.ReplayTrace, re
 }
 
 // currentAPIQuality reads the winner's verdict against the baseline, which
-// subject names in a reason.
-func currentAPIQuality(quality *CurrentAPIQuality, evidence CurrentAPIEvidence, winnerID, subject string) {
+// subject names in a reason, by the shared reading: the newest verdict for the
+// winner's run and revision.
+func currentAPIQuality(quality *CurrentAPIQuality, e Evidence, winnerID, subject string) {
 	if winnerID == "" {
 		quality.Reason = "no setup was chosen, so no verdict compares one with " + subject
 		return
 	}
-	for _, verdict := range evidence.Verdicts {
-		if verdict.CandidateRunID != winnerID || verdict.BindingID != evidence.BindingID {
-			continue
+	var winner domain.OptimizationCandidateRun
+	for _, run := range e.Campaign.Candidates {
+		if run.ID == winnerID {
+			winner = run
 		}
-		var payload qualityevidence.MigrationVerdict
-		if json.Unmarshal([]byte(verdict.PayloadJSON), &payload) != nil {
-			continue
-		}
-		margin, winner := payload.MarginPercent, payload.CandidateScore
-		quality.Verdict, quality.Basis, quality.VerdictID = verdict.Verdict, BasisMigrationVerdict, verdict.ID
-		quality.Suite, quality.Evaluator, quality.MarginPercent = payload.Suite, payload.Evaluator, &margin
-		quality.CurrentAPIScore, quality.WinnerScore = payload.ReferenceScore, &winner
-		if payload.Bootstrap != nil {
-			quality.IntervalLowerPercent, quality.IntervalUpperPercent = payload.Bootstrap.IntervalLowerPercent, payload.Bootstrap.IntervalUpperPercent
-		}
-		if verdict.Verdict != releaseguard.QualityPass {
-			quality.Reason = verdict.Code
-		}
+	}
+	if winner.ID == "" {
+		winner.ID = winnerID
+	}
+	verdicts := e.CurrentAPI.migrationVerdicts()
+	reading := optimizationcampaign.ReadMigrationVerdict(winner, verdicts)
+	switch {
+	case !verdicts.Read:
+		quality.Reason = "not known: the verdicts against " + subject + " could not be read"
+		return
+	case !reading.Known:
+		quality.Reason = "the winning setup has no signed verdict against " + subject
 		return
 	}
-	quality.Reason = "the winning setup has no signed verdict against " + subject
+	var payload qualityevidence.MigrationVerdict
+	if json.Unmarshal([]byte(reading.Row.PayloadJSON), &payload) != nil {
+		quality.Reason = "the winning setup's verdict against " + subject + " could not be decoded"
+		return
+	}
+	margin, winnerScore := payload.MarginPercent, payload.CandidateScore
+	quality.Verdict, quality.Basis, quality.VerdictID = reading.Verdict, BasisMigrationVerdict, reading.Row.ID
+	quality.Suite, quality.Evaluator, quality.MarginPercent = payload.Suite, payload.Evaluator, &margin
+	quality.CurrentAPIScore, quality.WinnerScore = payload.ReferenceScore, &winnerScore
+	if payload.Bootstrap != nil {
+		quality.IntervalLowerPercent, quality.IntervalUpperPercent = payload.Bootstrap.IntervalLowerPercent, payload.Bootstrap.IntervalUpperPercent
+	}
+	if reading.Verdict != releaseguard.QualityPass {
+		quality.Reason = reading.Row.Code
+	}
 }
 
 // currentAPIFields formats the current API section for every renderer.

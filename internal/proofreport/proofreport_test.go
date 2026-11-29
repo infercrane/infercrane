@@ -1,6 +1,7 @@
 package proofreport
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/optimizationreport"
+	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/technique"
 )
 
@@ -322,6 +324,31 @@ func TestARequestIsChecked(t *testing.T) {
 	checked, err := Request{Title: "  Proof for Example Labs ", CampaignIDs: []string{" run-a ", "", "run-b"}}.Check()
 	if err != nil || checked.Title != "Proof for Example Labs" || !slices.Equal(checked.CampaignIDs, []string{"run-a", "run-b"}) {
 		t.Fatalf("checked = %+v %v", checked, err)
+	}
+}
+
+// unreadVerdicts serves a migration run's records but fails its verdict read.
+type unreadVerdicts struct{ store }
+
+func (unreadVerdicts) MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error) {
+	return nil, errors.New("database unavailable")
+}
+
+// A signed Proof Report states final outcomes, so it is not assembled from a
+// migration run whose verdicts could not be read: the caller tries again.
+func TestAProofReportWaitsForAMigrationRunsVerdicts(t *testing.T) {
+	records := newStore("tenant-a", goodRun("run-a", 16, 0.30))
+	run := records.records["run-a"]
+	var proposal optimizer.Proposal
+	if err := json.Unmarshal([]byte(run.Campaign.ProposalJSON), &proposal); err != nil {
+		t.Fatal(err)
+	}
+	proposal.Input.Migration = &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "primary"}
+	encoded, _ := json.Marshal(proposal)
+	run.Campaign.ProposalJSON = string(encoded)
+	records.records["run-a"] = run
+	if _, err := Load(t.Context(), unreadVerdicts{records}, "tenant-a", Request{CampaignIDs: []string{"run-a"}}, optimizationreport.Options{}); !errors.Is(err, optimizationreport.ErrVerdictsUnread) {
+		t.Fatalf("a proof report was assembled from unread verdicts: %v", err)
 	}
 }
 
