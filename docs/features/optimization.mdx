@@ -1115,7 +1115,11 @@ owned setup. Its baseline is the closed API: each candidate runs on its own serv
 window as the run's control, as usual, but answer quality is graded against expected answers for both the closed API and each
 candidate, and the two score lists are compared with a paired bootstrap into a signed verdict.
 `PASS` qualifies a candidate, `BLOCK` rejects it with `quality_gate_rejected`, and an undecided
-comparison ends it `inconclusive` with `quality_migration_inconclusive`. Activating the winner starts
+comparison ends it `inconclusive` with `quality_migration_inconclusive`. A closed API that still
+rate-limits the check after its retries, asks for a longer wait than the check waits, or refuses the
+stored key ends the candidate `failed` with
+`quality_reference_rate_limited`, `quality_reference_rate_limit_wait`, or
+`quality_reference_credential_refused`. Activating the winner starts
 a 5% canary on the closed API's endpoint rather than publishing a new endpoint. See
 [Migrate from a closed API](/features/migration).
 

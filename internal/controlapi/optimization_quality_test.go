@@ -74,6 +74,19 @@ func TestCandidateQualityStatesComeFromPersistedState(t *testing.T) {
 	if view := candidateQuality(qualityTestCampaign(t, optimizer.Request{}, failed), failed, campaignQualityInputs{}); view.State != qualityStateNotRun {
 		t.Fatalf("failed before the check = %+v", view)
 	}
+	// A baseline that kept refusing the graded check ends the candidate
+	// failed, and the step says what the customer changes.
+	for code, says := range map[string]string{
+		optimizationcampaign.FailureQualityReferenceRateLimited:       "after each refused prompt was sent 4 times, waiting its Retry-After or 5, 20 and 60 seconds between tries, so this setup's answers could not be checked. Raise the rate limit of the key you connected the endpoint with to allow 8 requests at once",
+		optimizationcampaign.FailureQualityReferenceRateLimitWait:     "asking for a wait longer than the 60 seconds the check waits, so nothing was retried",
+		optimizationcampaign.FailureQualityReferenceCredentialRefused: "refused the stored key (HTTP 401 or 403)",
+	} {
+		refused := failed
+		refused.FailureCode = code
+		if view := candidateQuality(qualityTestCampaign(t, optimizer.Request{}, refused), refused, campaignQualityInputs{}); view.State != qualityStateInconclusive || !strings.Contains(view.Reason, says) || !strings.Contains(strings.ToLower(view.Reason), "start a new run") {
+			t.Fatalf("%s: %+v", code, view)
+		}
+	}
 }
 
 func TestCandidateQualityReportsBuiltinAndCustomerVerdicts(t *testing.T) {

@@ -38,6 +38,9 @@ func TestEverySetupCarriesItsOwnAnswerCheck(t *testing.T) {
 		{"customer eval failed", optimizationcampaign.FailureQualityRejected, optimizationcampaign.CandidateRejected, releaseguard.QualityBlock, "signed eval gsm8k failed", &customerFailed},
 		{"rejected without its record", optimizationcampaign.FailureQualityRejected, optimizationcampaign.CandidateRejected, releaseguard.QualityBlock, "blocked this setup", nil},
 		{"no reference", optimizationcampaign.FailureQualityReferenceUnavailable, optimizationcampaign.CandidateFailed, releaseguard.QualityUnknown, "no serving reference", nil},
+		{"closed API still rate limited", optimizationcampaign.FailureQualityReferenceRateLimited, optimizationcampaign.CandidateFailed, releaseguard.QualityUnknown, "still answered HTTP 429 (rate limited) after the check's retries", nil},
+		{"closed API asks a longer wait", optimizationcampaign.FailureQualityReferenceRateLimitWait, optimizationcampaign.CandidateFailed, releaseguard.QualityUnknown, "asking for a longer wait than the check waits, so nothing was retried", nil},
+		{"closed API refuses the key", optimizationcampaign.FailureQualityReferenceCredentialRefused, optimizationcampaign.CandidateFailed, releaseguard.QualityUnknown, "refused the stored key (HTTP 401 or 403)", nil},
 		{"never checked", "optimization_machine_lost_repeatedly", optimizationcampaign.CandidateFailed, releaseguard.QualityUnknown, "did not run", nil},
 		{"still checking", "", optimizationcampaign.CandidateValidating, releaseguard.QualityUnknown, "still running", nil},
 	}

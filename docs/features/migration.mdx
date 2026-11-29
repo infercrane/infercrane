@@ -114,6 +114,28 @@ compares the two score lists with a paired bootstrap (10,000 resamples, 95% inte
 | BLOCK | The lower bound of the drop is above the margin: the setup is rejected |
 | UNKNOWN | Too few prompts, or the interval straddles the margin: the setup cannot be switched to |
 
+The check asks the closed API every prompt first and then the setup. InferCrane sends the closed
+API 8 prompts at a time and the setup's server 32 at a time, as the answer check asks a
+[task set](/features/semantic-quality#task-sets). Each side's evidence records its own concurrency
+(`items_at_once`). Whether a setup scores the same at 32 at once as one at a time has not been
+tested in the product yet. A check on a task set may run 45 minutes, other checks 30, or until the
+run's approval expires, whichever is first.
+
+Your closed API's rate limit must allow 8 requests at once. A prompt answered with HTTP 429 is sent
+again after the response's `Retry-After`, or after 5, 20, then 60 seconds when it names none, at
+most four times in all. The check waits at most 60 seconds at a time. How a 429 ends:
+
+| What happened | Result |
+|---|---|
+| The closed API still answers 429 after the four tries | The setup ends `failed` with `quality_reference_rate_limited`: raise the key's rate limit, then start a new run |
+| Its `Retry-After` asks for more than 60 seconds | Nothing is retried. The setup ends `failed` with `quality_reference_rate_limit_wait`: start a new run once the key's limit has reset |
+| The check has no time left for the wait | The check is tried again later, as after any other failed request |
+
+A closed API that refuses the stored key with HTTP 401 or 403 ends the setup `failed` with
+`quality_reference_credential_refused`: connect the endpoint again with a key it accepts, then start
+a new run. The run's quality step and its report say which of these happened. A current model you
+serve is never ended this way: a 429, 401 or 403 from its own replica is tried again, as before.
+
 A failed request on either side stops the check instead of scoring zero, so a rate-limited closed
 API never makes a setup look better. An answer with no text scores zero. The verdict is signed with
 the control plane's key and binds both sides' evidence digests. Answers are compared in memory and
@@ -203,9 +225,11 @@ infercrane optimize create Qwen/Qwen3-8B --provider kubernetes --gpu L40S \
 
 Everything above applies, with these differences:
 
-- **The graded check asks your current model on its own server.** InferCrane sends each graded
-  prompt to a healthy replica of the baseline deployment's active revision, as a model server, with
-  the credential that replica was started with. The answers are compared in memory and never stored.
+- **The graded check asks your current model on its own server.** InferCrane sends the graded
+  prompts, 32 at a time, to a healthy replica of the baseline deployment's active revision, as a
+  model server, with the credential that replica was started with. That replica also serves your
+  production traffic, so requests to it can slow for the minutes the check runs. The answers are
+  compared in memory and never stored.
   A run is refused (`migration_baseline_not_serving`) when that deployment has no such replica.
 - **Cost stays unknown.** A rate card prices a closed API's tokens, and a deployment has none, so the
   report's cost comparison for the current model is **unknown**. The candidates' measured cost is

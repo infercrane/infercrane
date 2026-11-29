@@ -59,9 +59,12 @@ type Distribution struct {
 	// candidate that changes numeric precision: how far its next-token
 	// distribution moved from the reference's on the reference's own answers.
 	Divergence *Divergence `json:"divergence,omitempty"`
-	// ItemsAtOnce is set only by InferCrane's built-in check on a task set: how
-	// many items it asked each server at once. The reference and the candidate
-	// are asked at the same concurrency, so batching treats both alike.
+	// ItemsAtOnce is set only by InferCrane's checks that ask in batches, the
+	// built-in check on a task set and the migration's graded check: how many
+	// items this row's server was asked at once. The built-in check asks the
+	// reference and the candidate alike, 32 at a time. The graded check asks
+	// servers InferCrane runs 32 at a time and a closed API 8, so a closed
+	// API's row says 8 and the candidate's row 32.
 	ItemsAtOnce int `json:"items_at_once,omitempty"`
 	// TaskVerdict, TaskRule and TaskServers are set only on a candidate's row
 	// of the built-in check on a task set: the verdict's code, how the
