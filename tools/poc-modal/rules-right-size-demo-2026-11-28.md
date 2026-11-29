@@ -96,9 +96,15 @@ Nobody chooses the margin, the seed, or the interval after the run.
 2. Done: `models.py` stages Qwen3-4B at the pinned commit.
 3. Done: the inputs above, committed; the reading tool, the driver, and offline tests
    (`test_right_size_demo.py`).
-4. Each remote server has its own Modal timeout as a wall limit, so a sleeping laptop cannot leave
-   a GPU running past it. The broker's `--budget-usd 8` stops new leases at the cap. The client
-   runs detached.
+4. The cap holds without the laptop. Each remote server stops itself at the first of four things:
+   - its lease is not renewed for 180 seconds (a sleeping laptop, or a stopped driver);
+   - the broker's budget deadline for that lease passes, so no lease can pass the cap;
+   - its Modal timeout (`--gpu-timeout-minutes 180`) ends it;
+   - the broker sets its stop flag.
+
+   The broker's `--budget-usd 8` refuses a new lease once the estimate plus ten minutes of a new
+   server would pass the cap. The driver runs on this machine under `caffeinate -i` and `nohup`; it
+   cannot run detached, because the control plane runs on kind here.
 5. A CPU stand-in dry run of the whole driver (`--stand-in local`) passes every gate except
    Consistent. Stand-in servers answer no item right, so that gate is read only on GPUs.
 6. On GPUs, a Qwen3-4B serving check (`modal_gpu.py`, action check) comes first.
