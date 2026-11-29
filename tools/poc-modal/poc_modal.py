@@ -1633,7 +1633,8 @@ def demo_gates(verdicts: list[dict], candidates: list[dict], baseline_binding: s
     return {
         "completed": {"pass": completed, "why": f"{len(judged & set(revisions))} of {len(revisions)} measured setups have a signed verdict"},
         "bound": {"pass": bound, "why": f"verdicts name baseline binding {baseline_binding} and each setup's revision; run eval set {campaign_eval_set or 'unknown'} against uploaded {eval_set}"},
-        "consistent": {"pass": consistent, "why": f"the current model's share right {measured} against rung 1's {reference_share} (at most {DEMO_CONSISTENCY_POINTS} apart)"},
+        "consistent": {"pass": consistent, "why": f"the current model's share right {', '.join(f'{score:g}' for score in measured) or 'not read'} against the earlier reading's "
+                                                  f"{reference_share:g} (at most {DEMO_CONSISTENCY_POINTS:g} apart)"},
         "switch_behaves": {"pass": bool(switch.get("behaved")), "why": switch.get("why", "the switch was not tried")},
     }
 
@@ -2136,7 +2137,7 @@ def main() -> int:
                              "replayed through the gateway, so the dashboard shows a live endpoint; within the broker's cap")
     parser.add_argument("--current-model", choices=sorted(models.MODELS), default="Qwen/Qwen3-8B", help="with migrate: the model the endpoint serves, the migration's baseline")
     parser.add_argument("--demo-inputs", type=Path, default=right_size_demo.COMMITTED,
-                        help="with migrate: the inputs right_size_demo.py prepare wrote (requests, grades, rung 1's reading); default the ones committed with the rules")
+                        help="with migrate: the inputs right_size_demo.py prepare wrote (requests, grades, the 8B's earlier reading); default the ones committed with the rules")
     parser.add_argument("--stand-in", nargs="?", const="modal", choices=("modal", "local"),
                         help="stand-in servers instead of GPUs, and no measurement. `--stand-in` runs them as CPU containers on Modal, the same path for cents; "
                              "`--stand-in local` runs them on this machine, with no Modal at all (everything but the path through Modal)")

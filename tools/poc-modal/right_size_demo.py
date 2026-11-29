@@ -2,20 +2,25 @@
 
 The demonstration (rules-right-size-demo-2026-11-28.md) asks the migration Proof whether
 Qwen3-4B answers 500 GSM8K test items as well as Qwen3-8B, the model the endpoint serves.
-The items are 500 of the 1,000 the right-size ladder's rung 1 prepared (run rs-1), drawn
-with seed 20261126, with rung 1's exact prompts. Rung 1 also kept the 8B's answer to each
-of them: graded with the product's own grader (tools/poc-modal/reading), that is the
-reading the demonstration's 8B must agree with.
+The items are 500 of the 1,000 GSM8K test items an earlier experiment prepared, drawn with
+seed 20261126, with that experiment's exact prompts. The earlier experiment (training a
+smaller model from the 8B's answers) did not pass its own bar and is not claimed here; its
+own records are not published. It kept the 8B's answer to each item: graded with the
+product's own grader (tools/poc-modal/reading), that is the reading the demonstration's 8B
+must agree with.
 
     python3 -I tools/poc-modal/right_size_demo.py prepare \\
-        --task-set RS1/prepared/gsm8k-test-1000.json --teacher-answers RS1/teach-answers.json --out DIR
+        --task-set GSM8K_1000.json --teacher-answers ANSWERS.json --out DIR
+
+GSM8K_1000.json is that 1,000-item task set and ANSWERS.json the 8B's answers to it, the
+"teacher" answers of the earlier experiment. Their digests are in inputs.json under "source".
 
 It writes, in DIR: requests.jsonl and grades.jsonl (the inputs of `infercrane evaluation
 set build`), items.json (the 500 items as a task set, for the reading), teacher-answers.json,
 reference-reading.json, and inputs.json with every file's sha256. No text leaves the laptop.
 
 The run needs no file outside the repository: requests.jsonl, grades.jsonl,
-reference-reading.json (rung 1's reading by value, 1 or 0 for each item) and inputs.json are
+reference-reading.json (the earlier reading by value, 1 or 0 for each item) and inputs.json are
 committed in right-size-demo-2026-11-28/ next to this file. items.json and
 teacher-answers.json only computed the reading; their digests stay in inputs.json.
 `check_inputs` refuses a folder whose files differ from that record.
@@ -59,13 +64,13 @@ def write_lines(path: Path, rows: list[dict]) -> None:
 def prepare(task_set: Path, teacher_answers: Path, out: Path, reading: list[str] | None = None) -> dict:
     document = json.loads(task_set.read_text())
     if document.get("name") != SOURCE_SET or document.get("grading") != "answer_line":
-        raise ValueError(f"{task_set} is not rung 1's {SOURCE_SET} task set")
+        raise ValueError(f"{task_set} is not the earlier experiment's {SOURCE_SET} task set")
     answers = json.loads(teacher_answers.read_text())["tasks"][SOURCE_SET]
     by_id = {item["id"]: item for item in document["prompts"]}
     chosen = draw(list(by_id))
     missing = [item for item in chosen if item not in answers]
     if missing:
-        raise ValueError(f"rung 1 kept no teacher answer for {len(missing)} chosen items, first {missing[0]}")
+        raise ValueError(f"{teacher_answers} holds no 8B answer for {len(missing)} chosen items, first {missing[0]}")
     out.mkdir(parents=True, exist_ok=True)
     # The build reads requests in file order; with no time on any line that order is the
     # order of time, and every request is graded, so all 500 are held out.
@@ -90,7 +95,7 @@ def prepare(task_set: Path, teacher_answers: Path, out: Path, reading: list[str]
 def check_inputs(directory: Path = COMMITTED) -> float:
     """Checks the run's inputs against their record (inputs.json) before anything starts: every
     file the driver reads has its recorded digest, the three hold the same items in the same
-    order, and the reference share is rung 1's reading recomputed from its 1 or 0 per item.
+    order, and the reference share is the earlier reading recomputed from its 1 or 0 per item.
     Returns that share."""
     record = json.loads((directory / "inputs.json").read_text())
     for name in CARRIED:
@@ -111,21 +116,22 @@ def check_inputs(directory: Path = COMMITTED) -> float:
 
 def consistent(reference: dict, measured: dict, items: list[str], tolerance: float = 0.02) -> dict:
     """The consistency gate: the current model's share right on the items, in the run and in
-    rung 1, differ by at most tolerance (2 points)."""
+    the earlier reading, differ by at most tolerance (2 points)."""
     def share(scores: dict) -> float:
         return sum(float(scores[item]) for item in items) / len(items)
     if not items or any(item not in reference or item not in measured for item in items):
         return {"pass": False, "why": "the two readings do not hold the same items"}
     then, now = share(reference), share(measured)
-    return {"pass": abs(now - then) <= tolerance + 1e-12, "rung_1": round(then, 4), "run": round(now, 4), "difference": round(now - then, 4), "tolerance": tolerance}
+    return {"pass": abs(now - then) <= tolerance + 1e-12, "earlier": round(then, 4), "run": round(now, 4), "difference": round(now - then, 4), "tolerance": tolerance}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=["prepare"])
-    parser.add_argument("--task-set", type=Path, required=True)
-    parser.add_argument("--teacher-answers", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--task-set", type=Path, required=True, help=f"the earlier experiment's 1,000-item GSM8K task set ({SOURCE_SET}, answer_line grading)")
+    parser.add_argument("--teacher-answers", type=Path, required=True,
+                        help=f"the 8B's answers to that set from the earlier experiment, as {{\"tasks\": {{\"{SOURCE_SET}\": {{ITEM_ID: ANSWER}}}}}}")
+    parser.add_argument("--out", type=Path, required=True, help="the folder to write the inputs to")
     options = parser.parse_args()
     print(json.dumps(prepare(options.task_set, options.teacher_answers, options.out), indent=1))
     return 0

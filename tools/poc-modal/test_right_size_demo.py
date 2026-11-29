@@ -75,9 +75,9 @@ class InputsTest(unittest.TestCase):
             (root / "other.json").write_text(json.dumps(dict(task_set(600), name="mmlu")))
             (root / "set.json").write_text(json.dumps(task_set(600)))
             (root / "teach.json").write_text(json.dumps({"tasks": {"gsm8k-test-1000": {"gsm8k-0000": "Answer: 1"}}}))
-            with self.assertRaisesRegex(ValueError, "not rung 1's"):
+            with self.assertRaisesRegex(ValueError, "not the earlier experiment's"):
                 right_size_demo.prepare(root / "other.json", root / "teach.json", root / "out", reading=FAKE_READING)
-            with self.assertRaisesRegex(ValueError, "no teacher answer"):
+            with self.assertRaisesRegex(ValueError, "no 8B answer"):
                 right_size_demo.prepare(root / "set.json", root / "teach.json", root / "out", reading=FAKE_READING)
 
     def test_consistency_allows_two_points_and_no_more(self) -> None:
@@ -92,7 +92,7 @@ class InputsTest(unittest.TestCase):
         self.assertFalse(right_size_demo.consistent(reference, {"i0": 1.0}, items)["pass"])
         self.assertFalse(right_size_demo.consistent(reference, reference, [])["pass"])
 
-    def test_the_committed_inputs_hold_rung_1s_reading_by_value(self) -> None:
+    def test_the_committed_inputs_hold_the_earlier_reading_by_value(self) -> None:
         self.assertEqual(right_size_demo.check_inputs(), 0.914)
         scores = json.loads((right_size_demo.COMMITTED / "reference-reading.json").read_text())["scores"]
         self.assertEqual((len(scores), sum(scores.values())), (500, 457))
@@ -170,7 +170,7 @@ class GatesTest(unittest.TestCase):
         self.assertFalse(self.gates([verdict("v1", "c1"), verdict("v2", "c2")], campaign_set="sha256:other")["bound"]["pass"])
         self.assertFalse(self.gates([verdict("v1", "c1"), verdict("v2", "c2")], campaign_set="")["bound"]["pass"])
 
-    def test_the_current_model_must_read_as_in_rung_1(self) -> None:
+    def test_the_current_model_must_read_as_in_the_earlier_reading(self) -> None:
         self.assertTrue(self.gates([verdict("v1", "c1", reference=0.894), verdict("v2", "c2")])["consistent"]["pass"])
         self.assertFalse(self.gates([verdict("v1", "c1", reference=0.893), verdict("v2", "c2")])["consistent"]["pass"])
         self.assertFalse(self.gates([verdict("v1", "c1", reference=None), verdict("v2", "c2", reference=None)])["consistent"]["pass"])

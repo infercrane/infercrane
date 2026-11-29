@@ -161,4 +161,11 @@ A sleeping laptop, a reboot or a killed client ends the run. Before running it a
 
 ## Changes after launch
 
-None yet.
+- **29 Nov 2026, after the run: publication cleared.** These rules, the harness and the inputs
+  are published with the run's receipt, `docs/testing/qwen3-8b-to-4b-migration-l4-2026-11-29.md`.
+  The text above this heading is unchanged from the run: it is the text committed at `d1e6c65e`,
+  when this file's sha256 was `3f97cd42c142f8ec3cd3d62b964721e5dc3eae2dcd90a31830fc69df480e268f`.
+  The note at the top that these files stay on a local branch is now history. "Rung 1" above is
+  an earlier experiment (training a smaller model from the 8B's answers) that did not pass its
+  own bar and is not claimed here; its own records stay unpublished. Nothing else changed after
+  launch.
