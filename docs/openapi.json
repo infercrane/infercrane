@@ -2953,6 +2953,664 @@
         ],
         "type": "object"
       },
+      "ChangeReport": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "description": "The decided changes, newest decision first.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "answers": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "reason": {
+                          "type": "string"
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "verdict": {
+                          "enum": [
+                            "PASS",
+                            "WATCH",
+                            "BLOCK",
+                            "UNKNOWN"
+                          ],
+                          "type": "string"
+                        },
+                        "verdict_text": {
+                          "description": "The verdict in words.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "verdict",
+                        "verdict_text",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "canary": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "total": {
+                      "type": "integer"
+                    },
+                    "weight": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "weight",
+                    "total"
+                  ],
+                  "type": "object"
+                },
+                "decided_at": {
+                  "description": "The recorded moment of the decision the outcome rests on: the rollback of a rolled-back change, the rollout of a kept one, the run's decision otherwise.",
+                  "format": "date-time",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "deployment": {
+                  "description": "The deployment the change was recorded on, when it has another name than the endpoint.",
+                  "type": "string"
+                },
+                "endpoint": {
+                  "description": "The endpoint the change is on.",
+                  "type": "string"
+                },
+                "evidence": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "href": {
+                        "description": "The control API path that serves the record, when one does.",
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "enum": [
+                          "run_report",
+                          "benchmark",
+                          "quality_evidence",
+                          "release_guard_evaluation",
+                          "migration_verdict",
+                          "deployment_revision"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "id"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "description": "setup: a setup an optimization run measured against the current one. rollout: a deployment revision rolled out or rejected outside any run.",
+                  "enum": [
+                    "setup",
+                    "rollout"
+                  ],
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "measured": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "basis": {
+                          "description": "interleaved_control: each setup ran on its own server, in the same window.",
+                          "enum": [
+                            "interleaved_control",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        "caveats": {
+                          "description": "Everything that qualifies the numbers, in plain words. Show them wherever the numbers are shown.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "change_percent": {
+                          "description": "The run report's own comparison of the setup with the current setup. Null when the run report holds none; not_comparable then says why.",
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "compares_ranking_metric": {
+                          "description": "False when the comparison is not on what the run ranked on. Do not call the setup better or worse from the comparison then.",
+                          "type": "boolean"
+                        },
+                        "confirmation": {
+                          "description": "Whether a gain repeated on fresh servers. not_applicable when the first window showed no gain.",
+                          "enum": [
+                            "held",
+                            "did_not_hold",
+                            "not_measured",
+                            "not_applicable"
+                          ],
+                          "type": "string"
+                        },
+                        "confirmation_window": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "change_percent": {
+                              "type": "number"
+                            },
+                            "decision": {
+                              "type": "string"
+                            },
+                            "noise_floor_percent": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "change_percent",
+                            "noise_floor_percent",
+                            "decision"
+                          ],
+                          "type": "object"
+                        },
+                        "decision": {
+                          "enum": [
+                            "improved",
+                            "regressed",
+                            "no_measurable_difference",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        "hardware": {
+                          "description": "The accelerator the setup declares.",
+                          "type": "string"
+                        },
+                        "hardware_class": {
+                          "enum": [
+                            "gpu",
+                            "simulated_cpu",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        "metric": {
+                          "description": "The measured metric the comparison is on. Always a speed metric, never a price.",
+                          "type": "string"
+                        },
+                        "noise_floor_percent": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "not_comparable": {
+                          "type": "string"
+                        },
+                        "ranked_on": {
+                          "description": "What the run ranked its setups on, when that is not the compared metric: a run for cost efficiency ranks on throughput per hourly cost.",
+                          "type": "string"
+                        },
+                        "stand_in": {
+                          "description": "True when the setup, or any setup of its run, ran on a CPU or a simulated accelerator. The comparison then proves the pipeline, never GPU speed.",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "change_percent",
+                        "noise_floor_percent",
+                        "decision",
+                        "basis",
+                        "compares_ranking_metric",
+                        "confirmation",
+                        "hardware_class",
+                        "stand_in",
+                        "caveats"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "model": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "description": "kept: rolled out and not undone since, by anything recorded when the report was read. rolling_out: it passed its Proof and takes part of its endpoint's traffic, or all of it while what it replaces still stands by (a canary, a migration that is not finished). proven_not_rolled_out: it passed its Proof and serves no traffic. refused: a recorded rejection or rollback. not_known: undecided, or evidence that is missing or could not be read.",
+                  "enum": [
+                    "kept",
+                    "rolling_out",
+                    "proven_not_rolled_out",
+                    "refused",
+                    "not_known"
+                  ],
+                  "type": "string"
+                },
+                "outcome_text": {
+                  "type": "string"
+                },
+                "proof_decided_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "reason": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "description": "The recorded reason code: a run's failure code, or a code this report gives a rollout record.",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "description": "Further recorded reasons, word for word from the run report, the revision, or Release Guard.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "text": {
+                      "description": "The same reason in plain words.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "rolled_out_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "rollout": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "deployment": {
+                      "type": "string"
+                    },
+                    "release_guard": {
+                      "description": "The decision of the latest Release Guard evaluation of the revision; absent when none is recorded.",
+                      "type": "string"
+                    },
+                    "revision_id": {
+                      "type": "string"
+                    },
+                    "revision_number": {
+                      "type": "integer"
+                    },
+                    "watch": {
+                      "description": "The state of Release Guard's watch after the rollout; absent when none is recorded.",
+                      "enum": [
+                        "observing",
+                        "accepted",
+                        "rolled_back",
+                        "failed"
+                      ],
+                      "type": "string"
+                    },
+                    "without_acceptance": {
+                      "description": "True for a revision that serves, or served, although Release Guard's latest evaluation did not accept it: one restored by a rollback, for example. Such a change is kept because it serves; show this beside it.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "deployment",
+                    "revision_id"
+                  ],
+                  "type": "object"
+                },
+                "run": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "candidate_id": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "purpose": {
+                      "enum": [
+                        "optimize",
+                        "upgrade",
+                        "migration"
+                      ],
+                      "type": "string"
+                    },
+                    "source": {
+                      "description": "stay_optimized for a run a Stay optimized check proposed.",
+                      "enum": [
+                        "person",
+                        "stay_optimized"
+                      ],
+                      "type": "string"
+                    },
+                    "triggers": {
+                      "description": "What the Stay optimized check reacted to.",
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "text"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "upgrade": {
+                      "description": "What an upgrade Proof changed, in the proposal's words.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "candidate_id",
+                    "purpose",
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                "standing": {
+                  "description": "Where the change stands at standing_as_of; absent for a change that was never rolled out and did not pass its Proof.",
+                  "enum": [
+                    "serving",
+                    "watching",
+                    "replaced",
+                    "deployment_deleted",
+                    "rolled_out",
+                    "canary",
+                    "primary",
+                    "rollout_started",
+                    "waiting_for_rollout",
+                    "approval_ended",
+                    "run_cancelled",
+                    "released",
+                    "rolled_back",
+                    "rollback_pending",
+                    "not_serving"
+                  ],
+                  "type": "string"
+                },
+                "standing_basis": {
+                  "description": "The record the standing was read from. rollout_records: the deployment revision, Release Guard's evaluation and watch, and rollback events. endpoint_plan: the endpoint's active plan. rollout_operation: the operation that rolls the setup out. run_record: the run's own record of the setup, which is not a read of what serves now.",
+                  "enum": [
+                    "rollout_records",
+                    "endpoint_plan",
+                    "rollout_operation",
+                    "run_record"
+                  ],
+                  "type": "string"
+                },
+                "standing_text": {
+                  "type": "string"
+                },
+                "undone_at": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "outcome",
+                "outcome_text",
+                "decided_at",
+                "label",
+                "reason",
+                "measured",
+                "answers",
+                "evidence"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "in_progress": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "endpoint": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "run": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "candidate_id": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "purpose": {
+                      "enum": [
+                        "optimize",
+                        "upgrade",
+                        "migration"
+                      ],
+                      "type": "string"
+                    },
+                    "source": {
+                      "description": "stay_optimized for a run a Stay optimized check proposed.",
+                      "enum": [
+                        "person",
+                        "stay_optimized"
+                      ],
+                      "type": "string"
+                    },
+                    "triggers": {
+                      "description": "What the Stay optimized check reacted to.",
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "text"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "upgrade": {
+                      "description": "What an upgrade Proof changed, in the proposal's words.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "candidate_id",
+                    "purpose",
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "state_text": {
+                  "description": "The state in words.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "state",
+                "state_text",
+                "run"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "not_covered": {
+            "description": "What InferCrane does that this report does not read.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schema_version": {
+            "enum": [
+              "infercrane.change-report/v1"
+            ],
+            "type": "string"
+          },
+          "standing_as_of": {
+            "description": "When the report was read. Every outcome and standing is what the records said then, not at the window's end: a change kept inside the window and rolled back after it reads refused.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "summary": {
+            "additionalProperties": false,
+            "properties": {
+              "headline": {
+                "description": "The counts in words. On a truncated report it says first that they cover only the newest part of the window.",
+                "type": "string"
+              },
+              "in_progress": {
+                "description": "Setups still being measured or judged, and the setups of a run that was approved and has not started. Counted in none of the outcomes and not in tried.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kept": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kept_without_acceptance": {
+                "description": "The kept changes that serve, or served, although Release Guard's latest evaluation did not accept them. They are part of kept.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "not_known": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "proven_not_rolled_out": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "refused": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rolling_out": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tried": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "tried",
+              "kept",
+              "kept_without_acceptance",
+              "rolling_out",
+              "proven_not_rolled_out",
+              "refused",
+              "not_known",
+              "in_progress",
+              "headline"
+            ],
+            "type": "object"
+          },
+          "truncated": {
+            "description": "True when the window held more runs or rollout decisions than one report reads. The report then covers only the changes decided at or after window.covered_since, and every count is of that part.",
+            "type": "boolean"
+          },
+          "window": {
+            "additionalProperties": false,
+            "properties": {
+              "covered_since": {
+                "description": "Set on a truncated report: only changes decided at or after this moment are in it, whatever their kind. It is never later than until.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "default": {
+                "description": "True when the request named no window and got the last 24 hours.",
+                "type": "boolean"
+              },
+              "endpoint": {
+                "type": "string"
+              },
+              "since": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "until": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "since",
+              "until",
+              "default"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "schema_version",
+          "window",
+          "standing_as_of",
+          "summary",
+          "changes",
+          "in_progress",
+          "truncated",
+          "not_covered"
+        ],
+        "type": "object"
+      },
       "ChatCompletionRequest": {
         "additionalProperties": true,
         "properties": {
@@ -4139,8 +4797,14 @@
             "minimum": 1,
             "type": "integer"
           },
+          "expected_plan_id": {
+            "description": "The active serving plan the caller decided from (the endpoint's active_serving_plan_id). When the endpoint serves another, the step is refused with migration_plan_changed (HTTP 409) and nothing changes; a step that another step overtook is refused the same way. Plans are reused by their content, so the same stage reached again has the same id: the field stops a page rendered at another stage (primary, say) from acting on a canary, and it does not cover the models' readiness. Omitted, the step is taken against the plan the endpoint serves when it is read; sent empty, it is refused (HTTP 422). Requires a control plane with this field: an older one refuses the unknown field (HTTP 400).",
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
           "step": {
-            "description": "canary, primary (the baseline as fallback), and rollback (the baseline alone) apply to any baseline. finish (the owned deployment alone; rollback ends) and abandon (the baseline alone if it is ready, otherwise the owned deployment alone on its PASS verdict) apply to a deployment baseline only.",
+            "description": "canary, primary (the baseline as fallback), and rollback (the baseline alone) apply to any baseline. finish (the owned deployment alone; rollback ends) and abandon (the baseline alone if it is ready, otherwise the owned deployment alone on its PASS verdict) apply to a deployment baseline only. From primary, abandon while the baseline cannot serve is refused with migration_abandon_would_commit (HTTP 409), and nothing changes: finish commits to the new model.",
             "enum": [
               "canary",
               "primary",
@@ -4151,7 +4815,7 @@
             "type": "string"
           },
           "verdict_id": {
-            "description": "The signed PASS migration verdict a canary rests on; primary uses the canary's when omitted.",
+            "description": "The signed PASS migration verdict a canary rests on; primary uses the canary's when omitted. A PASS that a BLOCK or UNKNOWN for the same run and revision supersedes is refused by Release Guard with reason migration_verdict_superseded, in the usual 409 migration body.",
             "type": "string"
           },
           "window_seconds": {
@@ -10490,8 +11154,17 @@
           },
           "migration": {
             "additionalProperties": false,
-            "description": "Present for a migration Proof: the closed API the setups are compared with and would replace.",
+            "description": "Present for a migration Proof: the baseline the setups are compared with and would replace.",
             "properties": {
+              "baseline_kind": {
+                "description": "Recorded when the run was created: closed_api for a closed API behind an external binding, deployment for an open model the endpoint already serves. unknown for a run created before the kind was recorded, including one created by an older control plane during a rolling upgrade; it is not read from the binding, which may have changed since.",
+                "enum": [
+                  "closed_api",
+                  "deployment",
+                  "unknown"
+                ],
+                "type": "string"
+              },
               "binding": {
                 "type": "string"
               },
@@ -10513,7 +11186,8 @@
               "endpoint",
               "binding",
               "dialect",
-              "max_quality_regression_percent"
+              "max_quality_regression_percent",
+              "baseline_kind"
             ],
             "type": "object"
           },
@@ -17771,7 +18445,7 @@
         "additionalProperties": false,
         "properties": {
           "defaults_applied": {
-            "description": "Fields the request left out and InferCrane filled with defaults.",
+            "description": "Fields the request left out and InferCrane filled with defaults: kind, peak_concurrent_requests, input_tokens, output_tokens, and provider when no cloud was named and a setup is suggested: the suggested setup's provider is the cloud InferCrane chose, the compatible cloud with the lowest current listed hourly price for its GPU or, without one, a fixed order, and that cloud may have no price or connection yet.",
             "items": {
               "type": "string"
             },
@@ -18055,7 +18729,7 @@
   "info": {
     "description": "Durable, authenticated control-plane operations. Mutation responses may outlive the requesting client.",
     "title": "InferCrane Control API",
-    "version": "2.1.0"
+    "version": "2.2.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -20819,6 +21493,74 @@
         "summary": "Inspect one reviewed model and its serving profiles",
         "tags": [
           "Model catalog"
+        ]
+      }
+    },
+    "/api/v1/changes": {
+      "get": {
+        "operationId": "getChangeReport",
+        "parameters": [
+          {
+            "description": "Where the window starts: an RFC 3339 time, or how long before until, such as 24h, 90m or 7d. Defaults to 24 hours before until. The window can be at most 31 days.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Where the window ends, as an RFC 3339 time. Defaults to the moment of the read; a later time is read as that moment.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only the changes of this endpoint, on whichever of its deployments they were recorded. A name that no endpoint of the organization has and no change in the window carries is 404, never an empty report.",
+            "in": "query",
+            "name": "endpoint",
+            "required": false,
+            "schema": {
+              "maxLength": 253,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeReport"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Read every change InferCrane tried on the organization's models in a time window: kept, passed its Proof but not rolled out, refused, or not known, each with its recorded reason and the records that hold its evidence",
+        "tags": [
+          "Changes"
         ]
       }
     },
@@ -31389,6 +32131,9 @@
     },
     {
       "name": "Capacity intelligence"
+    },
+    {
+      "name": "Changes"
     },
     {
       "name": "Compute"

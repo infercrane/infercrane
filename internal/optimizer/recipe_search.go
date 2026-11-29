@@ -260,7 +260,7 @@ func (s CatalogSource) expandRecipeSearch(proposal Proposal) (Proposal, error) {
 	request := proposal.Input
 	model, revision, resolved := s.ResolveModel(request.ModelIdentity, request.ModelRevision)
 	if !resolved {
-		proposal.Warnings = append(proposal.Warnings, "Finding the best setup needs the model pinned to an immutable commit; no setups were added to measure.")
+		proposal.Warnings = append(proposal.Warnings, "Proposing setups for a model needs it pinned to an immutable commit; no setups were added to measure.")
 		return proposal, nil
 	}
 	var experiments []Candidate

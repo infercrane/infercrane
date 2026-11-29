@@ -442,7 +442,8 @@ type API struct {
 	// CLISessionUsage records when keys issued by `infercrane login` were
 	// last used on this API. Nil disables the record.
 	CLISessionUsage *CLISessionUsage
-	// Now overrides the clock for CLI sign-in expiry in tests.
+	// Now overrides the clock in tests: CLI sign-in expiry, dataset
+	// registration, and the moment a change report is read.
 	Now func() time.Time
 	// Agents manages InferCrane agents and serves the outbound-only agent
 	// protocol. Nil disables both.
@@ -624,6 +625,7 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/optimization/campaigns/{id}/report", a.auth(authz.Read, a.optimizationCampaignReport))
 	mux.HandleFunc("GET /api/v1/optimization/band-study", a.auth(authz.Read, a.optimizationBandStudy))
 	mux.HandleFunc("GET /api/v1/optimization/proof-report", a.auth(authz.Read, a.optimizationProofReport))
+	mux.HandleFunc("GET /api/v1/changes", a.auth(authz.Read, a.changes))
 	mux.HandleFunc("GET /api/v1/optimization/results", a.auth(authz.Read, a.listResultRecords))
 	mux.HandleFunc("POST /api/v1/optimization/results", a.auth(authz.Deploy, a.importResultRecords))
 	mux.HandleFunc("POST /api/v1/optimization/results/rank", a.auth(authz.Read, a.rankResultSetups))
@@ -1563,21 +1565,25 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	// A migration records its baseline's kind as it was checked here.
+	migrationBaselineKind := ""
 	if migration := request.Proposal.Input.Migration; migration != nil {
 		if request.Intent != optimizationcampaign.IntentNewEndpoint {
 			writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_intent", "a migration Proof measures new owned setups; it cannot evolve a deployment")
 			return
 		}
-		if !a.validMigrationCampaign(w, r, actor.TenantID, request.Proposal.Input) {
+		kind, valid := a.validMigrationCampaign(w, r, actor.TenantID, request.Proposal.Input)
+		if !valid {
 			return
 		}
+		migrationBaselineKind = kind
 	}
 	proposalJSON, err := json.Marshal(request.Proposal)
 	if err != nil || len(proposalJSON) > 1<<20 {
 		writeError(w, http.StatusRequestEntityTooLarge, "proposal_too_large", "optimization proposal exceeds the one MiB storage boundary")
 		return
 	}
-	campaign := domain.OptimizationCampaign{TenantID: actor.TenantID, IdempotencyKey: key, InputDigest: request.Proposal.InputDigest, ModelIdentity: request.Proposal.Input.ModelIdentity, Objective: request.Proposal.Input.Objective, Source: request.Proposal.AlgorithmVersion, Intent: request.Intent, TargetDeployment: request.TargetDeployment, TargetEndpoint: request.TargetEndpoint, AgentID: agentID, ProposalJSON: string(proposalJSON)}
+	campaign := domain.OptimizationCampaign{TenantID: actor.TenantID, IdempotencyKey: key, InputDigest: request.Proposal.InputDigest, ModelIdentity: request.Proposal.Input.ModelIdentity, Objective: request.Proposal.Input.Objective, Source: request.Proposal.AlgorithmVersion, Intent: request.Intent, TargetDeployment: request.TargetDeployment, TargetEndpoint: request.TargetEndpoint, AgentID: agentID, ProposalJSON: string(proposalJSON), MigrationBaselineKind: migrationBaselineKind}
 	candidates, invalid := campaignCandidateRuns(request.Proposal)
 	if invalid != "" {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_proposal", invalid)
@@ -2129,10 +2135,29 @@ func optimizationCampaignResponse(campaign domain.OptimizationCampaign, quality 
 			response["diagnosis"] = recorded.Diagnosis
 		}
 		if recorded.Migration != nil {
-			response["migration"] = recorded.Migration
+			response["migration"] = campaignMigrationView{MigrationBaseline: *recorded.Migration, BaselineKind: campaignBaselineKind(campaign)}
 		}
 	}
 	return response
+}
+
+// campaignMigrationView is a migration campaign's baseline as its proposal
+// recorded it, with the kind the campaign recorded when it was created.
+type campaignMigrationView struct {
+	optimizer.MigrationBaseline
+	BaselineKind string `json:"baseline_kind"`
+}
+
+// migrationBaselineUnknown is the baseline kind of a migration campaign
+// created before the kind was recorded. It is not read from the binding the
+// campaign names, which may have changed since.
+const migrationBaselineUnknown = "unknown"
+
+func campaignBaselineKind(campaign domain.OptimizationCampaign) string {
+	if campaign.MigrationBaselineKind == "" {
+		return migrationBaselineUnknown
+	}
+	return campaign.MigrationBaselineKind
 }
 
 // campaignDiagnosisView is the diagnosis plan recorded on a campaign's
@@ -2172,7 +2197,7 @@ type campaignProposalView struct {
 	Warnings  []string
 	Workload  *campaignWorkloadView
 	Diagnosis *campaignDiagnosisView
-	// Migration names the closed API a migration campaign would replace.
+	// Migration names the baseline a migration campaign would replace.
 	Migration *optimizer.MigrationBaseline
 	// Reasons maps a proposal candidate ID to why it was proposed.
 	Reasons map[string]*optimizer.CandidateReason

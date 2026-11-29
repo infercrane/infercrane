@@ -58,6 +58,8 @@ type fakeHost struct {
 	nsysMissing   bool
 	stopFails     bool
 	profileBodies []string
+	// rangeOpened, when set, is closed by the first /start_profile request.
+	rangeOpened chan struct{}
 }
 
 func newFakeHost(t *testing.T, cache string) *fakeHost {
@@ -77,6 +79,10 @@ func newFakeHost(t *testing.T, cache string) *fakeHost {
 		body, _ := io.ReadAll(r.Body)
 		host.mu.Lock()
 		host.profileBodies = append(host.profileBodies, string(body))
+		if host.rangeOpened != nil {
+			close(host.rangeOpened)
+			host.rangeOpened = nil
+		}
 		host.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	})

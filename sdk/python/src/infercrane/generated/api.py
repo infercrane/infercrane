@@ -635,6 +635,10 @@ class ControlAPI:
         request_path = "/optimization/proof-report"
         return cast(dict[str, Any], self._transport.request("GET", request_path))
 
+    def get_change_report(self) -> dict[str, Any]:
+        request_path = "/changes"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
     def get_optimization_band_study(self) -> dict[str, Any]:
         request_path = "/optimization/band-study"
         return cast(dict[str, Any], self._transport.request("GET", request_path))

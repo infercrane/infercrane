@@ -101,3 +101,11 @@ func TestAbandonWordsFollowTheServersReason(t *testing.T) {
 		}
 	}
 }
+
+// A step refused because a verdict superseded its PASS says what to do next.
+func TestARefusedStepSaysWhenItsPassWasSuperseded(t *testing.T) {
+	words := migrationReasonWords(map[string]any{"reasons": []any{"migration_verdict_superseded"}})
+	if !strings.Contains(words, "supersedes that PASS") || !strings.Contains(words, "infercrane migrate verdicts RUN") || !strings.Contains(words, "roll back, or run a new Proof") {
+		t.Fatalf("superseded words: %q", words)
+	}
+}

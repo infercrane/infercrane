@@ -26,6 +26,12 @@ type raceStepResult struct {
 
 // raceMigrationSteps takes two steps on the endpoint at once.
 func raceMigrationSteps(ctx context.Context, s *Store, endpoint, verdictID string, steps [2]string) [2]raceStepResult {
+	return raceMigrationStepsFrom(ctx, s, endpoint, verdictID, "", steps)
+}
+
+// raceMigrationStepsFrom takes two steps on the endpoint at once, both
+// citing expected as the plan they were taken from.
+func raceMigrationStepsFrom(ctx context.Context, s *Store, endpoint, verdictID, expected string, steps [2]string) [2]raceStepResult {
 	var results [2]raceStepResult
 	var wg sync.WaitGroup
 	start := make(chan struct{})
@@ -38,7 +44,7 @@ func raceMigrationSteps(ctx context.Context, s *Store, endpoint, verdictID strin
 			if step == MigrationStepCanary {
 				id = verdictID
 			}
-			stage, err := s.StageMigration(ctx, "global", endpoint, step, id, 0, time.Hour)
+			stage, err := s.StageMigration(ctx, "global", endpoint, step, id, 0, time.Hour, expected)
 			results[index] = raceStepResult{activated: stage.Activated, reasons: stage.Evaluation.ReasonCodesJSON, err: err}
 		}()
 	}
@@ -75,7 +81,7 @@ func settledRace(t *testing.T, ctx context.Context, s *Store, endpoint string, s
 func (m openModelMigration) toCanaryWithTraffic(t *testing.T, ctx context.Context, s *Store) domain.MigrationQualityVerdict {
 	t.Helper()
 	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("canary: %+v %v", stage.Evaluation, err)
 	}
 	policy, err := s.EndpointReleaseGuardPolicy(ctx, "global", m.endpoint.Name)
@@ -110,7 +116,7 @@ func TestMigrationCanaryRacingRollback(t *testing.T) {
 	s := openStore(t, ctx)
 	m := newOpenModelMigration(t, ctx, s)
 	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("canary: %+v %v", stage.Evaluation, err)
 	}
 	steps := [2]string{MigrationStepCanary, MigrationStepRollback}
@@ -174,7 +180,7 @@ func TestMigrationFinishRacingRollback(t *testing.T) {
 	s := openStore(t, ctx)
 	m := newOpenModelMigration(t, ctx, s)
 	pass := m.toCanaryWithTraffic(t, ctx, s)
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepPrimary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepPrimary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("primary: %+v %v", stage.Evaluation, err)
 	}
 	steps := [2]string{MigrationStepFinish, MigrationStepRollback}
@@ -203,7 +209,7 @@ func TestMigrationStepTheEndpointAlreadyServes(t *testing.T) {
 		t.Fatalf("canary: %v %v", activated, err)
 	}
 	canary := activePlan(t, ctx, s, m.endpoint.Name)
-	if _, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "already serves this plan") {
+	if _, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "already serves this plan") {
 		t.Fatalf("the same canary again: %v", err)
 	}
 	if err := s.SetEndpointPlan(ctx, "global", m.endpoint.Name, canary.ID, "candidate"); !errors.Is(err, ErrConflict) {

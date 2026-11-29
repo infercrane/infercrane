@@ -20,6 +20,7 @@ import (
 	"github.com/infercrane/infercrane/internal/optimizedartifact"
 	"github.com/infercrane/infercrane/internal/overflow"
 	"github.com/infercrane/infercrane/internal/passport"
+	"github.com/infercrane/infercrane/internal/releaseguard"
 	"github.com/infercrane/infercrane/internal/runtimecontract"
 	"github.com/infercrane/infercrane/internal/servingcontract"
 	"github.com/infercrane/infercrane/internal/support"
@@ -530,6 +531,18 @@ func TestOptimizedArtifactRequiresExactBuilderCandidateRevisionAndQualityEvidenc
 	labRow, err := s.RecordLabEvaluation(ctx, "global", domain.LabEvaluation{ModelIdentity: target.UpstreamModel, AlgorithmVersion: "inference-lab-v3", InputJSON: `{"objective":"interactive"}`, ResultsJSON: `[{"selected":true}]`, InputDigest: strings.Repeat("9", 64)})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A graded check row is decided by its migration verdict, not its passed
+	// flag: an UNKNOWN row from evaluator version 2 read passed, and without
+	// a PASS verdict for the candidate a graded row qualifies nothing.
+	gradedRow := evidence
+	gradedRow.Suite, gradedRow.Evaluator, gradedRow.EvaluatorVersion, gradedRow.PayloadDigest = "support-graded", releaseguard.GradedEvaluator, "2", "sha256:"+strings.Repeat("1", 64)
+	graded, _, err := s.RecordQualityEvidence(ctx, "global", name, gradedRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.QualifyOptimizedArtifact(ctx, "global", optimized.ID, candidateID, graded.ID); !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "PASS migration verdict") {
+		t.Fatalf("a graded row without its PASS verdict qualified the artifact: %v", err)
 	}
 	if _, err = s.QualifyOptimizedArtifact(ctx, "global", optimized.ID, "unrelated-candidate", quality.ID); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("unrelated candidate quality error=%v", err)

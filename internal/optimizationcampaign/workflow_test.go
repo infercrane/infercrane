@@ -431,6 +431,10 @@ type migrationSwitchFixture struct {
 	activated bool
 	decision  string
 	startErr  error
+	// serving names the verdict whose canary already serves. As the store
+	// does, a canary that serves is found before the verdicts are read again,
+	// and any other superseded PASS is refused.
+	serving string
 }
 
 func (f *migrationSwitchFixture) MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error) {
@@ -439,6 +443,14 @@ func (f *migrationSwitchFixture) MigrationVerdictsForCampaign(context.Context, s
 
 func (f *migrationSwitchFixture) StartMigrationCanary(_ context.Context, tenant, endpoint, verdictID string) (bool, string, error) {
 	f.started = append(f.started, tenant+"/"+endpoint+"/"+verdictID)
+	if verdictID == f.serving {
+		return true, "", nil
+	}
+	for _, verdict := range f.verdicts {
+		if verdict.ID == verdictID && SupersedingVerdict(verdict, f.verdicts) != nil {
+			return false, "REJECT", domain.ErrMigrationVerdictSuperseded
+		}
+	}
 	return f.activated, f.decision, f.startErr
 }
 
@@ -451,7 +463,7 @@ func TestActivatingAMigrationWinnerStartsTheCanaryOnTheClosedAPIEndpoint(t *test
 	repository.campaign.Candidates[0].State = CandidateQualified
 	repository.campaign.Candidates[0].DeploymentName, repository.campaign.Candidates[0].RevisionID = "qwen-opt-1", "rev-1"
 	repository.campaign.Candidates[0].DeploymentSpecJSON = `{"name":"qwen","model":{"id":"Qwen/Qwen3-8B"}}`
-	store := &migrationSwitchFixture{activationStoreFixture: &activationStoreFixture{coordinatorRepository: repository}, verdicts: []domain.MigrationQualityVerdict{{ID: "blocked", CandidateRunID: "candidate-a", RevisionID: "rev-1", Verdict: "BLOCK"}}, activated: true, decision: "PASS"}
+	store := &migrationSwitchFixture{activationStoreFixture: &activationStoreFixture{coordinatorRepository: repository}, verdicts: []domain.MigrationQualityVerdict{{ID: "blocked", CandidateRunID: "candidate-a", RevisionID: "rev-1", Verdict: "BLOCK", CreatedAt: now.Add(-2 * time.Minute)}}, activated: true, decision: "PASS"}
 	payload, _ := json.Marshal(ActivateRequest{TenantID: "tenant", CampaignID: "campaign", CandidateID: "candidate-a", Actor: "operator"})
 	handler := ActivationHandlers(store, func(context.Context) error { return nil }, func() time.Time { return now })[ActivateKind]
 
@@ -459,10 +471,68 @@ func TestActivatingAMigrationWinnerStartsTheCanaryOnTheClosedAPIEndpoint(t *test
 	if _, err := handler(context.Background(), domain.Operation{RequestJSON: string(payload)}); err == nil || !strings.Contains(err.Error(), "PASS migration verdict") || len(store.started) != 0 {
 		t.Fatalf("activation without a PASS verdict: err=%v started=%v", err, store.started)
 	}
-	store.verdicts = append(store.verdicts, domain.MigrationQualityVerdict{ID: "pass", CandidateRunID: "candidate-a", RevisionID: "rev-1", Verdict: "PASS"})
+	// A newer PASS (the store lists verdicts newest first) switches.
+	store.verdicts = append([]domain.MigrationQualityVerdict{{ID: "pass", CandidateRunID: "candidate-a", RevisionID: "rev-1", Verdict: "PASS", CreatedAt: now.Add(-time.Minute)}}, store.verdicts...)
 	result, err := handler(context.Background(), domain.Operation{RequestJSON: string(payload)})
 	if err != nil || store.started[0] != "tenant/support-bot/pass" || store.publishedEndpoint != "" || !strings.Contains(result, `"endpoint":"support-bot"`) || repository.campaign.Candidates[0].State != CandidatePromoted {
 		t.Fatalf("migration activation result=%s err=%v started=%v published=%q", result, err, store.started, store.publishedEndpoint)
+	}
+}
+
+// The newest verdict for the candidate's run and revision decides: a PASS that a
+// newer UNKNOWN or BLOCK replaced (a lost transition, then later evidence)
+// starts no canary, and the activation ends for good with a code saying so.
+func TestActivatingAMigrationRefusesASupersededPass(t *testing.T) {
+	now := time.Now().UTC()
+	for name, newer := range map[string]string{"a newer UNKNOWN": "UNKNOWN", "a newer BLOCK": "BLOCK"} {
+		t.Run(name, func(t *testing.T) {
+			repository, _, _ := approvedCoordinatorFixture(now, 1)
+			proposal, _ := json.Marshal(optimizer.Proposal{Input: optimizer.Request{Migration: &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "primary", Dialect: optimizer.MigrationDialectOpenAI, MaxQualityRegressionPercent: 5}}})
+			repository.campaign.Intent, repository.campaign.TargetDeployment, repository.campaign.State = IntentNewEndpoint, "", CampaignQualified
+			repository.campaign.ProposalJSON = string(proposal)
+			repository.campaign.Candidates[0].State = CandidateQualified
+			repository.campaign.Candidates[0].DeploymentName, repository.campaign.Candidates[0].RevisionID = "qwen-opt-1", "rev-1"
+			repository.campaign.Candidates[0].DeploymentSpecJSON = `{"name":"qwen","model":{"id":"Qwen/Qwen3-8B"}}`
+			store := &migrationSwitchFixture{activationStoreFixture: &activationStoreFixture{coordinatorRepository: repository}, activated: true, decision: "PASS", verdicts: []domain.MigrationQualityVerdict{
+				{ID: "newer", CandidateRunID: "candidate-a", RevisionID: "rev-1", Verdict: newer, Code: "quality_bootstrap_inconclusive", CreatedAt: now.Add(-time.Minute)},
+				{ID: "pass", CandidateRunID: "candidate-a", RevisionID: "rev-1", Verdict: "PASS", CreatedAt: now.Add(-2 * time.Minute)},
+			}}
+			payload, _ := json.Marshal(ActivateRequest{TenantID: "tenant", CampaignID: "campaign", CandidateID: "candidate-a", Actor: "operator"})
+			handler := ActivationHandlers(store, func(context.Context) error { return nil }, func() time.Time { return now })[ActivateKind]
+			_, err := handler(context.Background(), domain.Operation{RequestJSON: string(payload)})
+			var failure operations.Failure
+			if !errors.As(err, &failure) || failure.Retryable || failure.Code != "optimization_migration_verdict_superseded" || !errors.Is(err, domain.ErrMigrationVerdictSuperseded) || !strings.Contains(err.Error(), "newer") || len(store.started) != 1 || store.started[0] != "tenant/support-bot/pass" {
+				t.Fatalf("superseded PASS: err=%v failure=%+v started=%v", err, failure, store.started)
+			}
+			if repository.campaign.Candidates[0].State == CandidatePromoted {
+				t.Fatal("a superseded PASS promoted the candidate")
+			}
+		})
+	}
+}
+
+// A retried activation whose canary already landed is done, even when a BLOCK
+// superseded the PASS between the two attempts: the store finds the canary
+// serving before it reads the verdicts again. The activation says the canary
+// serves on a superseded PASS, and which verdict superseded it.
+func TestARetriedMigrationActivationFindsItsCanaryServing(t *testing.T) {
+	now := time.Now().UTC()
+	repository, _, _ := approvedCoordinatorFixture(now, 1)
+	proposal, _ := json.Marshal(optimizer.Proposal{Input: optimizer.Request{Migration: &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "primary", Dialect: optimizer.MigrationDialectOpenAI, MaxQualityRegressionPercent: 5}}})
+	repository.campaign.Intent, repository.campaign.TargetDeployment, repository.campaign.State = IntentNewEndpoint, "", CampaignQualified
+	repository.campaign.ProposalJSON = string(proposal)
+	repository.campaign.Candidates[0].State = CandidateQualified
+	repository.campaign.Candidates[0].DeploymentName, repository.campaign.Candidates[0].RevisionID = "qwen-opt-1", "rev-1"
+	repository.campaign.Candidates[0].DeploymentSpecJSON = `{"name":"qwen","model":{"id":"Qwen/Qwen3-8B"}}`
+	store := &migrationSwitchFixture{activationStoreFixture: &activationStoreFixture{coordinatorRepository: repository}, serving: "pass", verdicts: []domain.MigrationQualityVerdict{
+		{ID: "later-block", CandidateRunID: "candidate-a", RevisionID: "rev-1", Verdict: "BLOCK", Code: "quality_bootstrap_regression", CreatedAt: now.Add(-time.Minute)},
+		{ID: "pass", CandidateRunID: "candidate-a", RevisionID: "rev-1", Verdict: "PASS", CreatedAt: now.Add(-2 * time.Minute)},
+	}}
+	payload, _ := json.Marshal(ActivateRequest{TenantID: "tenant", CampaignID: "campaign", CandidateID: "candidate-a", Actor: "operator"})
+	handler := ActivationHandlers(store, func(context.Context) error { return nil }, func() time.Time { return now })[ActivateKind]
+	result, err := handler(context.Background(), domain.Operation{RequestJSON: string(payload)})
+	if err != nil || repository.campaign.Candidates[0].State != CandidatePromoted || !strings.Contains(result, `"migration_verdict_superseded_by":"later-block"`) || !strings.Contains(result, "roll back, or run a new Proof") {
+		t.Fatalf("a retried activation with its canary serving: result=%s err=%v state=%s", result, err, repository.campaign.Candidates[0].State)
 	}
 }
 

@@ -236,3 +236,36 @@ func TestEvaluateBootstrapWatchUsesTheObservedPairedRegression(t *testing.T) {
 		t.Fatalf("mismatched pairing result=%+v", result)
 	}
 }
+
+// A graded check row belongs to a migration, whose signed verdict decides.
+// From evaluator version 3 its passed flag is that verdict's PASS, so a row
+// that is not passed reads unknown with its own reason, never as a failed
+// suite. An older graded row read passed for an UNKNOWN verdict too, so it
+// reads unknown whatever it says. Another evaluator's failed suite still
+// blocks.
+func TestCompareQualityReadsAGradedRowOnlyAsFarAsItSays(t *testing.T) {
+	policy := watchPolicy(1, 3)
+	graded := func(version string, passed bool) domain.QualityEvalEvidence {
+		eval := qualityEval("graded", .9, .9)
+		eval.Evaluator, eval.EvaluatorVersion, eval.Candidate.Passed = GradedEvaluator, version, passed
+		return eval
+	}
+	failed := qualityEval("failed", .9, .9)
+	failed.Candidate.Passed = false
+	for name, test := range map[string]struct {
+		eval          domain.QualityEvalEvidence
+		verdict, code string
+	}{
+		"a version 3 PASS":            {graded("3", true), QualityPass, "quality_within_policy"},
+		"a version 3 row not passed":  {graded("3", false), QualityUnknown, "quality_graded_verdict_not_pass"},
+		"a version 2 row passed":      {graded("2", true), QualityUnknown, "quality_graded_row_before_v3"},
+		"a version 2 row not passed":  {graded("2", false), QualityUnknown, "quality_graded_row_before_v3"},
+		"an unversioned graded row":   {graded("", true), QualityUnknown, "quality_graded_row_before_v3"},
+		"another evaluator's failure": {failed, QualityBlock, "quality_evaluation_failed"},
+	} {
+		got := CompareQuality(policy, []domain.QualityEvalEvidence{test.eval}).Evals[0]
+		if got.Verdict != test.verdict || got.Code != test.code {
+			t.Errorf("%s: %s %s, want %s %s", name, got.Verdict, got.Code, test.verdict, test.code)
+		}
+	}
+}

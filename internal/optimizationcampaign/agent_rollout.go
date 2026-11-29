@@ -42,6 +42,12 @@ const (
 	retryAgentRolloutRegistering = "optimization_agent_rollout_registering"
 	retryAgentRolloutObserving   = "optimization_agent_rollout_observing"
 
+	// ActivationWatching is the code an agent rollout's operation carries
+	// while the endpoint's traffic is switched to the setup and Release
+	// Guard watches it. Readers of the operation use it to tell a rollout
+	// that already serves from one that is still starting its server.
+	ActivationWatching = retryAgentRolloutObserving
+
 	// agentRolloutStartTime bounds how long the agent may take to start
 	// the server.
 	agentRolloutStartTime = time.Hour

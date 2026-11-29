@@ -43,29 +43,77 @@ func (r MigrationVerdictReading) Passed() bool {
 	return r.Known && r.Verdict == releaseguard.QualityPass
 }
 
-// ReadMigrationVerdict is the one rule for what a migration candidate's
-// answer quality reads as. Only the newest verdict recorded for the
-// candidate's own tenant, campaign, run and revision decides; the evidence
-// row's score and passed flag never do.
+// SupersedingVerdict is the one rule for when a PASS no longer holds: another
+// verdict for the same tenant, campaign, candidate run and revision that is
+// not a PASS and was not recorded strictly before it supersedes it. It
+// returns the newest such verdict, or nil when the PASS holds. Verdicts for
+// another run or revision never supersede it, and neither does a PASS.
+//
+// created_at is the writer's clock (RecordMigrationVerdict reads it under the
+// endpoint's lock, to the microsecond), so two verdicts can carry the same
+// instant. Such a tie cannot be ordered and fails closed: the PASS does not
+// hold. A PASS recorded after a BLOCK or UNKNOWN does not lift it for an
+// older PASS either; the newer PASS is the one to cite.
+func SupersedingVerdict(pass domain.MigrationQualityVerdict, rows []domain.MigrationQualityVerdict) *domain.MigrationQualityVerdict {
+	var newest *domain.MigrationQualityVerdict
+	for index := range rows {
+		row := &rows[index]
+		if !sameMigrationSubject(*row, pass) || row.Verdict == releaseguard.QualityPass || row.CreatedAt.Before(pass.CreatedAt) {
+			continue
+		}
+		if newest == nil || row.CreatedAt.After(newest.CreatedAt) {
+			newest = row
+		}
+	}
+	return newest
+}
+
+// sameMigrationSubject reports whether two verdicts judged the same candidate
+// run at the same revision. A tenant or campaign a reader left empty matches,
+// so a reader that did not load them fails closed.
+func sameMigrationSubject(a, b domain.MigrationQualityVerdict) bool {
+	return a.CandidateRunID == b.CandidateRunID && a.RevisionID == b.RevisionID &&
+		(a.TenantID == "" || b.TenantID == "" || a.TenantID == b.TenantID) &&
+		(a.CampaignID == "" || b.CampaignID == "" || a.CampaignID == b.CampaignID)
+}
+
+// ReadMigrationVerdict is what a migration candidate's answer quality reads
+// as. The verdicts recorded for the candidate's own tenant, campaign, run and
+// revision decide, by SupersedingVerdict: the newest PASS when nothing
+// supersedes it, otherwise the newest BLOCK or UNKNOWN. The evidence row's
+// score and passed flag never do.
 func ReadMigrationVerdict(candidate domain.OptimizationCandidateRun, verdicts MigrationVerdicts) MigrationVerdictReading {
 	if !verdicts.Read {
 		return MigrationVerdictReading{Words: "not known: the verdicts could not be read"}
 	}
-	var newest *domain.MigrationQualityVerdict
-	for index := range verdicts.Rows {
-		row := &verdicts.Rows[index]
+	var scoped []domain.MigrationQualityVerdict
+	for _, row := range verdicts.Rows {
 		if row.CandidateRunID != candidate.ID || row.RevisionID != candidate.RevisionID ||
 			(row.TenantID != "" && candidate.TenantID != "" && row.TenantID != candidate.TenantID) ||
 			(row.CampaignID != "" && candidate.CampaignID != "" && row.CampaignID != candidate.CampaignID) {
 			continue
 		}
+		scoped = append(scoped, row)
+	}
+	var newest, newestPass *domain.MigrationQualityVerdict
+	for index := range scoped {
+		row := &scoped[index]
 		// Rows come newest first; a later timestamp still wins if they do not.
 		if newest == nil || row.CreatedAt.After(newest.CreatedAt) {
 			newest = row
 		}
+		if row.Verdict == releaseguard.QualityPass && (newestPass == nil || row.CreatedAt.After(newestPass.CreatedAt)) {
+			newestPass = row
+		}
 	}
 	if newest == nil {
 		return MigrationVerdictReading{Words: "not known: no signed verdict is recorded for this setup's revision"}
+	}
+	if newestPass != nil {
+		newest = newestPass
+		if by := SupersedingVerdict(*newestPass, scoped); by != nil {
+			newest = by
+		}
 	}
 	reading := MigrationVerdictReading{Known: true, Verdict: newest.Verdict, Row: *newest}
 	margin := "the margin"

@@ -1039,6 +1039,52 @@ type ReleaseGuardMonitor struct {
 	Deadline, CreatedAt, UpdatedAt                                     time.Time
 }
 
+// Rollout event types, as deployment_events records them.
+const (
+	RolloutEventPromoted       = "revision_promoted"
+	RolloutEventRejected       = "revision_rejected"
+	RolloutEventRolledBack     = "revision_rolled_back"
+	RolloutEventAutoRolledBack = "revision_auto_rolled_back"
+)
+
+// CampaignActivity is the latest moment, inside a time window, at which one
+// of an optimization run's setups entered a state.
+type CampaignActivity struct {
+	CampaignID string
+	At         time.Time
+}
+
+// RolloutEvent is one recorded rollout decision on a deployment. RevisionID
+// is the revision the decision is about: the one promoted, the one rejected,
+// or the one a rollback took out of service. RestoredRevisionID is the
+// revision a rollback put back; Reason is the recorded reason of a rejection
+// or a rollback.
+type RolloutEvent struct {
+	ID, DeploymentID, DeploymentName, Type string
+	RevisionID, RestoredRevisionID, Reason string
+	CreatedAt                              time.Time
+}
+
+// RevisionRollout is everything recorded about one deployment revision's
+// rollout: the revision row, the latest Release Guard evaluation that judged
+// it as a candidate, the monitor that watched it after promotion, and the
+// rollback that took it out of service. Each pointer is nil when no such row
+// exists.
+type RevisionRollout struct {
+	DeploymentName string
+	// DeploymentDeleted is true once the deployment was asked to be deleted;
+	// its revision rows keep the state they had.
+	DeploymentDeleted bool
+	Revision          DeploymentRevision
+	Evaluation        *ReleaseGuardEvaluation
+	Monitor           *ReleaseGuardMonitor
+	Undone            *RolloutEvent
+	// PromoteErrorCode is the error code of the operation that rolled the
+	// revision out, when Release Guard's watch rejected the revision and
+	// that operation failed. A failed automatic rollback is recorded there.
+	PromoteErrorCode string
+}
+
 type RouterGeneration struct {
 	ID, DeploymentID, OwnerID, Strategy, WorkerSetHash, InternalEndpoint, Status string
 	Generation                                                                   int
@@ -1049,6 +1095,31 @@ type RouterGeneration struct {
 // its open-model baseline is not yet routed and ready on the endpoint. It is
 // transient; the canary can be taken once the baseline serves.
 var ErrMigrationBaselineNotRouted = errors.New("the migration's baseline is not routed and ready on the endpoint yet")
+
+// ErrMigrationVerdictSuperseded: a migration step cited a PASS verdict that a
+// newer verdict for the same campaign, setup and revision (an UNKNOWN or a
+// BLOCK from later evidence) replaced. The newest verdict decides, so the
+// step is refused for good; a new Proof can pass again.
+var ErrMigrationVerdictSuperseded = errors.New("a newer migration verdict for this setup's revision is not PASS")
+
+// ErrMigrationPlanChanged: a migration step was prepared against a plan the
+// endpoint no longer serves, either the one the caller said it saw
+// (expected_plan_id) or the one the step read, because another step landed
+// first. Nothing changed; the caller reads the endpoint and decides again.
+var ErrMigrationPlanChanged = errors.New("the endpoint's serving plan changed")
+
+// ErrMigrationAbandonWouldCommit: abandon was asked from primary while the
+// baseline cannot serve, so it could only leave the new model alone, which is
+// finish. Nothing changed.
+var ErrMigrationAbandonWouldCommit = errors.New("the migration is on primary and its baseline cannot serve, so abandon would commit to the new model")
+
+// A migration campaign's baseline kind, recorded when the campaign is
+// created: a closed API behind an external binding, or an open model the
+// endpoint already serves through a deployment binding.
+const (
+	MigrationBaselineClosedAPI  = "closed_api"
+	MigrationBaselineDeployment = "deployment"
+)
 
 type Replica struct {
 	ID, TenantID, DeploymentID, RevisionID, ExternalKey, LifecycleState string
@@ -1113,7 +1184,12 @@ type OptimizationCampaign struct {
 	TargetEndpoint, AgentID string
 	// OriginJSON is continualoptimizer.Origin for a run a Stay optimized
 	// check proposed; empty for a run a person created.
-	OriginJSON                    string
+	OriginJSON string
+	// MigrationBaselineKind is MigrationBaselineClosedAPI or
+	// MigrationBaselineDeployment for a migration campaign, recorded when it
+	// was created; empty for any other campaign, and for a migration campaign
+	// created before it was recorded (its baseline kind is then unknown).
+	MigrationBaselineKind         string
 	MaxCandidates                 int
 	ApprovedMaxCostUSD            *float64
 	ApprovalExpiresAt, ApprovedAt *time.Time
