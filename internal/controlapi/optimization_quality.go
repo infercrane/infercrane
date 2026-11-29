@@ -214,7 +214,7 @@ func candidateQuality(campaign domain.OptimizationCampaign, candidate domain.Opt
 		view.Reason = fmt.Sprintf("The closed API still answered HTTP 429 (rate limited) after each refused prompt was sent %d times, waiting its Retry-After or 5, 20 and 60 seconds between tries, so this setup's answers could not be checked. Raise the rate limit of the key you connected the endpoint with to allow %d requests at once, then start a new run.", qualitycheck.RateLimitTries, qualitycheck.ClosedAPIAtOnce)
 	case candidate.FailureCode == optimizationcampaign.FailureQualityReferenceRateLimitWait:
 		view.State = qualityStateInconclusive
-		view.Reason = "The closed API answered HTTP 429 (rate limited) asking for a wait longer than the 60 seconds the check waits, so nothing was retried and this setup's answers could not be checked. Start a new run once the key's rate limit has reset."
+		view.Reason = "The closed API answered HTTP 429 (rate limited) asking for a wait longer than the 60 seconds the check waits, so that prompt was not sent again and this setup's answers could not be checked. Start a new run once the key's rate limit has reset."
 	case candidate.FailureCode == optimizationcampaign.FailureQualityReferenceCredentialRefused:
 		view.State = qualityStateInconclusive
 		view.Reason = "The closed API refused the stored key (HTTP 401 or 403), so this setup's answers could not be checked. Connect the endpoint again with a key it accepts (--token-env), then start a new run."

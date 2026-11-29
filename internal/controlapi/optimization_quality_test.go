@@ -78,7 +78,7 @@ func TestCandidateQualityStatesComeFromPersistedState(t *testing.T) {
 	// failed, and the step says what the customer changes.
 	for code, says := range map[string]string{
 		optimizationcampaign.FailureQualityReferenceRateLimited:       "after each refused prompt was sent 4 times, waiting its Retry-After or 5, 20 and 60 seconds between tries, so this setup's answers could not be checked. Raise the rate limit of the key you connected the endpoint with to allow 8 requests at once",
-		optimizationcampaign.FailureQualityReferenceRateLimitWait:     "asking for a wait longer than the 60 seconds the check waits, so nothing was retried",
+		optimizationcampaign.FailureQualityReferenceRateLimitWait:     "asking for a wait longer than the 60 seconds the check waits, so that prompt was not sent again",
 		optimizationcampaign.FailureQualityReferenceCredentialRefused: "refused the stored key (HTTP 401 or 403)",
 	} {
 		refused := failed

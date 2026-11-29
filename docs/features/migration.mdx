@@ -128,7 +128,7 @@ most four times in all. The check waits at most 60 seconds at a time. How a 429 
 | What happened | Result |
 |---|---|
 | The closed API still answers 429 after the four tries | The setup ends `failed` with `quality_reference_rate_limited`: raise the key's rate limit, then start a new run |
-| Its `Retry-After` asks for more than 60 seconds | Nothing is retried. The setup ends `failed` with `quality_reference_rate_limit_wait`: start a new run once the key's limit has reset |
+| Its `Retry-After` asks for more than 60 seconds | That prompt is not sent again. The setup ends `failed` with `quality_reference_rate_limit_wait`: start a new run once the key's limit has reset |
 | The check has no time left for the wait | The check is tried again later, as after any other failed request |
 
 A closed API that refuses the stored key with HTTP 401 or 403 ends the setup `failed` with

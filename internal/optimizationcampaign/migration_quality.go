@@ -32,7 +32,8 @@ const (
 	// 429 after the completer's retries were spent.
 	FailureQualityReferenceRateLimited = "quality_reference_rate_limited"
 	// FailureQualityReferenceRateLimitWait: the closed API answered HTTP 429
-	// asking for a longer wait than the check waits; nothing was retried.
+	// asking for a longer wait than the check waits; that prompt was not sent
+	// again.
 	FailureQualityReferenceRateLimitWait = "quality_reference_rate_limit_wait"
 	// FailureQualityReferenceCredentialRefused: the closed API answered HTTP
 	// 401 or 403 to the stored key.
