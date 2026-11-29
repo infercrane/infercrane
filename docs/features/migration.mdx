@@ -230,7 +230,10 @@ changed after it was read. The field is optional; the CLI does not send it.
 A PASS holds only while no BLOCK or UNKNOWN for the same setup and revision is recorded at the same
 time or later, for example from your own evaluation attached afterwards. Such a verdict supersedes
 the PASS: a canary or primary step that cites it is refused with `migration_verdict_superseded`,
-naming that verdict, and nothing changes. Two verdicts recorded at the same instant cannot be
+naming that verdict, and nothing changes. That reason is on Release Guard's evaluation, in the 409
+body `{"migration": {"activated": false, "evaluation": ...}}`, like any guard refusal; the step's
+own error codes (`migration_plan_changed`, `migration_abandon_would_commit`) come as the 409
+error's `code`. Two verdicts recorded at the same instant cannot be
 ordered, so the PASS does not hold. A PASS recorded after the BLOCK or UNKNOWN holds; cite that one
 (`infercrane migrate verdicts RUN`), since the older PASS stays superseded. A verdict that lands
 between Release Guard's check and the switch is found under the endpoint's lock, and the step is
