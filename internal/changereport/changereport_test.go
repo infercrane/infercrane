@@ -747,8 +747,8 @@ func TestManagedComputeWithholdsACostReason(t *testing.T) {
 	rejected := store.revision("rev-8", "rejected", 8, -1)
 	rejected.Revision.CompletedAt = at(hoursAgo(2))
 	rejected.Evaluation = &domain.ReleaseGuardEvaluation{ID: "guard-rev-8", CandidateRevisionID: "rev-8", Decision: "REJECT",
-		ReasonCodesJSON: `[{"code":"cost_regression","metric":"sourced_hourly_cost","active":4.1,"candidate":6.3,"message":"hourly cost rose from $4.10 to $6.30 (53.7%)"}]`,
-		MetricsJSON:     `{"active":{"sourced_hourly_cost":4.1},"candidate":{"sourced_hourly_cost":6.3}}`}
+		ReasonCodesJSON: `[{"code":"cost_regression","metric":"sourced_hourly_cost","active":6007.2903,"candidate":7919.4137,"message":"hourly cost rose from $6007.29 to $7919.41 (31.83%)"}]`,
+		MetricsJSON:     `{"active":{"sourced_hourly_cost":6007.2903},"candidate":{"sourced_hourly_cost":7919.4137}}`}
 	store.rollouts["rev-8"] = rejected
 	store.events = []domain.RolloutEvent{{ID: "e-8", DeploymentName: "support-bot", Type: domain.RolloutEventRejected, RevisionID: "rev-8", CreatedAt: hoursAgo(2)}}
 
@@ -756,21 +756,72 @@ func TestManagedComputeWithholdsACostReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detail := strings.Join(own.Changes[0].Reason.Detail, " "); !strings.Contains(detail, "$6.30") {
+	if detail := strings.Join(own.Changes[0].Reason.Detail, " "); !strings.Contains(detail, "$7919.41") {
 		t.Fatalf("a self-hosted control plane shows its own recorded reason: %q", detail)
 	}
 	managed, err := Load(context.Background(), store, testTenant, Request{}, Options{Now: readAt, ManagedCompute: true})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The prices are figures that cannot occur by chance, and every leaf of
+	// the response is checked for each form they could take. Time fields are
+	// the only leaves skipped: a timestamp's digits are not a price.
 	encoded, _ := json.Marshal(managed)
-	for _, leak := range []string{"6.3", "4.1", "53.7"} {
-		if strings.Contains(string(encoded), leak) {
-			t.Fatalf("a managed control plane leaked %s: %s", leak, encoded)
-		}
+	assertNoPrice(t, encoded, "7919.4137", "7919.41", "7,919", "7919", "6007.2903", "6007.29", "6,007", "6007", "31.83", "$")
+	// The check itself finds the price where it is shown.
+	shown, _ := json.Marshal(own)
+	if leak := findPrice(shown, "7919.41"); leak == "" {
+		t.Fatal("the price check does not find a price a self-hosted report shows")
 	}
 	if detail := strings.Join(managed.Changes[0].Reason.Detail, " "); !strings.Contains(detail, pricewithheld.GuardCostText) || managed.Changes[0].Outcome != OutcomeRefused {
 		t.Fatalf("managed cost reason = %q", detail)
+	}
+}
+
+// timeFields are the report's RFC 3339 time fields.
+var timeFields = map[string]bool{"since": true, "until": true, "covered_since": true, "standing_as_of": true, "decided_at": true, "proof_decided_at": true, "rolled_out_at": true, "undone_at": true}
+
+// findPrice walks a decoded report and returns where a string or number
+// leaf, other than a time field, holds one of the forms; "" when none does.
+func findPrice(body []byte, forms ...string) string {
+	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder.UseNumber()
+	var document any
+	if decoder.Decode(&document) != nil {
+		return "the report is not JSON"
+	}
+	found := ""
+	var walk func(path string, value any)
+	walk = func(path string, value any) {
+		switch typed := value.(type) {
+		case map[string]any:
+			for key, child := range typed {
+				if _, isText := child.(string); timeFields[key] && (isText || child == nil) {
+					continue
+				}
+				walk(path+"."+key, child)
+			}
+		case []any:
+			for index, child := range typed {
+				walk(fmt.Sprintf("%s[%d]", path, index), child)
+			}
+		case string, json.Number:
+			text := fmt.Sprint(typed)
+			for _, form := range forms {
+				if found == "" && strings.Contains(text, form) {
+					found = fmt.Sprintf("%q at %s: %q", form, path, text)
+				}
+			}
+		}
+	}
+	walk("$", document)
+	return found
+}
+
+func assertNoPrice(t *testing.T, body []byte, forms ...string) {
+	t.Helper()
+	if leak := findPrice(body, forms...); leak != "" {
+		t.Fatalf("a managed control plane leaked the price: %s", leak)
 	}
 }
 

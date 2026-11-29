@@ -1,8 +1,10 @@
 package controlapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/infercrane/infercrane/internal/authz"
 	"github.com/infercrane/infercrane/internal/changereport"
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/pricewithheld"
 )
 
 // fakeChangeStore adds the change report's window reads to the one run
@@ -91,11 +94,64 @@ func (f *fakeChangeStore) ResolveEndpointForTenant(_ context.Context, tenant, na
 	return domain.ResolvedEndpoint{}, nil
 }
 
+// priceForms are every form the fixture's withheld prices, and the percentage
+// between them, could take in a response. The prices are figures that cannot
+// occur by chance in an identifier, a count or a measured number.
+var priceForms = []string{"7919.4137", "7919.41", "7,919", "7919", "6007.2903", "6007.29", "6,007", "6007", "31.83", "$"}
+
+// changeReportTimeFields are the report's RFC 3339 time fields, the only
+// leaves a price check skips: a timestamp's digits are not a price.
+var changeReportTimeFields = map[string]bool{"since": true, "until": true, "covered_since": true, "standing_as_of": true, "decided_at": true, "proof_decided_at": true, "rolled_out_at": true, "undone_at": true}
+
+// assertNoPrice walks the decoded response and fails on any string or number
+// leaf, other than a time field, that holds a withheld price in any form.
+func assertNoPrice(t *testing.T, body []byte) {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	var document any
+	if err := decoder.Decode(&document); err != nil {
+		t.Fatal(err)
+	}
+	leaves := 0
+	var walk func(path string, value any)
+	walk = func(path string, value any) {
+		switch typed := value.(type) {
+		case map[string]any:
+			for key, child := range typed {
+				if changeReportTimeFields[key] {
+					if _, isText := child.(string); isText || child == nil {
+						continue
+					}
+				}
+				walk(path+"."+key, child)
+			}
+		case []any:
+			for index, child := range typed {
+				walk(fmt.Sprintf("%s[%d]", path, index), child)
+			}
+		case string, json.Number:
+			leaves++
+			text := fmt.Sprint(typed)
+			for _, form := range priceForms {
+				if strings.Contains(text, form) {
+					t.Fatalf("the report leaked the price as %q at %s: %q", form, path, text)
+				}
+			}
+		}
+	}
+	walk("$", document)
+	if leaves < 20 {
+		t.Fatalf("the price check walked only %d leaves", leaves)
+	}
+}
+
 // The change report reads the caller's workspace only, needs only read
 // access, matches its documented schema, and never states a price.
 func TestChangeReportIsTenantScopedAndDocumented(t *testing.T) {
 	campaign, benchmarks := reportCampaign()
-	now := time.Now().UTC()
+	// A fixed clock: the response is the same on every run.
+	now := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 	campaign.CreatedAt, campaign.UpdatedAt = now.Add(-2*time.Hour), now.Add(-time.Minute)
 	history, _ := json.Marshal(map[string]string{"qualified": now.Add(-time.Hour).Format(time.RFC3339Nano)})
 	campaign.Candidates[1].StateEnteredAtJSON = string(history)
@@ -104,10 +160,10 @@ func TestChangeReportIsTenantScopedAndDocumented(t *testing.T) {
 		fakeReportStore: &fakeReportStore{fakeStore: &fakeStore{principal: domain.Principal{ID: "viewer-a", TenantID: "tenant-a", Role: string(authz.Viewer), Kind: "api_key", Scopes: authz.DefaultScopeNames(authz.Viewer)}}, campaign: campaign, bench: benchmarks},
 		events:          []domain.RolloutEvent{{ID: "event-1", DeploymentName: "support-bot", Type: domain.RolloutEventRejected, RevisionID: "rev-8", Reason: "readiness failed", CreatedAt: completed}},
 		rollouts: map[string]domain.RevisionRollout{"rev-8": {DeploymentName: "support-bot", Revision: domain.DeploymentRevision{ID: "rev-8", DeploymentID: "deployment-1", Number: 8, Status: "rejected", Reason: "readiness failed", SpecJSON: `{"model":"Qwen/Qwen3-0.6B"}`, CompletedAt: &completed},
-			Evaluation: &domain.ReleaseGuardEvaluation{ID: "guard-8", CandidateRevisionID: "rev-8", Decision: "REJECT", MetricsJSON: `{"active":{"sourced_hourly_cost":4.1},"candidate":{"sourced_hourly_cost":6.3}}`,
-				ReasonCodesJSON: `[{"code":"cost_regression","metric":"sourced_hourly_cost","active":4.1,"candidate":6.3,"message":"hourly cost rose from $4.10 to $6.30"}]`}}},
+			Evaluation: &domain.ReleaseGuardEvaluation{ID: "guard-8", CandidateRevisionID: "rev-8", Decision: "REJECT", MetricsJSON: `{"active":{"sourced_hourly_cost":6007.2903},"candidate":{"sourced_hourly_cost":7919.4137}}`,
+				ReasonCodesJSON: `[{"code":"cost_regression","metric":"sourced_hourly_cost","active":6007.2903,"candidate":7919.4137,"message":"hourly cost rose from $6007.29 to $7919.41 (31.83%)"}]`}}},
 	}
-	api := API{Store: store, Authenticator: store}
+	api := API{Store: store, Authenticator: store, Now: func() time.Time { return now }}
 	api.ManagedDeployments.Enabled = true
 	handler := api.Handler()
 	get := func(path, token string) *httptest.ResponseRecorder {
@@ -154,11 +210,14 @@ func TestChangeReportIsTenantScopedAndDocumented(t *testing.T) {
 		t.Fatalf("setup = %+v measured = %+v", setup, setup.Measured)
 	}
 	// A managed control plane never states the price a Release Guard reason
-	// holds.
-	for _, leak := range []string{"6.3", "4.1", "$"} {
-		if strings.Contains(response.Body.String(), leak) {
-			t.Fatalf("the report leaked %q: %s", leak, response.Body.String())
-		}
+	// holds, in any field and in any of its forms.
+	assertNoPrice(t, response.Body.Bytes())
+	if !report.StandingAsOf.Equal(now) || !report.Window.Until.Equal(now) {
+		t.Fatalf("the report was not read at the API's clock: as of %v, until %v", report.StandingAsOf, report.Window.Until)
+	}
+	// The cost reason is still there, with its figures withheld.
+	if detail := strings.Join(byID["rollout:support-bot/rev-8"].Reason.Detail, " "); !strings.Contains(detail, pricewithheld.GuardCostText) {
+		t.Fatalf("the withheld cost reason is missing: %q", detail)
 	}
 	if rollout := byID["rollout:support-bot/rev-8"]; rollout.ID != "rollout:support-bot/rev-8" || rollout.Outcome != changereport.OutcomeRefused {
 		t.Fatalf("rollout = %+v", rollout)

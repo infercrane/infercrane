@@ -442,7 +442,8 @@ type API struct {
 	// CLISessionUsage records when keys issued by `infercrane login` were
 	// last used on this API. Nil disables the record.
 	CLISessionUsage *CLISessionUsage
-	// Now overrides the clock for CLI sign-in expiry in tests.
+	// Now overrides the clock in tests: CLI sign-in expiry, dataset
+	// registration, and the moment a change report is read.
 	Now func() time.Time
 	// Agents manages InferCrane agents and serves the outbound-only agent
 	// protocol. Nil disables both.

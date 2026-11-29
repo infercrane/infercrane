@@ -23,7 +23,7 @@ func (a API) changes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	now := time.Now().UTC()
+	now := a.now()
 	request := changereport.Request{Endpoint: query.Get("endpoint")}
 	until := now
 	if raw := query.Get("until"); raw != "" {
