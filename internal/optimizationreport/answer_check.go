@@ -25,6 +25,12 @@ func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.
 			check.Reason = "no serving reference to compare answers with, so this setup's answers were not checked"
 		case run.FailureCode == optimizationcampaign.FailureQualityReferenceUnanswered:
 			check.Reason = "the reference gave no answer text to some prompts, so this setup's answers were not checked"
+		case run.FailureCode == optimizationcampaign.FailureQualityReferenceRateLimited:
+			check.Reason = "the closed API still answered HTTP 429 (rate limited) after the check's retries, so this setup's answers were not checked; raise the key's rate limit and start a new run"
+		case run.FailureCode == optimizationcampaign.FailureQualityReferenceRateLimitWait:
+			check.Reason = "the closed API answered HTTP 429 asking for a longer wait than the check waits, so nothing was retried and this setup's answers were not checked; start a new run once the key's rate limit has reset"
+		case run.FailureCode == optimizationcampaign.FailureQualityReferenceCredentialRefused:
+			check.Reason = "the closed API refused the stored key (HTTP 401 or 403), so this setup's answers were not checked; connect the endpoint again with a key it accepts and start a new run"
 		case answerCheckAhead(run.State):
 			return nil
 		case run.State == optimizationcampaign.CandidateValidating:

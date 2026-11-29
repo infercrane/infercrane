@@ -310,26 +310,39 @@ func TestMigrationCheckAsksAClosedAPIEightAtATime(t *testing.T) {
 	}
 }
 
-// A baseline that still rate-limits after the completer's retries, or that
-// refuses the credential, ends the candidate with a code saying what to
-// change: retrying from the first prompt would send the same burst again.
-// The same errors from the candidate's own server, and any other failure of
-// the baseline, stay retryable.
+// A closed API that still rate-limits after the completer's retries, asks for
+// a longer wait than the check waits, or refuses the stored key ends the
+// candidate with a code saying what to change: retrying from the first
+// prompt would send the same burst again. The same errors from the
+// candidate's own server or from an open-model baseline's own replica, a 429
+// the check has no time left to wait out, and any other failure stay
+// retryable.
 func TestMigrationCheckEndsTheCandidateWhenTheBaselineKeepsRefusing(t *testing.T) {
-	closedAPI := qualitycheck.BindingSubject("binding-1")
+	closedAPI, openModel := qualitycheck.BindingSubject("binding-1"), qualitycheck.BindingSubject("binding-2")
 	for name, test := range map[string]struct {
 		subject   string
 		err       error
 		permanent string
 	}{
-		"closed API still rate limited": {closedAPI, qualitycheck.ErrRateLimited, FailureQualityReferenceRateLimited},
-		"closed API refuses the key":    {closedAPI, qualitycheck.ErrCredentialRefused, FailureQualityReferenceCredentialRefused},
-		"closed API unreachable":        {closedAPI, errors.New("connection refused"), ""},
-		"candidate rate limited":        {"rev-fast", qualitycheck.ErrRateLimited, ""},
-		"candidate refuses the key":     {"rev-fast", qualitycheck.ErrCredentialRefused, ""},
+		"closed API still rate limited":     {closedAPI, qualitycheck.ErrRateLimited, FailureQualityReferenceRateLimited},
+		"closed API asks a longer wait":     {closedAPI, qualitycheck.ErrRetryAfterTooLong, FailureQualityReferenceRateLimitWait},
+		"closed API refuses the key":        {closedAPI, qualitycheck.ErrCredentialRefused, FailureQualityReferenceCredentialRefused},
+		"closed API 429, no time left":      {closedAPI, errors.New("server returned HTTP 429 asking for a wait of 50s, more than the check has left"), ""},
+		"closed API unreachable":            {closedAPI, errors.New("connection refused"), ""},
+		"candidate rate limited":            {"rev-fast", qualitycheck.ErrRateLimited, ""},
+		"candidate refuses the key":         {"rev-fast", qualitycheck.ErrCredentialRefused, ""},
+		"open model's replica rate limited": {openModel, qualitycheck.ErrRateLimited, ""},
+		"open model's replica refuses":      {openModel, qualitycheck.ErrCredentialRefused, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			run := newMigrationCampaign(t, "", func(p qualitycheck.Prompt) string { return p.Expected[0] })
+			if test.subject == openModel {
+				run.store.binding = domain.BackendBinding{ID: "binding-2", Name: "primary", Kind: "deployment", DeploymentID: "dep-big", OwnershipMode: "lifecycle-managed"}
+				run.store.deployment = domain.Deployment{ID: "dep-big", Name: "qwen-32b", ActiveRevisionID: "rev-big"}
+				run.store.spec = domain.DeploymentRevisionSpec{Model: "Qwen/Qwen3-32B"}
+				run.store.replicas["dep-big"] = []domain.Replica{{ID: "big-0", RevisionID: "rev-big", Endpoint: "http://big:8000", Provider: "kubernetes", Health: "healthy", LifecycleState: "ready"}}
+				run.completer.answers[openModel] = func(p qualitycheck.Prompt) string { return p.Expected[0] }
+			}
 			run.completer.fail, run.completer.failWith = test.subject, test.err
 			_, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate)
 			var failure operations.Failure

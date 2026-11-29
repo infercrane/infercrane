@@ -114,21 +114,27 @@ compares the two score lists with a paired bootstrap (10,000 resamples, 95% inte
 | BLOCK | The lower bound of the drop is above the margin: the setup is rejected |
 | UNKNOWN | Too few prompts, or the interval straddles the margin: the setup cannot be switched to |
 
-The check asks the closed API every prompt first and then the setup: the closed API 8 prompts at a
-time, the setup's server 32 at a time, as the answer check asks a
+The check asks the closed API every prompt first and then the setup. InferCrane sends the closed
+API 8 prompts at a time and the setup's server 32 at a time, as the answer check asks a
 [task set](/features/semantic-quality#task-sets). Each side's evidence records its own concurrency
-(`items_at_once`). A closed API's answers do not depend on how many prompts arrive at once; a model
-server's batching can change a few of its answers, and whether a setup scores the same at 32 at once
-as one at a time has not been tested in the product yet. A check on a task set may run 45 minutes,
-other checks 30, or until the run's approval expires, whichever is first.
+(`items_at_once`). Whether a setup scores the same at 32 at once as one at a time has not been
+tested in the product yet. A check on a task set may run 45 minutes, other checks 30, or until the
+run's approval expires, whichever is first.
 
 Your closed API's rate limit must allow 8 requests at once. A prompt answered with HTTP 429 is sent
-again after the response's `Retry-After` (2, 4, then 8 seconds when it names none), at most four
-times in all, and only while the check has time left for the wait. A closed API that still answers
-429, or that refuses the stored key with HTTP 401 or 403, ends the setup `failed` with
-`quality_reference_rate_limited` or `quality_reference_credential_refused`, and the run's quality
-step says what to change: raise the key's rate limit, or connect the endpoint again with a key the
-API accepts. Then start a new run.
+again after the response's `Retry-After`, or after 5, 20, then 60 seconds when it names none, at
+most four times in all. The check waits at most 60 seconds at a time. How a 429 ends:
+
+| What happened | Result |
+|---|---|
+| The closed API still answers 429 after the four tries | The setup ends `failed` with `quality_reference_rate_limited`: raise the key's rate limit, then start a new run |
+| Its `Retry-After` asks for more than 60 seconds | Nothing is retried. The setup ends `failed` with `quality_reference_rate_limit_wait`: start a new run once the key's limit has reset |
+| The check has no time left for the wait | The check is tried again later, as after any other failed request |
+
+A closed API that refuses the stored key with HTTP 401 or 403 ends the setup `failed` with
+`quality_reference_credential_refused`: connect the endpoint again with a key it accepts, then start
+a new run. The run's quality step and its report say which of these happened. A current model you
+serve is never ended this way: a 429, 401 or 403 from its own replica is tried again, as before.
 
 A failed request on either side stops the check instead of scoring zero, so a rate-limited closed
 API never makes a setup look better. An answer with no text scores zero. The verdict is signed with

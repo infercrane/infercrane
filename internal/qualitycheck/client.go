@@ -22,22 +22,31 @@ const (
 	Seed             = 17
 	maxResponseBytes = 1 << 20
 	requestTimeout   = 3 * time.Minute
-	// rateLimitTries bounds how often one prompt is sent to a server that
+	// RateLimitTries bounds how often one prompt is sent to a server that
 	// answers HTTP 429: the first request and three retries. Each retry
-	// waits the response's Retry-After, or 2, 4 and 8 seconds without one,
-	// and only while the check's deadline leaves time for the wait.
-	rateLimitTries = 4
-	rateLimitWait  = 2 * time.Second
+	// waits the response's Retry-After, or rateLimitWaits without one (long
+	// enough to outlast a one-minute rate window), and only while the check's
+	// deadline leaves time for the wait.
+	RateLimitTries = 4
 	// maxRetryAfter is the longest Retry-After waited out. A longer one ends
-	// the prompt as rate limited instead of retrying early.
+	// the prompt with ErrRetryAfterTooLong instead of retrying early.
 	maxRetryAfter = time.Minute
 )
 
+// rateLimitWaits are the waits before the second, third and fourth tries when
+// a 429 names no Retry-After.
+var rateLimitWaits = [RateLimitTries - 1]time.Duration{5 * time.Second, 20 * time.Second, time.Minute}
+
 var (
 	// ErrRateLimited means the server still answered HTTP 429 after the
-	// completer's retries. It stops a check: it is never scored as a wrong
-	// answer.
-	ErrRateLimited = errors.New("rate limited (HTTP 429)")
+	// completer's retries were spent. It stops a check: it is never scored as
+	// a wrong answer.
+	ErrRateLimited = errors.New("rate limited (HTTP 429) after every retry")
+	// ErrRetryAfterTooLong means the server answered HTTP 429 with a
+	// Retry-After longer than maxRetryAfter, so nothing was retried. A
+	// 429 whose wait the check's deadline does not leave time for is neither
+	// of these: it is an ordinary failure, tried again with the check.
+	ErrRetryAfterTooLong = errors.New("rate limited (HTTP 429) with a Retry-After longer than the check waits")
 	// ErrCredentialRefused means the server refused the request's credential
 	// with HTTP 401 or 403. Asking again with the same credential cannot help.
 	ErrCredentialRefused = errors.New("credential refused (HTTP 401 or 403)")
@@ -91,32 +100,55 @@ type Completer interface {
 // follows redirects or uses a proxy, and it bounds every response.
 type HTTPCompleter struct {
 	Client *http.Client
+	// wait sleeps between tries after an HTTP 429; nil waits on a timer. A
+	// test replaces it so no time passes.
+	wait func(context.Context, time.Duration) error
 }
 
-// Complete asks once, and again after an HTTP 429 (see rateLimitTries).
+// Complete asks once, and again after an HTTP 429 (see RateLimitTries).
 func (c HTTPCompleter) Complete(ctx context.Context, target Target, set EvalSet, prompt Prompt) (Answer, error) {
-	backoff := rateLimitWait
 	for try := 1; ; try++ {
 		answer, retryAfter, err := c.complete(ctx, target, set, prompt)
-		if !errors.Is(err, ErrRateLimited) {
+		if !errors.Is(err, errHTTP429) {
 			return answer, err
 		}
-		wait := backoff
+		if try == RateLimitTries {
+			return Answer{}, fmt.Errorf("prompt %s: server returned HTTP 429 to %d tries: %w", prompt.ID, try, ErrRateLimited)
+		}
+		wait := rateLimitWaits[try-1]
 		if retryAfter >= 0 {
 			wait = retryAfter
 		}
-		backoff *= 2
-		deadline, bounded := ctx.Deadline()
-		if try == rateLimitTries || wait > maxRetryAfter || (bounded && time.Until(deadline) <= wait) {
-			return Answer{}, fmt.Errorf("prompt %s: server returned HTTP 429 to %d tries: %w", prompt.ID, try, ErrRateLimited)
+		if wait > maxRetryAfter {
+			return Answer{}, fmt.Errorf("prompt %s: server returned HTTP 429 asking for a wait of %s, longer than the %s the check waits: %w", prompt.ID, wait.Round(time.Second), maxRetryAfter, ErrRetryAfterTooLong)
 		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return Answer{}, fmt.Errorf("prompt %s: %w", prompt.ID, ctx.Err())
-		case <-timer.C:
+		if deadline, bounded := ctx.Deadline(); bounded && time.Until(deadline) <= wait {
+			// Not a lasting refusal: the check itself is out of time, and
+			// is tried again as any other failure.
+			return Answer{}, fmt.Errorf("prompt %s: server returned HTTP 429 asking for a wait of %s, more than the check has left", prompt.ID, wait.Round(time.Second))
 		}
+		sleep := c.wait
+		if sleep == nil {
+			sleep = sleepFor
+		}
+		if err := sleep(ctx, wait); err != nil {
+			return Answer{}, fmt.Errorf("prompt %s: %w", prompt.ID, err)
+		}
+	}
+}
+
+// errHTTP429 marks one request answered with HTTP 429; Complete decides what
+// it becomes.
+var errHTTP429 = errors.New("server returned HTTP 429")
+
+func sleepFor(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
@@ -155,7 +187,7 @@ func (c HTTPCompleter) complete(ctx context.Context, target Target, set EvalSet,
 	}
 	switch response.StatusCode {
 	case http.StatusTooManyRequests:
-		return Answer{}, retryAfter(response.Header.Get("Retry-After")), fmt.Errorf("prompt %s: server returned HTTP 429: %w", prompt.ID, ErrRateLimited)
+		return Answer{}, retryAfter(response.Header.Get("Retry-After")), fmt.Errorf("prompt %s: %w", prompt.ID, errHTTP429)
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return Answer{}, -1, fmt.Errorf("prompt %s: server returned HTTP %d: %w", prompt.ID, response.StatusCode, ErrCredentialRefused)
 	}
@@ -200,17 +232,22 @@ func (c HTTPCompleter) complete(ctx context.Context, target Target, set EvalSet,
 }
 
 // retryAfter reads a Retry-After header: seconds, or an HTTP date. It
-// returns -1 when the header names no time.
+// returns -1 when the header names no time. A wait past maxRetryAfter,
+// however large, comes back as more than maxRetryAfter.
 func retryAfter(header string) time.Duration {
 	header = strings.TrimSpace(header)
-	if header == "" {
+	if header == "" || strings.HasPrefix(header, "-") {
 		return -1
 	}
-	if seconds, err := strconv.Atoi(header); err == nil && seconds >= 0 {
+	tooLong := maxRetryAfter + time.Second
+	if seconds, err := strconv.ParseUint(header, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+		if err != nil || seconds > uint64(maxRetryAfter/time.Second) {
+			return tooLong
+		}
 		return time.Duration(seconds) * time.Second
 	}
 	if at, err := http.ParseTime(header); err == nil {
-		return max(0, time.Until(at))
+		return min(max(0, time.Until(at)), tooLong)
 	}
 	return -1
 }

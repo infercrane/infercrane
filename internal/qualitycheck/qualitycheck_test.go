@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -207,10 +208,13 @@ func TestHTTPCompleterSendsGreedyBoundedRequest(t *testing.T) {
 	}
 }
 
-// A rate-limited server is asked again after its Retry-After, a bounded
-// number of times and only while the check's deadline leaves time; after
-// that, and for a refused credential, the prompt fails with an error a check
-// stops on, never an answer.
+// A rate-limited server is asked again after its Retry-After, or after 5, 20
+// and 60 seconds without one, a bounded number of times and only while the
+// check's deadline leaves time. Each way it can end is told apart: retries
+// spent (ErrRateLimited), a longer wait asked than the check waits
+// (ErrRetryAfterTooLong), the check out of time (an ordinary failure), or a
+// refused credential (ErrCredentialRefused). None is ever an answer. The
+// waits are injected, so no time passes.
 func TestHTTPCompleterRetriesARateLimitAndNamesARefusal(t *testing.T) {
 	serve := func(statuses []int, retryAfter string) (*httptest.Server, *int) {
 		var mu sync.Mutex
@@ -232,40 +236,72 @@ func TestHTTPCompleterRetriesARateLimitAndNamesARefusal(t *testing.T) {
 		t.Cleanup(server.Close)
 		return server, &calls
 	}
-	ask := func(ctx context.Context, server *httptest.Server) (Answer, error) {
-		return HTTPCompleter{}.Complete(ctx, Target{Endpoint: server.URL, SubjectID: "binding:closed", Dialect: DialectOpenAI}, testSet(t), Prompt{ID: "a", Prompt: "x"})
+	var waits []time.Duration
+	completer := func(during func(context.Context) error) HTTPCompleter {
+		waits = nil
+		return HTTPCompleter{wait: func(ctx context.Context, wait time.Duration) error {
+			waits = append(waits, wait)
+			if during != nil {
+				return during(ctx)
+			}
+			return nil
+		}}
 	}
-	server, calls := serve([]int{http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusOK}, "0")
-	if answer, err := ask(t.Context(), server); err != nil || answer.Content != "843" || *calls != 3 {
-		t.Fatalf("answer %q err %v after %d requests, want an answer on the third", answer.Content, err, *calls)
+	ask := func(ctx context.Context, completer HTTPCompleter, server *httptest.Server) (Answer, error) {
+		return completer.Complete(ctx, Target{Endpoint: server.URL, SubjectID: "binding:closed", Dialect: DialectOpenAI}, testSet(t), Prompt{ID: "a", Prompt: "x"})
 	}
-	server, calls = serve([]int{http.StatusTooManyRequests}, "0")
-	if _, err := ask(t.Context(), server); !errors.Is(err, ErrRateLimited) || *calls != rateLimitTries {
-		t.Fatalf("err %v after %d requests, want ErrRateLimited after %d", err, *calls, rateLimitTries)
+	server, calls := serve([]int{http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusOK}, "7")
+	if answer, err := ask(t.Context(), completer(nil), server); err != nil || answer.Content != "843" || *calls != 3 || fmt.Sprint(waits) != "[7s 7s]" {
+		t.Fatalf("answer %q err %v after %d requests and waits %v, want an answer on the third after two 7s waits", answer.Content, err, *calls, waits)
 	}
-	// A Retry-After longer than the completer waits out is not cut short.
-	server, calls = serve([]int{http.StatusTooManyRequests}, "120")
-	if _, err := ask(t.Context(), server); !errors.Is(err, ErrRateLimited) || *calls != 1 {
-		t.Fatalf("err %v after %d requests, want ErrRateLimited after one", err, *calls)
+	// Without a Retry-After the waits outlast a one-minute rate window.
+	server, calls = serve([]int{http.StatusTooManyRequests}, "")
+	if _, err := ask(t.Context(), completer(nil), server); !errors.Is(err, ErrRateLimited) || errors.Is(err, ErrRetryAfterTooLong) || *calls != RateLimitTries || fmt.Sprint(waits) != "[5s 20s 1m0s]" {
+		t.Fatalf("err %v after %d requests and waits %v, want ErrRateLimited after %d with waits of 5s, 20s and 1m", err, *calls, waits, RateLimitTries)
 	}
-	// Nor is one that the check's deadline does not leave time for: waiting
-	// would end in the deadline's error instead.
-	server, calls = serve([]int{http.StatusTooManyRequests}, "5")
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	// A Retry-After longer than the check waits is not cut short, and is not
+	// reported as retries spent; nor is one too large to hold in a duration.
+	for _, header := range []string{"120", "99999999999999999999999", "18446744073709551616"} {
+		server, calls = serve([]int{http.StatusTooManyRequests}, header)
+		if _, err := ask(t.Context(), completer(nil), server); !errors.Is(err, ErrRetryAfterTooLong) || errors.Is(err, ErrRateLimited) || *calls != 1 || len(waits) != 0 {
+			t.Fatalf("Retry-After %s: err %v after %d requests and waits %v, want ErrRetryAfterTooLong after one", header, err, *calls, waits)
+		}
+	}
+	// A wait the check's deadline does not leave time for ends as an ordinary
+	// failure, tried again with the check: neither kind of rate limit.
+	server, calls = serve([]int{http.StatusTooManyRequests}, "50")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if _, err := ask(ctx, server); !errors.Is(err, ErrRateLimited) || *calls != 1 {
-		t.Fatalf("err %v after %d requests, want ErrRateLimited at once", err, *calls)
+	if _, err := ask(ctx, completer(nil), server); err == nil || errors.Is(err, ErrRateLimited) || errors.Is(err, ErrRetryAfterTooLong) || *calls != 1 || len(waits) != 0 {
+		t.Fatalf("err %v after %d requests and waits %v, want an ordinary failure after one", err, *calls, waits)
+	}
+	// A check cancelled during a wait asks nothing more.
+	server, calls = serve([]int{http.StatusTooManyRequests}, "")
+	cancelled, stop := context.WithCancel(t.Context())
+	if _, err := ask(cancelled, completer(func(ctx context.Context) error { stop(); return ctx.Err() }), server); !errors.Is(err, context.Canceled) || *calls != 1 {
+		t.Fatalf("err %v after %d requests, want the cancellation after one", err, *calls)
 	}
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		server, calls = serve([]int{status}, "")
-		if _, err := ask(t.Context(), server); !errors.Is(err, ErrCredentialRefused) || *calls != 1 {
+		if _, err := ask(t.Context(), completer(nil), server); !errors.Is(err, ErrCredentialRefused) || *calls != 1 || len(waits) != 0 {
 			t.Fatalf("HTTP %d: err %v after %d requests, want ErrCredentialRefused after one", status, err, *calls)
 		}
 	}
-	for header, want := range map[string]time.Duration{"": -1, "3": 3 * time.Second, "soon": -1, "-1": -1, "Wed, 21 Oct 2015 07:28:00 GMT": 0} {
+	tooLong := maxRetryAfter + time.Second
+	for header, want := range map[string]time.Duration{"": -1, "3": 3 * time.Second, "60": time.Minute, "61": tooLong, "soon": -1, "-1": -1, "-99999999999999999999999": -1,
+		"99999999999999999999999": tooLong, "Wed, 21 Oct 2015 07:28:00 GMT": 0, "Fri, 31 Dec 9999 23:59:59 GMT": tooLong} {
 		if got := retryAfter(header); got != want {
 			t.Errorf("retryAfter(%q) = %v, want %v", header, got, want)
 		}
+	}
+	// The real wait returns at the end of its time or at cancellation.
+	if err := sleepFor(t.Context(), 0); err != nil {
+		t.Fatalf("a zero wait = %v", err)
+	}
+	done, finish := context.WithCancel(t.Context())
+	finish()
+	if err := sleepFor(done, time.Hour); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled wait = %v", err)
 	}
 }
 
