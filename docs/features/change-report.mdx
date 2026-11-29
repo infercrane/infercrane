@@ -1,0 +1,195 @@
+---
+title: "Change report"
+description: "One summary of every change InferCrane tried on your models in a time window: kept, passed its Proof but not rolled out, refused, or not known, each with its recorded reason and its evidence."
+---
+
+The change report answers one question about a stretch of time: what was tried on your models, and
+what became of each change? It lists every setup an optimization run measured against your current
+one, and every rollout, under one of four outcomes, with the recorded reason and the records that
+hold the evidence.
+
+```bash Read the last 24 hours
+infercrane report changes
+```
+
+```text
+Changes tried, 28 Nov 2026 09:00 UTC to 29 Nov 2026 09:00 UTC
+Read at 29 Nov 2026 09:00 UTC. Every outcome is what the records said then.
+
+4 tried: 1 kept, 2 refused, 1 not known. 1 still being measured.
+
+Kept (1)
+  256 sequences at once · support-bot · Qwen/Qwen3-8B
+    Serving. It was rolled out and serves. (29 Nov 2026 05:00 UTC)
+    Measured: throughput changed +12.0% against a 2.0% noise floor (better). On fresh servers: +11.0% against a 2.0% noise floor. Hardware: NVIDIA-L4. Each setup ran on its own server, in the same window. The gain repeated on fresh servers.
+    Evidence: infercrane optimize report RUN_ID
+
+Refused (2)
+  FP8 KV cache · support-bot · Qwen/Qwen3-8B
+    It measured worse than the current setup. (29 Nov 2026 03:00 UTC)
+    ...
+```
+
+The report reads what is already recorded. It measures nothing, judges nothing again, and holds no
+number that a run report does not already hold. It is read-only and needs only read access.
+
+## The four outcomes
+
+| Outcome | What it means |
+|---|---|
+| **Kept** | The change was rolled out and nothing recorded since has undone it. It serves, or it served until a later rollout replaced it. |
+| **Passed its Proof, not rolled out** | The run chose the setup and its evidence is readable, and nobody rolled it out: it waits for you, the run's approval ended, or the run was cancelled. |
+| **Refused** | A recorded rejection: it measured worse, showed no measurable difference, did not repeat its gain on fresh servers, changed answers too much, was rejected by Release Guard, or was rolled out and then rolled back. |
+| **Not known** | The run could not decide, the setup failed before a decision, or a record the outcome needs is missing or could not be read. |
+
+Setups still being measured are listed apart and counted in none of the four.
+
+Missing evidence never reads kept. A setup the run chose whose measurement record cannot be read is
+**not known**. So is a rollout with no readable Release Guard evaluation, and a rolled-out setup
+whose rollout record is gone.
+
+A migration setup reads kept or passed only when the signed verdict recorded for its run and
+revision says `PASS` or `WATCH`. A `BLOCK` verdict reads refused. An `UNKNOWN` verdict, or none,
+reads not known, whatever score its answer check recorded.
+
+## Standing is as of the read
+
+Every outcome is what the records say when you read the report, not what they said at the end of
+the window. `standing_as_of` holds that moment.
+
+A change rolled out inside the window and rolled back after it reads **refused**, standing
+`rolled_back`, with the rollback's date. This matters because an optimization run keeps recording
+its setup as rolled out after Release Guard's watch rolls the revision back. The report reads the
+rollout records too, so that change never reads kept.
+
+| Standing | Meaning |
+|---|---|
+| `serving` | It is the revision that serves, or it takes traffic on its endpoint. |
+| `watching` | It serves, and Release Guard's watch window is still open. |
+| `replaced` | It served until a later rollout replaced it. |
+| `rolled_out` | The run recorded the rollout after the watch window passed. What serves now is not read here (endpoints an InferCrane agent serves). |
+| `waiting_for_rollout` | It passed and waits for you to roll it out. |
+| `approval_ended`, `run_cancelled`, `released` | It passed, and its server was removed without a rollout. |
+| `rolled_back` | It was rolled out and then rolled back, by Release Guard or by a person. |
+| `rollback_pending` | Release Guard rejected it after the rollout, and no rollback is recorded yet. |
+| `not_serving` | The run recorded a rollout, and the setup takes no traffic on its endpoint now. The outcome is not known. |
+
+## Measured numbers come with their caveats
+
+A change's `measured` block is the run report's own comparison of the setup with your current one,
+on the metric the run ranked on. That metric is always a speed metric. The numbers never appear
+alone:
+
+- `hardware` and `hardware_class` say what the setup ran on. `stand_in` is true when the setup, or
+  any setup of its run, ran on a CPU or a simulated accelerator. Such a comparison proves the
+  pipeline, never GPU speed.
+- `basis` is `interleaved_control` when each setup ran on its own server, in the same window.
+- `confirmation` says whether a gain repeated on fresh servers: `held`, `did_not_hold`, or
+  `not_measured`. A gain that was not measured again is not a shown gain.
+- When the run report holds no comparison, the numbers are null and `not_comparable` says why.
+- `caveats` says all of this in plain words. Show them wherever you show the numbers.
+
+The report states no cost and no saving. Open a change's run report for those:
+[`infercrane optimize report RUN_ID`](/features/optimization), which applies the pricing rules. On a
+control plane that sells managed compute, a Release Guard reason that would state InferCrane's rate
+keeps its code and says the comparison is not shown.
+
+## Choose the window
+
+```bash
+infercrane report changes --since 7d
+infercrane report changes --since 2026-11-22T00:00:00Z --until 2026-11-29T00:00:00Z
+infercrane report changes --endpoint support-bot --json
+```
+
+`--since` takes a length of time (`24h`, `90m`, `7d`) or an RFC 3339 time. `--until` takes an RFC
+3339 time. The default is the 24 hours before the read, and a window can be at most 31 days.
+`--endpoint` keeps one endpoint's or deployment's changes. `--json` (or `--output json`) prints the
+control API response.
+
+A change is in the window when any of its recorded moments is: the run's decision, the rollout, or
+the rollback. A window that holds more than 200 runs or 500 rollout decisions returns what it read
+with `truncated: true`; ask for a shorter window.
+
+## Control API
+
+`GET /api/v1/changes` (viewer) returns the report. Query parameters: `since`, `until`, `endpoint`.
+
+```json
+{
+  "schema_version": "infercrane.change-report/v1",
+  "window": { "since": "2026-11-28T09:00:00Z", "until": "2026-11-29T09:00:00Z", "default": true },
+  "standing_as_of": "2026-11-29T09:00:00Z",
+  "summary": {
+    "tried": 4, "kept": 1, "proven_not_rolled_out": 0, "refused": 2, "not_known": 1, "in_progress": 1,
+    "headline": "4 tried: 1 kept, 2 refused, 1 not known. 1 still being measured."
+  },
+  "changes": [
+    {
+      "id": "run:RUN_ID/SETUP_ID",
+      "kind": "setup",
+      "outcome": "refused",
+      "outcome_text": "Refused",
+      "decided_at": "2026-11-29T03:00:00Z",
+      "model": "Qwen/Qwen3-8B",
+      "endpoint": "support-bot",
+      "label": "FP8 KV cache",
+      "run": { "id": "RUN_ID", "candidate_id": "SETUP_ID", "purpose": "optimize", "source": "person" },
+      "reason": { "code": "measured_candidate_regressed", "text": "It measured worse than the current setup." },
+      "measured": {
+        "metric": "output_token_throughput", "change_percent": -8.0, "noise_floor_percent": 2.0,
+        "decision": "regressed", "basis": "interleaved_control", "confirmation": "not_applicable",
+        "hardware": "NVIDIA-L4", "hardware_class": "gpu", "stand_in": false,
+        "caveats": ["Each setup ran on its own server, in the same window."]
+      },
+      "answers": { "verdict": "PASS", "source": "infercrane", "reason": "answers matched the reference 99% across 200 prompts" },
+      "evidence": [{ "kind": "run_report", "id": "RUN_ID", "href": "/api/v1/optimization/campaigns/RUN_ID/report" }]
+    }
+  ],
+  "in_progress": [],
+  "truncated": false,
+  "not_covered": ["Stay optimized checks that tried nothing."]
+}
+```
+
+`kind` is `setup` for a setup an optimization run measured (an ordinary run, an
+[upgrade Proof](/features/upgrade-proof), or a [migration](/features/migration)) and `rollout` for
+a deployment revision rolled out or rejected outside any run. A setup's `run` says why it was
+tried: `purpose` is `optimize`, `upgrade`, or `migration`, and `source` is `stay_optimized` with
+its `triggers` when a [Stay optimized](/features/optimization#stay-optimized) check proposed the run.
+
+`reason.code` is the recorded code: the run's failure code for a setup, or a code this report gives
+a rollout record. `reason.text` says it in plain words, and `reason.detail` adds what was recorded
+with it, word for word: the run report's reason, a rollback's reason, Release Guard's reasons.
+
+`summary.headline` is the counts in words and nothing else.
+
+## Where each fact comes from
+
+| Fact | Recorded in |
+|---|---|
+| A setup's outcome, label, comparison, answer check and reason | The run and its [run report](/features/optimization), which the report reads through the same code that serves `optimize report`. |
+| Why a run was tried | The run's proposal (upgrade, migration) and its recorded Stay optimized origin. |
+| A migration setup's verdict | The run's signed [migration verdicts](/features/migration). |
+| Rollout, rejection, rollback | The deployment's revisions and rollout events, the latest [Release Guard](/features/release-guard) evaluation of the revision, and Release Guard's watch after the rollout. |
+| Whether a setup on a new or migrated endpoint takes traffic | The endpoint's active plan. |
+
+## What it does not cover
+
+The response lists these under `not_covered`, so the report never reads as complete when it is not:
+
+- Stay optimized checks that tried nothing.
+- Changes to an endpoint's traffic plan outside an optimization run, such as a migration's later
+  steps or an adoption.
+- Custom kernels switched off after an engine change.
+- Deployment revisions still waiting for Release Guard outside an optimization run.
+- What serves now on an endpoint an InferCrane agent serves, after a rollout the run recorded.
+- Cost and savings.
+
+The report is not signed. Each setup links to its run report, which is.
+
+## Next
+
+- Open a change's evidence: [`infercrane optimize report RUN_ID`](/features/optimization).
+- Put a set of finished runs into one signed document: [Proof Report](/features/proof-report).
+- See how a rollout is judged and watched: [Release Guard](/features/release-guard).

@@ -783,6 +783,11 @@ export class ControlApi {
     return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
   }
 
+  getChangeReport(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/changes';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
   getOptimizationBandStudy(): Promise<Record<string, JsonValue>> {
     const requestPath = '/optimization/band-study';
     return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;

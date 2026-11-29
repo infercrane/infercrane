@@ -1778,3 +1778,17 @@ func finitePositive(value *float64) bool {
 }
 
 func ptr(value float64) *float64 { return &value }
+
+// DeclaredAccelerator is the accelerator a setup's spec declares and its
+// class: AcceleratorGPU, AcceleratorSimulated for a CPU or a simulated
+// accelerator, or AcceleratorUnknown when the spec names none or cannot be
+// read. Readers outside a run report use it to say what a setup's numbers
+// were measured on.
+func DeclaredAccelerator(run domain.OptimizationCandidateRun) (string, string) {
+	var draft optimizer.DeploymentDraft
+	if json.Unmarshal([]byte(run.DeploymentSpecJSON), &draft) != nil {
+		return "", AcceleratorUnknown
+	}
+	name := strings.TrimSpace(draft.Resources.GPU)
+	return name, acceleratorClass(name)
+}

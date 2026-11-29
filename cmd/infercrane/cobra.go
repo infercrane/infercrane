@@ -85,7 +85,7 @@ var publicCommandSpecs = []commandSpec{
 	{use: "evaluation ACTION [arguments]", short: "Sign, verify, and attach answer-quality results", section: "evidence", suggestFor: []string{"eval", "evals"}},
 	{use: "passport ACTION [arguments]", short: "Issue and verify signed release records", section: "evidence"},
 	{use: "results ACTION [arguments]", short: "Keep measured results and rank setups from them", section: "evidence", suggestFor: []string{"result", "measurements"}},
-	{use: "report proof RUN [RUN...] [flags]", short: "Print the signed before-and-after Proof Report of your runs", section: "evidence", suggestFor: []string{"reports", "proof"}},
+	{use: "report changes [flags] | report proof RUN [RUN...] [flags]", short: "See what was tried, and print signed Proof Reports", section: "evidence", suggestFor: []string{"reports", "proof", "changes"}},
 	{use: "lab MODEL_IDENTITY [flags]", short: "Compare measured results for a model", section: "legacy"},
 	{use: "recipe create DEPLOYMENT [flags]", short: "Save a deployment's proven setup", section: "legacy"},
 	{use: "recipes [QUERY] [flags]", short: "Find saved setups", section: "legacy"},

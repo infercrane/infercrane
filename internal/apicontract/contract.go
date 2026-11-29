@@ -183,6 +183,7 @@ var Routes = []Route{
 	{"GET", "/optimization/campaigns/{id}", "getOptimizationCampaign", "Inference optimization", "Inspect predicted and measured campaign evidence", "", "OptimizationCampaignEnvelope", 200, false},
 	{"GET", "/optimization/campaigns/{id}/migration-verdicts", "listMigrationVerdicts", "Migration Proof", "List the signed verdicts comparing a migration campaign's setups with the closed API", "", "ObjectList", 200, false},
 	{"GET", "/optimization/proof-report", "getProofReport", "Inference optimization", "Read finished runs as a signed before-and-after Proof Report: output per GPU, latency against your limits, cost per million tokens where the price is known, answer quality, and the verified saving", "", "ProofReportEnvelope", 200, false},
+	{"GET", "/changes", "getChangeReport", "Changes", "Read every change InferCrane tried on the organization's models in a time window: kept, passed its Proof but not rolled out, refused, or not known, each with its recorded reason and the records that hold its evidence", "", "ChangeReport", 200, false},
 	{"GET", "/optimization/band-study", "getOptimizationBandStudy", "Inference optimization", "Read finished campaigns, one per load, as a verdict per load band with the band table a per-server switch serves from", "", "OptimizationBandStudy", 200, false},
 	{"GET", "/optimization/results", "listResultRecords", "Inference optimization", "List the organization's measured results, newest first; another organization's results are never returned", "", "ResultRecordList", 200, false},
 	{"POST", "/optimization/results", "importResultRecords", "Inference optimization", "Add measured results to the organization's own, private unless sharing is numbers", "ResultRecordImport", "ResultRecordImportReceipt", 200, false},
@@ -350,6 +351,9 @@ func Document() (map[string]any, error) {
 		}
 		if route.Path == "/optimization/proof-report" {
 			parameters = append(parameters, proofReportQueryParameters()...)
+		}
+		if route.Path == "/changes" {
+			parameters = append(parameters, changeReportQueryParameters()...)
 		}
 		if route.Method == "GET" && route.Path == "/optimization/results" {
 			parameters = append(parameters, resultRecordQueryParameters()...)
@@ -767,6 +771,9 @@ func schemas() map[string]any {
 		result[name] = schema
 	}
 	for name, schema := range proofReportSchemas() {
+		result[name] = schema
+	}
+	for name, schema := range changeReportSchemas() {
 		result[name] = schema
 	}
 	for name, schema := range resultRecordSchemas() {

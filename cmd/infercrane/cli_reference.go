@@ -164,6 +164,7 @@ var commandActions = map[string][][2]string{
 		{"verify FILE", "verify a record"},
 	},
 	"report": {
+		{"changes", "every change tried in a time window: kept, refused, or not known"},
 		{"proof RUN [RUN...]", "the signed before-and-after Proof Report of finished runs"},
 		{"proof verify FILE", "verify a saved Proof Report"},
 	},
@@ -297,7 +298,11 @@ var moreExamples = map[string]string{
   infercrane data inspect sha256:DIGEST`,
 	"passport": `  infercrane passport issue qwen-prod --file qwen-prod.passport.json
   infercrane passport verify qwen-prod.passport.json`,
-	"report": `  # One workload at two loads, printable, and saved to verify later
+	"report": `  # What was tried on your models since yesterday, and what became of it
+  infercrane report changes
+  infercrane report changes --since 7d --endpoint support-bot --json
+
+  # One workload at two loads, printable, and saved to verify later
   infercrane report proof RUN_A RUN_B --prepared-for "Example Labs" --html proof.html
   infercrane report proof RUN_A RUN_B --output json > proof.json
   infercrane report proof verify proof.json`,

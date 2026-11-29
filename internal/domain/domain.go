@@ -1039,6 +1039,38 @@ type ReleaseGuardMonitor struct {
 	Deadline, CreatedAt, UpdatedAt                                     time.Time
 }
 
+// Rollout event types, as deployment_events records them.
+const (
+	RolloutEventPromoted       = "revision_promoted"
+	RolloutEventRejected       = "revision_rejected"
+	RolloutEventRolledBack     = "revision_rolled_back"
+	RolloutEventAutoRolledBack = "revision_auto_rolled_back"
+)
+
+// RolloutEvent is one recorded rollout decision on a deployment. RevisionID
+// is the revision the decision is about: the one promoted, the one rejected,
+// or the one a rollback took out of service. RestoredRevisionID is the
+// revision a rollback put back; Reason is the recorded reason of a rejection
+// or a rollback.
+type RolloutEvent struct {
+	ID, DeploymentID, DeploymentName, Type string
+	RevisionID, RestoredRevisionID, Reason string
+	CreatedAt                              time.Time
+}
+
+// RevisionRollout is everything recorded about one deployment revision's
+// rollout: the revision row, the latest Release Guard evaluation that judged
+// it as a candidate, the monitor that watched it after promotion, and the
+// rollback that took it out of service. Each pointer is nil when no such row
+// exists.
+type RevisionRollout struct {
+	DeploymentName string
+	Revision       DeploymentRevision
+	Evaluation     *ReleaseGuardEvaluation
+	Monitor        *ReleaseGuardMonitor
+	Undone         *RolloutEvent
+}
+
 type RouterGeneration struct {
 	ID, DeploymentID, OwnerID, Strategy, WorkerSetHash, InternalEndpoint, Status string
 	Generation                                                                   int
