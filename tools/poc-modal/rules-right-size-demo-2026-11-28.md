@@ -91,8 +91,9 @@ Nobody chooses the margin, the seed, or the interval after the run.
 
 ## Before launch ($0)
 
-1. The evals PR and the open-model baseline PR are merged. The run uses core main at a named
-   commit with this file and the harness on top, from a detached worktree.
+1. Done: the evals PR (#295, 0cf5c0a3) and the open-model baseline PR (#302, c349ba0e) are
+   merged. The run uses core main c349ba0e with this file and the harness on top, from a detached
+   worktree at the commit the launch request names.
 2. Done: `models.py` stages Qwen3-4B at the pinned commit.
 3. Done: the inputs above, committed; the reading tool, the driver, and offline tests
    (`test_right_size_demo.py`).
