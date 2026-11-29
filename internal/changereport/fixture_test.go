@@ -3,6 +3,7 @@ package changereport
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -104,13 +105,17 @@ type fakeStore struct {
 	activated  []domain.Operation
 	// verdictErr makes the migration verdicts unreadable.
 	verdictErr error
+	// bound holds, by deployment name, the endpoints bound to it.
+	bound map[string][]string
+	// batchReads counts the reads of runs by ID.
+	batchReads int
 	tenants    []string
 	err        error
 }
 
 func newStore(t *testing.T, runs ...run) *fakeStore {
 	t.Helper()
-	store := &fakeStore{campaigns: map[string]domain.OptimizationCampaign{}, benchmarks: map[string]domain.BenchmarkResult{}, quality: map[string]domain.QualityEvidence{}, rollouts: map[string]domain.RevisionRollout{}, endpoints: map[string]domain.ResolvedEndpoint{}, verdicts: map[string][]domain.MigrationQualityVerdict{}, labs: map[string]domain.LabEvaluation{}, guards: map[string]domain.ReleaseGuardEvaluation{}}
+	store := &fakeStore{campaigns: map[string]domain.OptimizationCampaign{}, benchmarks: map[string]domain.BenchmarkResult{}, quality: map[string]domain.QualityEvidence{}, rollouts: map[string]domain.RevisionRollout{}, endpoints: map[string]domain.ResolvedEndpoint{}, verdicts: map[string][]domain.MigrationQualityVerdict{}, labs: map[string]domain.LabEvaluation{}, guards: map[string]domain.ReleaseGuardEvaluation{}, bound: map[string][]string{}}
 	for _, current := range runs {
 		store.add(t, current)
 	}
@@ -250,40 +255,73 @@ func (f *fakeStore) MigrationVerdictsForCampaign(_ context.Context, tenant, id s
 	return f.verdicts[id], f.verdictErr
 }
 
-func (f *fakeStore) OptimizationCampaignIDsUpdatedBetween(_ context.Context, tenant string, since, until time.Time, limit int) ([]string, error) {
+// OptimizationCampaignUpdatesBetween returns the runs newest change first,
+// cut at the limit, as the PostgreSQL store does.
+func (f *fakeStore) OptimizationCampaignUpdatesBetween(_ context.Context, tenant string, since, until time.Time, limit int) ([]domain.OptimizationCampaign, error) {
 	if !f.saw(tenant) {
 		return nil, nil
 	}
 	if f.err != nil {
 		return nil, f.err
 	}
-	var ids []string
+	var out []domain.OptimizationCampaign
 	for id, campaign := range f.campaigns {
-		if !campaign.UpdatedAt.Before(since) && !campaign.CreatedAt.After(until) && len(ids) < limit {
-			ids = append(ids, id)
+		if !campaign.UpdatedAt.Before(since) && !campaign.CreatedAt.After(until) {
+			out = append(out, domain.OptimizationCampaign{ID: id, UpdatedAt: campaign.UpdatedAt})
 		}
 	}
-	return ids, nil
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
-func (f *fakeStore) OptimizationCampaignIDsByRevisionIDs(_ context.Context, tenant string, revisionIDs []string) ([]string, error) {
+func (f *fakeStore) OptimizationCampaignsByIDs(_ context.Context, tenant string, ids []string) (map[string]domain.OptimizationCampaign, error) {
+	f.mu.Lock()
+	f.batchReads++
+	f.mu.Unlock()
 	if !f.saw(tenant) {
-		return nil, nil
+		return map[string]domain.OptimizationCampaign{}, nil
 	}
-	wanted := map[string]bool{}
+	return owned(f.campaigns, ids), nil
+}
+
+func (f *fakeStore) OptimizationCampaignsOfRevisions(_ context.Context, tenant string, deployments, revisionIDs []string) (map[string]string, error) {
+	out := map[string]string{}
+	if !f.saw(tenant) {
+		return out, nil
+	}
+	wanted, named := map[string]bool{}, map[string]bool{}
 	for _, id := range revisionIDs {
 		wanted[id] = true
 	}
-	var ids []string
+	for _, name := range deployments {
+		named[name] = true
+	}
 	for id, campaign := range f.campaigns {
+		if !named[campaign.TargetDeployment] {
+			continue
+		}
 		for _, candidate := range campaign.Candidates {
 			if candidate.RevisionID != "" && wanted[candidate.RevisionID] {
-				ids = append(ids, id)
-				break
+				out[candidate.RevisionID] = id
 			}
 		}
 	}
-	return ids, nil
+	return out, nil
+}
+
+func (f *fakeStore) DeploymentEndpoints(_ context.Context, tenant string, names []string) (map[string][]string, error) {
+	if !f.saw(tenant) {
+		return map[string][]string{}, nil
+	}
+	return owned(f.bound, names), nil
 }
 
 func (f *fakeStore) RolloutEventsBetween(_ context.Context, tenant string, since, until time.Time, limit int) ([]domain.RolloutEvent, error) {
@@ -292,9 +330,13 @@ func (f *fakeStore) RolloutEventsBetween(_ context.Context, tenant string, since
 	}
 	var out []domain.RolloutEvent
 	for _, event := range f.events {
-		if !event.CreatedAt.Before(since) && !event.CreatedAt.After(until) && len(out) < limit {
+		if !event.CreatedAt.Before(since) && !event.CreatedAt.After(until) {
 			out = append(out, event)
 		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -312,6 +354,14 @@ func (f *fakeStore) ResolveEndpointForTenant(_ context.Context, tenant, name str
 		return domain.ResolvedEndpoint{}, domain.ErrNotFound
 	}
 	return resolved, nil
+}
+
+// endpoint declares an endpoint bound to the given deployments.
+func (f *fakeStore) endpoint(name string, deployments ...string) {
+	f.endpoints[name] = domain.ResolvedEndpoint{}
+	for _, deployment := range deployments {
+		f.bound[deployment] = append(f.bound[deployment], name)
+	}
 }
 
 func (f *fakeStore) OptimizationActivations(_ context.Context, tenant string, campaignIDs []string) ([]domain.Operation, error) {

@@ -42,22 +42,45 @@ with too.
 
 | Outcome | What it means |
 |---|---|
-| **Kept** | The change was rolled out and nothing recorded since has undone it. It serves, or it served until a later rollout replaced it. |
+| **Kept** | The change was rolled out and nothing recorded since has undone it. It serves, or it served until a later rollout replaced it or its deployment was deleted. On an endpoint an InferCrane agent serves, it is the rollout the run recorded once Release Guard's watch had passed. |
 | **Passed its Proof, not rolled out** | The run chose the setup and its evidence is readable, and nobody rolled it out: it waits for you, the run's approval ended, or the run was cancelled. |
-| **Refused** | A recorded rejection: it measured worse, showed no measurable difference, did not repeat its gain on fresh servers, changed answers too much, was rejected by Release Guard, or was rolled out and then rolled back. |
+| **Refused** | A recorded rejection: it measured worse, showed no measurable difference, did not repeat its gain on fresh servers, changed answers too much, was rejected by Release Guard before or after its rollout, or was rolled out and then rolled back. |
 | **Not known** | The run could not decide, the setup failed before a decision, or a record the outcome needs is missing or could not be read. |
 
 Setups still being measured are listed apart and counted in none of the four.
 
 Missing evidence never reads kept. A setup the run chose whose measurement record cannot be read is
 **not known**. So is a rollout with no readable Release Guard evaluation, a rolled-out setup whose
-rollout record is gone, and a setup whose rollout was started and failed on an endpoint this report
-cannot read.
+rollout record is gone, a setup whose rollout was started and failed on an endpoint this report
+cannot read, and a rollout whose watch passed its deadline with no recorded result.
+
+A rejection by Release Guard during its watch is the decision, whatever happened afterwards. If the
+automatic rollback failed and a later rollout replaced the revision, the change still reads
+**refused**; its standing says what followed, and the reason says the automatic rollback failed
+when that is recorded.
+
+A kept change can serve without Release Guard's acceptance: a rollback restores an earlier revision
+without asking Release Guard again, so that revision can serve on an evaluation that rejected it.
+Such a row is kept, because it serves, and it says so: `rollout.without_acceptance` is true, the
+reason leads with it, and `summary.kept_without_acceptance` counts these rows so that `kept` alone
+never hides them.
 
 A migration setup reads kept or passed only when the signed verdict recorded for its run and
 revision says `PASS`. A `BLOCK` verdict reads refused. Any other verdict, or none, reads not known,
-whatever score its answer check recorded. When a run's verdicts cannot be read at all, every setup
-they judge reads not known, with the code `migration_verdicts_unread`: read the report again later.
+whatever score its answer check recorded. The same holds for a setup the run itself rejected for
+its answers: it reads refused only with a recorded `BLOCK`, and not known otherwise. When a run's
+verdicts cannot be read at all, every setup they judge reads not known, with the code
+`migration_verdicts_unread`: read the report again later.
+
+A migration moves in steps, and kept starts where it ends:
+
+| The endpoint's plan | Reads |
+|---|---|
+| The setup takes part of the traffic (the canary) | Passed its Proof, standing `canary`, with the plan's weights in `canary` |
+| The setup is the primary and a closed API is its fallback | Kept, `serving`: the API stays as the fallback |
+| The setup is the primary and the open model it replaces is its fallback | Passed its Proof, standing `rolling_out`, until the migration is finished |
+| The setup takes all of the traffic | Kept, `serving` |
+| The setup is no longer in the plan | Not known, `not_serving` |
 
 ## Standing is as of the read
 
@@ -92,23 +115,29 @@ watch reads refused. What the endpoint serves later is not read, and the row say
 
 | Standing | Meaning |
 |---|---|
-| `serving` | It is the revision that serves, or it takes traffic on its endpoint. |
+| `serving` | It is the revision that serves, or its endpoint sends it traffic (a fallback that only takes over when the primary fails is not serving). |
 | `watching` | It serves, and Release Guard's watch window is still open. |
 | `replaced` | It served until a later rollout replaced it. |
 | `deployment_deleted` | It served until its deployment was deleted. |
 | `rolled_out` | The run recorded the rollout after the watch window passed. What serves now is not read here (endpoints an InferCrane agent serves). |
 | `rolling_out` | It passed, and a rollout was started that has not finished. |
+| `canary` | It passed, and its endpoint sends it part of the traffic while what it replaces takes the rest. |
 | `waiting_for_rollout` | It passed and waits for you to roll it out. |
 | `approval_ended`, `run_cancelled`, `released` | It passed, and its server was removed without a rollout. |
 | `rolled_back` | It was rolled out and then rolled back, by Release Guard or by a person. |
-| `rollback_pending` | Release Guard rejected it after the rollout, and no rollback is recorded yet. |
+| `rollback_pending` | Release Guard rejected it after the rollout, no rollback is recorded, and it still serves. |
 | `not_serving` | The run recorded a rollout, and its endpoint sends the setup no traffic now. The outcome is not known. |
 
 ## Measured numbers come with their caveats
 
-A change's `measured` block is the run report's own comparison of the setup with your current one,
-on the metric the run ranked on. That metric is always a speed metric. The numbers never appear
+A change's `measured` block is the run report's own comparison of the setup with your current
+one. `metric` names what was compared, and it is always a speed metric. The numbers never appear
 alone:
+
+- A run for cost efficiency ranks its setups on output tokens per second per hourly cost, while the
+  comparison is raw throughput. `ranked_on` then names what the run ranked on and
+  `compares_ranking_metric` is false: the comparison alone does not say why the run chose or
+  refused the setup, and the CLI does not call it better or worse.
 
 - `hardware` and `hardware_class` say what the setup ran on. `stand_in` is true when the setup, or
   any setup of its run, ran on a CPU or a simulated accelerator. Such a comparison proves the
@@ -136,12 +165,21 @@ infercrane report changes --endpoint support-bot --json
 
 `--since` takes a length of time (`24h`, `90m`, `7d`) or an RFC 3339 time. `--until` takes an RFC
 3339 time. The default is the 24 hours before the read, and a window can be at most 31 days.
-`--endpoint` keeps one endpoint's or deployment's changes. `--json` (or `--output json`) prints the
-control API response.
+`--json` (or `--output json`) prints the control API response.
+
+`--endpoint` keeps one endpoint's changes, on whichever deployment they were recorded: a setup of a
+run on the deployment behind the endpoint is found under the endpoint's name, and each row shows
+both `endpoint` and `deployment` when they differ. An endpoint the workspace does not have is an
+error (`404`), never an empty report, so a mistyped name cannot read as a quiet window.
 
 A change is in the window when any of its recorded moments is: the run's decision, the rollout, or
-the rollback. A window that holds more than 200 runs or 500 rollout decisions returns what it read
-with `truncated: true`; ask for a shorter window.
+the rollback.
+
+One report reads at most 200 runs, counting the runs behind rollout decisions, and 500 rollout
+decisions. A window that holds more is cut at one moment for every kind of change:
+`window.covered_since`. The report then holds exactly the changes decided after that moment,
+`truncated` is true, and the headline and the CLI's first lines say that the counts cover only the
+newest part of the window. Narrow the window to see the rest.
 
 ## Control API
 
@@ -153,7 +191,8 @@ with `truncated: true`; ask for a shorter window.
   "window": { "since": "2026-11-28T09:00:00Z", "until": "2026-11-29T09:00:00Z", "default": true },
   "standing_as_of": "2026-11-29T09:00:00Z",
   "summary": {
-    "tried": 4, "kept": 1, "proven_not_rolled_out": 0, "refused": 2, "not_known": 1, "in_progress": 1,
+    "tried": 4, "kept": 1, "kept_without_acceptance": 0, "proven_not_rolled_out": 0, "refused": 2,
+    "not_known": 1, "in_progress": 1,
     "headline": "4 tried: 1 kept, 2 refused, 1 not known. 1 still being measured."
   },
   "changes": [
@@ -169,12 +208,13 @@ with `truncated: true`; ask for a shorter window.
       "run": { "id": "RUN_ID", "candidate_id": "SETUP_ID", "purpose": "optimize", "source": "person" },
       "reason": { "code": "measured_candidate_regressed", "text": "It measured worse than the current setup." },
       "measured": {
-        "metric": "output_token_throughput", "change_percent": -8.0, "noise_floor_percent": 2.0,
+        "metric": "output_token_throughput", "compares_ranking_metric": true,
+        "change_percent": -8.0, "noise_floor_percent": 2.0,
         "decision": "regressed", "basis": "interleaved_control", "confirmation": "not_applicable",
         "hardware": "NVIDIA-L4", "hardware_class": "gpu", "stand_in": false,
         "caveats": ["Each setup ran on its own server, in the same window."]
       },
-      "answers": { "verdict": "PASS", "source": "infercrane", "reason": "answers matched the reference 99% across 200 prompts" },
+      "answers": { "verdict": "PASS", "verdict_text": "held", "source": "infercrane", "reason": "answers matched the reference 99% across 200 prompts" },
       "evidence": [{ "kind": "run_report", "id": "RUN_ID", "href": "/api/v1/optimization/campaigns/RUN_ID/report" }]
     }
   ],
@@ -194,7 +234,8 @@ its `triggers` when a [Stay optimized](/features/optimization#stay-optimized) ch
 a rollout record. `reason.text` says it in plain words, and `reason.detail` adds what was recorded
 with it, word for word: the run report's reason, a rollback's reason, Release Guard's reasons.
 
-`summary.headline` is the counts in words and nothing else.
+`summary.headline` is the counts in words and nothing else, except that a truncated report says
+so first.
 
 ## Where each fact comes from
 
@@ -204,22 +245,25 @@ with it, word for word: the run report's reason, a rollback's reason, Release Gu
 | Why a run was tried | The run's proposal (upgrade, migration) and its recorded Stay optimized origin. |
 | A migration setup's verdict | The run's signed [migration verdicts](/features/migration). |
 | Rollout, rejection, rollback | The deployment's revisions and rollout events, the latest [Release Guard](/features/release-guard) evaluation of the revision, and Release Guard's watch after the rollout. |
-| A rollout that was started and has not finished, or failed | The operation that rolls the setup out. |
-| Whether a setup on a new or migrated endpoint takes traffic | The endpoint's active plan: a binding with weight, or the first-priority binding of a primary-fallback plan. A fallback is not serving. |
+| A rollout that was started and has not finished, or failed | The operation that rolls the setup out. A failed automatic rollback is recorded on the operation that rolled the revision out. |
+| Whether a setup on a new or migrated endpoint takes traffic, and how much | The endpoint's active plan: its weights, or the first-priority binding of a primary-fallback plan. A fallback is not serving. |
+| Which endpoint a deployment's change is on | The endpoint's bindings. |
 
 ## What it does not cover
 
 The response lists these under `not_covered`, so the report never reads as complete when it is not:
 
 - Stay optimized checks that tried nothing.
-- Changes to an endpoint's traffic plan outside an optimization run, such as a migration's later
-  steps or an adoption.
+- Changes to an endpoint's traffic plan outside an optimization run, such as an adoption. A
+  migration's later steps show only as where its setup stands now.
 - Custom kernels switched off after an engine change.
 - Deployment revisions still waiting for Release Guard outside an optimization run.
 - What serves now on an endpoint an InferCrane agent serves, after a rollout the run recorded.
+- Why a rolled-out setup on a new or migrated endpoint stopped taking traffic.
 - Cost and savings: the report computes none.
 
-The report is not signed. Each setup links to its run report, which is.
+The report is not signed. Each setup links to its run report, which is signed when the control
+plane has a signing key (`signature` is null and `unsigned_reason` says why otherwise).
 
 ## Next
 

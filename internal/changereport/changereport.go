@@ -56,6 +56,9 @@ const (
 	// StandingRollingOut: it passed, and a rollout was started that has not
 	// finished.
 	StandingRollingOut = "rolling_out"
+	// StandingCanary: it passed, and its endpoint sends it part of the
+	// traffic while the model it replaces takes the rest.
+	StandingCanary = "canary"
 	// StandingWaiting: it passed and waits for someone to roll it out.
 	StandingWaiting = "waiting_for_rollout"
 	// StandingApprovalEnded: it passed, and the run's approval ended before
@@ -97,14 +100,21 @@ const (
 	DefaultWindow = 24 * time.Hour
 	// MaxWindow is the longest window a request may ask for.
 	MaxWindow = 31 * 24 * time.Hour
-	// MaxRuns and MaxEvents bound what one report reads. A report that hit
-	// either says so (Truncated).
+	// MaxRuns and MaxEvents bound what one report reads: the runs it loads,
+	// those behind a rollout decision included, and the rollout decisions. A
+	// window that holds more is cut at one moment for every kind of change
+	// (Window.CoveredSince), and the report says so.
 	MaxRuns   = 200
 	MaxEvents = 500
 )
 
 // ErrInvalidRequest marks a request the report cannot serve.
 var ErrInvalidRequest = errors.New("invalid change report request")
+
+// ErrEndpointNotFound means the request names an endpoint the workspace does
+// not have. It is an error, never an empty report: a mistyped name must not
+// read as a window in which nothing was tried.
+var ErrEndpointNotFound = errors.New("the endpoint was not found")
 
 // Report is the change report of one workspace for one window.
 type Report struct {
@@ -121,7 +131,8 @@ type Report struct {
 	// in none of the outcomes.
 	InProgress []Pending `json:"in_progress"`
 	// Truncated is true when the window held more runs or rollout decisions
-	// than one report reads, so the report is not complete.
+	// than one report reads. The report then covers only the newest part of
+	// the window, from Window.CoveredSince, and every count is of that part.
 	Truncated bool `json:"truncated"`
 	// NotCovered names what InferCrane does that this report does not read.
 	NotCovered []string `json:"not_covered"`
@@ -134,18 +145,25 @@ type Window struct {
 	Until    time.Time `json:"until"`
 	Default  bool      `json:"default"`
 	Endpoint string    `json:"endpoint,omitempty"`
+	// CoveredSince is set on a truncated report: only changes decided after
+	// this moment are in it, whatever their kind.
+	CoveredSince *time.Time `json:"covered_since,omitempty"`
 }
 
 // Summary counts the changes by outcome. Tried is their sum; InProgress is
 // counted apart. Headline states the counts in words and nothing else.
 type Summary struct {
-	Tried              int    `json:"tried"`
-	Kept               int    `json:"kept"`
-	ProvenNotRolledOut int    `json:"proven_not_rolled_out"`
-	Refused            int    `json:"refused"`
-	NotKnown           int    `json:"not_known"`
-	InProgress         int    `json:"in_progress"`
-	Headline           string `json:"headline"`
+	Tried int `json:"tried"`
+	Kept  int `json:"kept"`
+	// KeptWithoutAcceptance counts the kept changes that serve, or served,
+	// although Release Guard's latest evaluation did not accept them. They
+	// are part of Kept and are counted here so Kept alone never hides them.
+	KeptWithoutAcceptance int    `json:"kept_without_acceptance"`
+	ProvenNotRolledOut    int    `json:"proven_not_rolled_out"`
+	Refused               int    `json:"refused"`
+	NotKnown              int    `json:"not_known"`
+	InProgress            int    `json:"in_progress"`
+	Headline              string `json:"headline"`
 }
 
 // Change is one change InferCrane tried and what became of it.
@@ -173,8 +191,17 @@ type Change struct {
 	RolledOutAt    *time.Time `json:"rolled_out_at,omitempty"`
 	UndoneAt       *time.Time `json:"undone_at,omitempty"`
 	Model          string     `json:"model,omitempty"`
-	Endpoint       string     `json:"endpoint,omitempty"`
-	Label          string     `json:"label"`
+	// Endpoint is the endpoint the change is on. Deployment is the
+	// deployment it was recorded on, when that has another name.
+	Endpoint   string `json:"endpoint,omitempty"`
+	Deployment string `json:"deployment,omitempty"`
+	Label      string `json:"label"`
+	// Canary is set while the change takes part of its endpoint's traffic:
+	// the weights its endpoint's plan records.
+	Canary *Canary `json:"canary,omitempty"`
+	// endpoints are every endpoint bound to the change's deployment, for
+	// narrowing a report to one endpoint.
+	endpoints []string
 	// Run is set for a setup; Rollout for a rollout, and for a setup that
 	// was rolled out as a deployment revision.
 	Run     *Run     `json:"run,omitempty"`
@@ -202,6 +229,13 @@ type Run struct {
 	Triggers []Trigger `json:"triggers,omitempty"`
 }
 
+// Canary is the share of an endpoint's traffic a change takes, as the
+// endpoint's plan records it: Weight parts of Total.
+type Canary struct {
+	Weight int `json:"weight"`
+	Total  int `json:"total"`
+}
+
 // Trigger is one thing a Stay optimized check reacted to.
 type Trigger struct {
 	Kind string `json:"kind"`
@@ -219,6 +253,10 @@ type Rollout struct {
 	// recorded.
 	ReleaseGuard string `json:"release_guard,omitempty"`
 	Watch        string `json:"watch,omitempty"`
+	// WithoutAcceptance is true for a revision that serves, or served,
+	// although Release Guard's latest evaluation did not accept it: one
+	// restored by a rollback, for example.
+	WithoutAcceptance bool `json:"without_acceptance,omitempty"`
 }
 
 // Reason is why the change has its outcome: the recorded code, the same
@@ -235,8 +273,15 @@ type Reason struct {
 // on and whether that was a CPU or simulated stand-in, how the two were
 // compared, and whether a gain repeated on fresh servers.
 type Measured struct {
-	// Metric is the measured metric the run ranked on.
-	Metric string `json:"metric,omitempty"`
+	// Metric is the measured metric the comparison is on. RankedOn names
+	// what the run ranked its setups on when that is something else: a run
+	// for cost efficiency ranks on throughput per hourly cost, and the
+	// comparison here is raw throughput. ComparesRankingMetric is false
+	// then, and the comparison alone does not say why the run chose or
+	// refused the setup.
+	Metric                string `json:"metric,omitempty"`
+	RankedOn              string `json:"ranked_on,omitempty"`
+	ComparesRankingMetric bool   `json:"compares_ranking_metric"`
 	// ChangePercent and NoiseFloorPercent are null when the run report holds
 	// no comparison; NotComparable then says why.
 	ChangePercent     *float64 `json:"change_percent"`
@@ -272,8 +317,10 @@ type Confirmation struct {
 // Answers is the setup's recorded answer check.
 type Answers struct {
 	Verdict string `json:"verdict"`
-	Source  string `json:"source,omitempty"`
-	Reason  string `json:"reason"`
+	// VerdictText says the verdict in words.
+	VerdictText string `json:"verdict_text"`
+	Source      string `json:"source,omitempty"`
+	Reason      string `json:"reason"`
 }
 
 // Evidence names one record a change's outcome rests on. Href is the control
@@ -284,23 +331,27 @@ type Evidence struct {
 	Href string `json:"href,omitempty"`
 }
 
-// Pending is a setup still being measured or judged.
+// Pending is a setup still being measured or judged. StateText says its
+// state in words.
 type Pending struct {
-	ID       string `json:"id"`
-	Label    string `json:"label"`
-	State    string `json:"state"`
-	Model    string `json:"model,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Run      Run    `json:"run"`
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	State     string `json:"state"`
+	StateText string `json:"state_text"`
+	Model     string `json:"model,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	Run       Run    `json:"run"`
+	endpoints []string
 }
 
 // NotCovered is what the report does not read, said in the response so it
 // never reads as complete.
 var NotCovered = []string{
 	"Stay optimized checks that tried nothing.",
-	"Changes to an endpoint's traffic plan outside an optimization run, such as a migration's later steps or an adoption.",
+	"Changes to an endpoint's traffic plan outside an optimization run, such as an adoption. A migration's later steps show only as where its setup stands now.",
 	"Custom kernels switched off after an engine change.",
 	"Deployment revisions still waiting for Release Guard outside an optimization run.",
 	"What serves now on an endpoint an InferCrane agent serves, after a rollout the run recorded.",
+	"Why a rolled-out setup on a new or migrated endpoint stopped taking traffic.",
 	"Cost and savings: this report computes none; open a change's run report for them.",
 }

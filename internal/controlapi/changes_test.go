@@ -24,18 +24,34 @@ type fakeChangeStore struct {
 	windows  [][2]time.Time
 }
 
-func (f *fakeChangeStore) OptimizationCampaignIDsUpdatedBetween(_ context.Context, tenant string, since, until time.Time, _ int) ([]string, error) {
+func (f *fakeChangeStore) OptimizationCampaignUpdatesBetween(_ context.Context, tenant string, since, until time.Time, _ int) ([]domain.OptimizationCampaign, error) {
 	f.saw(tenant)
 	f.windows = append(f.windows, [2]time.Time{since, until})
 	if tenant != f.campaign.TenantID || f.campaign.UpdatedAt.Before(since) || f.campaign.CreatedAt.After(until) {
 		return nil, nil
 	}
-	return []string{f.campaign.ID}, nil
+	return []domain.OptimizationCampaign{{ID: f.campaign.ID, UpdatedAt: f.campaign.UpdatedAt}}, nil
 }
 
-func (f *fakeChangeStore) OptimizationCampaignIDsByRevisionIDs(_ context.Context, tenant string, _ []string) ([]string, error) {
+func (f *fakeChangeStore) OptimizationCampaignsByIDs(_ context.Context, tenant string, ids []string) (map[string]domain.OptimizationCampaign, error) {
 	f.saw(tenant)
-	return nil, nil
+	out := map[string]domain.OptimizationCampaign{}
+	for _, id := range ids {
+		if tenant == f.campaign.TenantID && id == f.campaign.ID {
+			out[id] = f.campaign
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeChangeStore) OptimizationCampaignsOfRevisions(_ context.Context, tenant string, _, _ []string) (map[string]string, error) {
+	f.saw(tenant)
+	return map[string]string{}, nil
+}
+
+func (f *fakeChangeStore) DeploymentEndpoints(_ context.Context, tenant string, _ []string) (map[string][]string, error) {
+	f.saw(tenant)
+	return map[string][]string{}, nil
 }
 
 func (f *fakeChangeStore) RolloutEventsBetween(_ context.Context, tenant string, since, until time.Time, _ int) ([]domain.RolloutEvent, error) {
@@ -65,9 +81,13 @@ func (f *fakeChangeStore) OptimizationActivations(_ context.Context, tenant stri
 	return nil, nil
 }
 
-func (f *fakeChangeStore) ResolveEndpointForTenant(_ context.Context, tenant, _ string) (domain.ResolvedEndpoint, error) {
+// The workspace has one endpoint, support-bot.
+func (f *fakeChangeStore) ResolveEndpointForTenant(_ context.Context, tenant, name string) (domain.ResolvedEndpoint, error) {
 	f.saw(tenant)
-	return domain.ResolvedEndpoint{}, domain.ErrNotFound
+	if tenant != f.campaign.TenantID || name != "support-bot" {
+		return domain.ResolvedEndpoint{}, domain.ErrNotFound
+	}
+	return domain.ResolvedEndpoint{}, nil
 }
 
 // The change report reads the caller's workspace only, needs only read
@@ -152,6 +172,7 @@ func TestChangeReportIsTenantScopedAndDocumented(t *testing.T) {
 		"/api/v1/changes?since=40d":                                             http.StatusBadRequest,
 		"/api/v1/changes?since=2026-11-02T00:00:00Z&until=2026-11-01T00:00:00Z": http.StatusBadRequest,
 		"/api/v1/changes?endpoint=a%2Fb":                                        http.StatusBadRequest,
+		"/api/v1/changes?endpoint=suport-bot":                                   http.StatusNotFound,
 	} {
 		if response := get(path, "viewer-token"); response.Code != status {
 			t.Errorf("%s: status=%d want %d body=%s", path, response.Code, status, response.Body.String())

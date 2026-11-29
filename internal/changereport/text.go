@@ -38,11 +38,12 @@ func Text(report Report) string {
 	if len(report.InProgress) > 0 {
 		fmt.Fprintf(&b, "\nStill being measured (%d)\n", len(report.InProgress))
 		for _, setup := range report.InProgress {
-			fmt.Fprintf(&b, "  %s\n    %s · infercrane optimize watch %s\n", subject(setup.Label, setup.Endpoint, setup.Model), strings.ReplaceAll(setup.State, "_", " "), setup.Run.ID)
+			state := setup.StateText
+			if state == "" {
+				state = strings.ReplaceAll(setup.State, "_", " ")
+			}
+			fmt.Fprintf(&b, "  %s\n    %s · infercrane optimize watch %s\n", subject(setup.Label, setup.Endpoint, setup.Model), state, setup.Run.ID)
 		}
-	}
-	if report.Truncated {
-		b.WriteString("\nThis window holds more than one report reads. Ask for a shorter window to see every change.\n")
 	}
 	b.WriteString("\nNot in this report\n")
 	for _, item := range report.NotCovered {
@@ -81,7 +82,11 @@ func writeChange(b *strings.Builder, change Change) {
 		fmt.Fprintf(b, "    Measured: %s\n", MeasuredText(*measured))
 	}
 	if change.Answers != nil {
-		fmt.Fprintf(b, "    Answers: %s", change.Answers.Verdict)
+		verdict := change.Answers.VerdictText
+		if verdict == "" {
+			verdict = strings.ToLower(change.Answers.Verdict)
+		}
+		fmt.Fprintf(b, "    Answers: %s", verdict)
 		if change.Answers.Reason != "" {
 			fmt.Fprintf(b, " · %s", change.Answers.Reason)
 		}
@@ -124,7 +129,12 @@ func MeasuredText(measured Measured) string {
 	if measured.ChangePercent == nil || measured.NoiseFloorPercent == nil {
 		lead = "no comparison with the current setup."
 	} else {
-		lead = fmt.Sprintf("%s changed %+.1f%% against a %.1f%% noise floor (%s).", optimizationcampaign.MetricWords(measured.Metric), *measured.ChangePercent, *measured.NoiseFloorPercent, decisionWords(measured.Decision))
+		// Better or worse is said only of the metric the run ranked on.
+		verdict := ""
+		if measured.ComparesRankingMetric {
+			verdict = " (" + decisionWords(measured.Decision) + ")"
+		}
+		lead = fmt.Sprintf("%s changed %+.1f%% against a %.1f%% noise floor%s.", optimizationcampaign.MetricWords(measured.Metric), *measured.ChangePercent, *measured.NoiseFloorPercent, verdict)
 		if window := measured.ConfirmationWindow; window != nil {
 			lead += fmt.Sprintf(" On fresh servers: %+.1f%% against a %.1f%% noise floor.", window.ChangePercent, window.NoiseFloorPercent)
 		}

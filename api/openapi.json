@@ -2980,10 +2980,15 @@
                             "UNKNOWN"
                           ],
                           "type": "string"
+                        },
+                        "verdict_text": {
+                          "description": "The verdict in words.",
+                          "type": "string"
                         }
                       },
                       "required": [
                         "verdict",
+                        "verdict_text",
                         "reason"
                       ],
                       "type": "object"
@@ -2993,6 +2998,22 @@
                     }
                   ]
                 },
+                "canary": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "total": {
+                      "type": "integer"
+                    },
+                    "weight": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "weight",
+                    "total"
+                  ],
+                  "type": "object"
+                },
                 "decided_at": {
                   "description": "The recorded moment of the decision the outcome rests on: the rollback of a rolled-back change, the rollout of a kept one, the run's decision otherwise.",
                   "format": "date-time",
@@ -3001,7 +3022,12 @@
                     "null"
                   ]
                 },
+                "deployment": {
+                  "description": "The deployment the change was recorded on, when it has another name than the endpoint.",
+                  "type": "string"
+                },
                 "endpoint": {
+                  "description": "The endpoint the change is on.",
                   "type": "string"
                 },
                 "evidence": {
@@ -3076,6 +3102,10 @@
                             "null"
                           ]
                         },
+                        "compares_ranking_metric": {
+                          "description": "False when the comparison is not on what the run ranked on. Do not call the setup better or worse from the comparison then.",
+                          "type": "boolean"
+                        },
                         "confirmation": {
                           "description": "Whether a gain repeated on fresh servers. not_applicable when the first window showed no gain.",
                           "enum": [
@@ -3128,7 +3158,7 @@
                           "type": "string"
                         },
                         "metric": {
-                          "description": "The measured metric the run ranked on. Always a speed metric, never a price.",
+                          "description": "The measured metric the comparison is on. Always a speed metric, never a price.",
                           "type": "string"
                         },
                         "noise_floor_percent": {
@@ -3138,6 +3168,10 @@
                           ]
                         },
                         "not_comparable": {
+                          "type": "string"
+                        },
+                        "ranked_on": {
+                          "description": "What the run ranked its setups on, when that is not the compared metric: a run for cost efficiency ranks on throughput per hourly cost.",
                           "type": "string"
                         },
                         "stand_in": {
@@ -3150,6 +3184,7 @@
                         "noise_floor_percent",
                         "decision",
                         "basis",
+                        "compares_ranking_metric",
                         "confirmation",
                         "hardware_class",
                         "stand_in",
@@ -3236,6 +3271,10 @@
                         "failed"
                       ],
                       "type": "string"
+                    },
+                    "without_acceptance": {
+                      "description": "True for a revision that serves, or served, although Release Guard's latest evaluation did not accept it: one restored by a rollback, for example. Such a change is kept because it serves; show this beside it.",
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -3311,6 +3350,7 @@
                     "deployment_deleted",
                     "rolled_out",
                     "rolling_out",
+                    "canary",
                     "waiting_for_rollout",
                     "approval_ended",
                     "run_cancelled",
@@ -3431,12 +3471,17 @@
                 },
                 "state": {
                   "type": "string"
+                },
+                "state_text": {
+                  "description": "The state in words.",
+                  "type": "string"
                 }
               },
               "required": [
                 "id",
                 "label",
                 "state",
+                "state_text",
                 "run"
               ],
               "type": "object"
@@ -3465,7 +3510,7 @@
             "additionalProperties": false,
             "properties": {
               "headline": {
-                "description": "The counts in words, and nothing else.",
+                "description": "The counts in words. On a truncated report it says first that they cover only the newest part of the window.",
                 "type": "string"
               },
               "in_progress": {
@@ -3474,6 +3519,11 @@
                 "type": "integer"
               },
               "kept": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kept_without_acceptance": {
+                "description": "The kept changes that serve, or served, although Release Guard's latest evaluation did not accept them. They are part of kept.",
                 "minimum": 0,
                 "type": "integer"
               },
@@ -3497,6 +3547,7 @@
             "required": [
               "tried",
               "kept",
+              "kept_without_acceptance",
               "proven_not_rolled_out",
               "refused",
               "not_known",
@@ -3506,12 +3557,17 @@
             "type": "object"
           },
           "truncated": {
-            "description": "True when the window held more runs or rollout decisions than one report reads, so the report is not complete.",
+            "description": "True when the window held more runs or rollout decisions than one report reads. The report then covers only the changes decided after window.covered_since, and every count is of that part.",
             "type": "boolean"
           },
           "window": {
             "additionalProperties": false,
             "properties": {
+              "covered_since": {
+                "description": "Set on a truncated report: only changes decided after this moment are in it, whatever their kind.",
+                "format": "date-time",
+                "type": "string"
+              },
               "default": {
                 "description": "True when the request named no window and got the last 24 hours.",
                 "type": "boolean"
@@ -21442,7 +21498,7 @@
             }
           },
           {
-            "description": "Only the changes of this endpoint or deployment.",
+            "description": "Only the changes of this endpoint, on whichever of its deployments they were recorded. An endpoint the organization does not have is 404, never an empty report.",
             "in": "query",
             "name": "endpoint",
             "required": false,

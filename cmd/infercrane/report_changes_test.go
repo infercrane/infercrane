@@ -28,13 +28,13 @@ func changesFixture(t *testing.T) []byte {
 		Changes: []changereport.Change{
 			{ID: "run:run-1/setup-2", Kind: changereport.KindSetup, Outcome: changereport.OutcomeRefused, OutcomeText: "Refused", DecidedAt: &decided, Model: "Qwen/Qwen3-8B", Endpoint: "support-bot", Label: "FP8 KV cache", Run: &run,
 				Reason: changereport.Reason{Code: "measured_candidate_regressed", Text: "It measured worse than the current setup."},
-				Measured: &changereport.Measured{Metric: "output_token_throughput", ChangePercent: &change, NoiseFloorPercent: &floor, Decision: "regressed", Basis: "interleaved_control", Confirmation: "not_applicable", Hardware: "NVIDIA-L4", HardwareClass: "gpu",
+				Measured: &changereport.Measured{Metric: "output_token_throughput", ChangePercent: &change, NoiseFloorPercent: &floor, Decision: "regressed", Basis: "interleaved_control", Confirmation: "not_applicable", Hardware: "NVIDIA-L4", HardwareClass: "gpu", ComparesRankingMetric: true,
 					Caveats: []string{"Each setup ran on its own server, in the same window."}},
-				Answers: &changereport.Answers{Verdict: "PASS", Reason: "answers matched the reference 99% across 200 prompts"}, Evidence: []changereport.Evidence{{Kind: "run_report", ID: "run-1", Href: "/api/v1/optimization/campaigns/run-1/report"}}},
+				Answers: &changereport.Answers{Verdict: "PASS", VerdictText: "held", Reason: "answers matched the reference 99% across 200 prompts"}, Evidence: []changereport.Evidence{{Kind: "run_report", ID: "run-1", Href: "/api/v1/optimization/campaigns/run-1/report"}}},
 			{ID: "run:run-1/setup-3", Kind: changereport.KindSetup, Outcome: changereport.OutcomeNotKnown, OutcomeText: "Not known", DecidedAt: &decided, Endpoint: "support-bot", Label: "Larger batches", Run: &run,
 				Reason: changereport.Reason{Code: "optimization_machine_lost_repeatedly", Text: "Its server was lost too often to finish measuring."}, Evidence: []changereport.Evidence{}},
 		},
-		InProgress: []changereport.Pending{{ID: "run:run-1/setup-4", Label: "More GPU memory", State: "measuring", Endpoint: "support-bot", Run: run}},
+		InProgress: []changereport.Pending{{ID: "run:run-1/setup-4", Label: "More GPU memory", State: "measuring", StateText: "being measured", Endpoint: "support-bot", Run: run}},
 		NotCovered: changereport.NotCovered,
 	}
 	raw, err := json.Marshal(report)
@@ -84,7 +84,8 @@ func TestReportChangesPrintsTextAndJSON(t *testing.T) {
 		"FP8 KV cache · support-bot · Qwen/Qwen3-8B",
 		"It measured worse than the current setup. (29 Nov 2026 06:00 UTC)",
 		"Measured: throughput changed -8.0% against a 2.0% noise floor (worse). Hardware: NVIDIA-L4. Each setup ran on its own server, in the same window.",
-		"Answers: PASS · answers matched the reference 99% across 200 prompts",
+		"Answers: held · answers matched the reference 99% across 200 prompts",
+		"being measured · infercrane optimize watch run-1",
 		"Evidence: infercrane optimize report run-1",
 		"Not in this report",
 	} {

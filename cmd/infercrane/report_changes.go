@@ -27,7 +27,7 @@ func reportChangesCommand(ctx context.Context, args []string) error {
 	fs := newFlagSet("report changes")
 	since := fs.String("since", "", "where the window starts: how long ago (24h, 90m, 7d) or an RFC 3339 time; the last 24 hours by default")
 	until := fs.String("until", "", "where the window ends, as an RFC 3339 time; now by default")
-	endpoint := fs.String("endpoint", "", "only the changes of this endpoint or deployment")
+	endpoint := fs.String("endpoint", "", "only the changes of this endpoint")
 	output := fs.String("output", "text", "text or json")
 	asJSON := fs.Bool("json", false, "the same as --output json")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (*output != "text" && *output != "json") {

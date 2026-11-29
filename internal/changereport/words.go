@@ -3,6 +3,7 @@ package changereport
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/infercrane/infercrane/internal/continualoptimizer"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
@@ -23,6 +24,7 @@ var standingWords = map[string]string{
 	StandingRolledOut:         "Rolled out; what serves now is not read by this report",
 	StandingDeploymentDeleted: "Served until its deployment was deleted",
 	StandingRollingOut:        "A rollout was started and has not finished",
+	StandingCanary:            "Canary: it takes part of the endpoint's traffic",
 	StandingWaiting:           "Waiting for you to roll it out",
 	StandingApprovalEnded:     "The run's approval ended before a rollout",
 	StandingRunCancelled:      "The run was cancelled before a rollout",
@@ -30,6 +32,25 @@ var standingWords = map[string]string{
 	StandingRolledBack:        "Rolled back",
 	StandingRollbackPending:   "Rejected after rollout; no rollback recorded yet",
 	StandingNotServing:        "The endpoint sends it no traffic now",
+}
+
+// stateWords say the state of a setup still in progress.
+var stateWords = map[string]string{
+	optimizationcampaign.CandidateProposed:     "waiting for its server",
+	optimizationcampaign.CandidateProvisioning: "its server is starting",
+	optimizationcampaign.CandidateReady:        "its server is ready; measuring starts next",
+	optimizationcampaign.CandidateMeasuring:    "being measured",
+	optimizationcampaign.CandidateValidating:   "its answers are being checked",
+	optimizationcampaign.CandidateRanked:       "being compared with the other setups",
+	optimizationcampaign.CandidateGuarding:     "Release Guard is checking it",
+}
+
+// answerWords say an answer check's verdict.
+var answerWords = map[string]string{
+	"PASS":    "held",
+	"WATCH":   "moved a little; in the watch band",
+	"BLOCK":   "did not hold",
+	"UNKNOWN": "not known",
 }
 
 var triggerWords = map[string]string{
@@ -145,16 +166,21 @@ func sentence(text string) string {
 }
 
 // headline states the counts in words: no adjective, no percentage, no
-// saving.
-func headline(summary Summary) string {
+// saving. On a truncated report it says first that the counts cover only
+// the newest part of the window, and from when.
+func headline(summary Summary, coveredSince *time.Time) string {
 	text := "No change was tried in this window."
 	if summary.Tried > 0 {
+		kept := "kept"
+		if summary.KeptWithoutAcceptance > 0 {
+			kept = fmt.Sprintf("kept (%d without Release Guard's acceptance)", summary.KeptWithoutAcceptance)
+		}
 		var parts []string
 		for _, part := range []struct {
 			count int
 			words string
 		}{
-			{summary.Kept, "kept"},
+			{summary.Kept, kept},
 			{summary.ProvenNotRolledOut, "passed its Proof and not rolled out"},
 			{summary.Refused, "refused"},
 			{summary.NotKnown, "not known"},
@@ -167,6 +193,12 @@ func headline(summary Summary) string {
 	}
 	if summary.InProgress > 0 {
 		text += fmt.Sprintf(" %d still being measured.", summary.InProgress)
+	}
+	if coveredSince != nil {
+		if summary.Tried == 0 {
+			text = "No change is in the part of the window this report read."
+		}
+		text = "Only the newest part of this window, since " + coveredSince.UTC().Format(stampLayout) + ": the window holds more than one report reads. " + text + " Narrow the window to see the rest."
 	}
 	return text
 }

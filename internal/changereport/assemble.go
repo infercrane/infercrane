@@ -9,6 +9,7 @@ import (
 
 	"github.com/infercrane/infercrane/internal/continualoptimizer"
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/lab"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizationreport"
 	"github.com/infercrane/infercrane/internal/optimizer"
@@ -28,17 +29,23 @@ type Records struct {
 	// an event names, keyed by revision ID. A revision that is absent could
 	// not be read.
 	Rollouts map[string]domain.RevisionRollout
-	// Endpoints holds, by endpoint name, which deployments take traffic now.
+	// Endpoints holds, by endpoint name, how its active plan routes now.
 	Endpoints map[string]EndpointRecord
 	// Activations holds, by setup ID, the latest rollout started for a run's
 	// setup. A run records its setup as rolled out only once that rollout
 	// finished, so until then this is what says one is under way.
 	Activations map[string]Activation
+	// DeploymentEndpoints holds, by deployment name, the endpoints bound to
+	// that deployment.
+	DeploymentEndpoints map[string][]string
 	// ManagedCompute says the control plane sells managed compute, so a
 	// Release Guard reason that would state InferCrane's rate is withheld
 	// (pricewithheld.GuardEvaluation).
 	ManagedCompute bool
-	Truncated      bool
+	// Truncated says the window held more than one report reads. The
+	// report then covers only the changes decided after CoveredAfter.
+	Truncated    bool
+	CoveredAfter time.Time
 }
 
 // RunRecords is one optimization run: its rows, its run report, and which of
@@ -60,12 +67,37 @@ func (r RunRecords) verdictsUnread() bool {
 	return !r.Verdicts.Read || r.Report.VerdictsUnread() || r.Report.Outcome.Kind == optimizationreport.OutcomeUnknown
 }
 
-// EndpointRecord is what an endpoint serves when the report is read: the
-// deployments its active plan sends traffic to. Found is false when the
-// endpoint no longer exists.
+// Shares of an endpoint's traffic a deployment takes in the active plan.
+const (
+	// ShareNone: no weight, or a fallback that only takes traffic when the
+	// primary fails.
+	ShareNone = "none"
+	// SharePart: some of the weight of a weighted plan.
+	SharePart = "part"
+	// SharePrimary: the primary of a plan that keeps a fallback.
+	SharePrimary = "primary"
+	// ShareAll: all of the traffic.
+	ShareAll = "all"
+)
+
+// Route is how an endpoint's active plan routes to one deployment. Weight
+// and Total are the plan's recorded weights for a weighted plan.
+// BesideDeployment is true when the plan also holds another deployment, such
+// as the open model a migration replaces.
+type Route struct {
+	Share            string
+	Weight, Total    int
+	BesideDeployment bool
+}
+
+// EndpointRecord is what an endpoint serves when the report is read: how
+// its active plan routes to each deployment bound in it, by deployment ID,
+// and the kind of each of its bindings. Found is false when the endpoint no
+// longer exists.
 type EndpointRecord struct {
-	Found   bool
-	Serving map[string]bool
+	Found        bool
+	Routes       map[string]Route
+	BindingKinds map[string]string
 }
 
 // Activation is a rollout started for one setup of a run: the operation's
@@ -93,24 +125,28 @@ func Assemble(records Records) Report {
 		Changes: []Change{}, InProgress: []Pending{}, Truncated: records.Truncated,
 		NotCovered: append([]string(nil), NotCovered...),
 	}
-	// claimed are the revisions a run's setup was rolled out as: a rollout
-	// decision on one belongs to that setup's row, not to a row of its own.
+	if records.Truncated {
+		covered := records.CoveredAfter.UTC()
+		report.Window.CoveredSince = &covered
+	}
+	// claimed are the revisions a run measured: a rollout decision on one
+	// belongs to that run, not to a row of its own.
 	claimed := map[string]bool{}
 	for _, run := range records.Runs {
 		changes, pending := runChanges(run, records, claimed)
 		for _, change := range changes {
-			if inWindow(records.Window, change) && onEndpoint(records.Window.Endpoint, change.Endpoint, change.Rollout) {
+			if inWindow(records, change) && onEndpoint(records.Window.Endpoint, change.Endpoint, change.endpoints) {
 				report.Changes = append(report.Changes, change)
 			}
 		}
 		for _, setup := range pending {
-			if onEndpoint(records.Window.Endpoint, setup.Endpoint, nil) {
+			if onEndpoint(records.Window.Endpoint, setup.Endpoint, setup.endpoints) {
 				report.InProgress = append(report.InProgress, setup)
 			}
 		}
 	}
 	for _, change := range rolloutChanges(records, claimed) {
-		if inWindow(records.Window, change) && onEndpoint(records.Window.Endpoint, change.Endpoint, change.Rollout) {
+		if inWindow(records, change) && onEndpoint(records.Window.Endpoint, change.Endpoint, change.endpoints) {
 			report.Changes = append(report.Changes, change)
 		}
 	}
@@ -125,16 +161,19 @@ func Assemble(records Records) Report {
 		return left.ID < right.ID
 	})
 	sort.SliceStable(report.InProgress, func(i, j int) bool { return report.InProgress[i].ID < report.InProgress[j].ID })
-	report.Summary = summarize(report.Changes, len(report.InProgress))
+	report.Summary = summarize(report.Changes, len(report.InProgress), report.Window.CoveredSince)
 	return report
 }
 
-func summarize(changes []Change, pending int) Summary {
+func summarize(changes []Change, pending int, coveredSince *time.Time) Summary {
 	summary := Summary{Tried: len(changes), InProgress: pending}
 	for _, change := range changes {
 		switch change.Outcome {
 		case OutcomeKept:
 			summary.Kept++
+			if change.Rollout != nil && change.Rollout.WithoutAcceptance {
+				summary.KeptWithoutAcceptance++
+			}
 		case OutcomeProvenNotRolledOut:
 			summary.ProvenNotRolledOut++
 		case OutcomeRefused:
@@ -143,29 +182,67 @@ func summarize(changes []Change, pending int) Summary {
 			summary.NotKnown++
 		}
 	}
-	summary.Headline = headline(summary)
+	summary.Headline = headline(summary, coveredSince)
 	return summary
 }
 
 // inWindow reports whether any recorded moment of the change falls inside
-// the window. A change with no recorded moment is kept: its run or its
+// the window, or, on a truncated report, after the one cutoff every kind of
+// change shares. A change with no recorded moment is kept: its run or its
 // rollout decision was read because it changed inside the window.
-func inWindow(window Window, change Change) bool {
+func inWindow(records Records, change Change) bool {
 	moments := 0
 	for _, moment := range []*time.Time{change.ProofDecidedAt, change.RolledOutAt, change.UndoneAt, change.DecidedAt} {
 		if moment == nil {
 			continue
 		}
 		moments++
-		if !moment.Before(window.Since) && !moment.After(window.Until) {
+		if moment.After(records.Window.Until) {
+			continue
+		}
+		if records.Truncated {
+			if moment.After(records.CoveredAfter) {
+				return true
+			}
+		} else if !moment.Before(records.Window.Since) {
 			return true
 		}
 	}
 	return moments == 0
 }
 
-func onEndpoint(want, endpoint string, rollout *Rollout) bool {
-	return want == "" || want == endpoint || (rollout != nil && want == rollout.Deployment)
+// onEndpoint reports whether a change is on the endpoint a report is
+// narrowed to: its own endpoint, or any endpoint bound to its deployment.
+func onEndpoint(want, endpoint string, bound []string) bool {
+	if want == "" || want == endpoint {
+		return true
+	}
+	for _, name := range bound {
+		if name == want {
+			return true
+		}
+	}
+	return false
+}
+
+// place names where a change recorded on a deployment is. A deployment has
+// an endpoint under its own name, and a run-published endpoint is bound to
+// it under the name its users call. The change is shown under that other
+// endpoint when there is exactly one, and under the deployment's own name
+// otherwise. deployment is returned only when it differs from the endpoint
+// shown; bound is every endpoint the deployment is bound to.
+func place(records Records, deploymentName string) (endpoint, deployment string, bound []string) {
+	bound = records.DeploymentEndpoints[deploymentName]
+	var published []string
+	for _, name := range bound {
+		if name != deploymentName {
+			published = append(published, name)
+		}
+	}
+	if len(published) == 1 {
+		return published[0], deploymentName, bound
+	}
+	return deploymentName, "", bound
 }
 
 // inFlight are the states of a setup the run has not decided.
@@ -247,14 +324,26 @@ func moment(history map[string]time.Time, states ...string) *time.Time {
 	return nil
 }
 
-// runChanges turns one run's setups, except its baseline, into changes and
-// setups still in progress.
+// runChanges turns one run's setups into changes and setups still in
+// progress.
 func runChanges(run RunRecords, records Records, claimed map[string]bool) ([]Change, []Pending) {
 	campaign := run.Campaign
 	var proposal optimizer.Proposal
 	_ = json.Unmarshal([]byte(campaign.ProposalJSON), &proposal)
 	migration := proposal.Input.Migration != nil
 	endpoint := runEndpoint(campaign, proposal)
+	deployment := ""
+	var bound []string
+	onDeployment := campaign.Intent == optimizationcampaign.IntentEvolveEndpoint && campaign.TargetDeployment != "" && campaign.AgentID == ""
+	if onDeployment {
+		endpoint, deployment, bound = place(records, campaign.TargetDeployment)
+	}
+	// A run for cost efficiency ranks on throughput per hourly cost; the
+	// comparison a row carries is raw throughput.
+	rankedOn := ""
+	if metric, known := lab.ObjectiveMetric(campaign.Objective, proposal.Input.WorkloadProfile); known && metric.CostScaled {
+		rankedOn = metric.Label
+	}
 	rows := map[string]domain.OptimizationCandidateRun{}
 	for _, candidate := range campaign.Candidates {
 		rows[candidate.ID] = candidate
@@ -271,7 +360,7 @@ func runChanges(run RunRecords, records Records, claimed map[string]bool) ([]Cha
 		// too, is measured as a revision of that deployment. A rollout
 		// decision on one, such as its removal at cleanup, belongs to the run
 		// and is never a rollout of its own.
-		if evolves && campaign.TargetDeployment != "" && candidate.RevisionID != "" {
+		if onDeployment && candidate.RevisionID != "" {
 			claimed[candidate.RevisionID] = true
 		}
 		// The current setup of an endpoint is not a change to it. A run that
@@ -294,12 +383,12 @@ func runChanges(run RunRecords, records Records, claimed map[string]bool) ([]Cha
 		}
 		id := "run:" + campaign.ID + "/" + candidate.ID
 		if inFlight[result.State] {
-			pending = append(pending, Pending{ID: id, Label: result.Label, State: result.State, Model: campaign.ModelIdentity, Endpoint: setupEndpoint, Run: meta})
+			pending = append(pending, Pending{ID: id, Label: result.Label, State: result.State, StateText: stateWords[result.State], Model: campaign.ModelIdentity, Endpoint: setupEndpoint, Run: meta, endpoints: bound})
 			continue
 		}
 		change := Change{
-			ID: id, Kind: KindSetup, Model: campaign.ModelIdentity, Endpoint: setupEndpoint, Label: result.Label, Run: &meta,
-			Measured: measured(result, run.Report, candidate, baseline), Answers: answers(result), Evidence: runEvidence(campaign, candidate, run),
+			ID: id, Kind: KindSetup, Model: campaign.ModelIdentity, Endpoint: setupEndpoint, Deployment: deployment, Label: result.Label, Run: &meta, endpoints: bound,
+			Measured: measured(result, run.Report, candidate, baseline, rankedOn), Answers: answers(result), Evidence: runEvidence(campaign, candidate, run),
 		}
 		decideSetup(&change, run, result, candidate, migration, setupEndpoint, records)
 		change.OutcomeText, change.StandingText = outcomeWords[change.Outcome], standingWords[change.Standing]
@@ -330,28 +419,37 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 	}
 	change.ProofDecidedAt = moment(history, optimizationcampaign.CandidateGuardPassed, optimizationcampaign.CandidateQualified)
 	fallback := candidate.UpdatedAt.UTC()
+	decided := moment(history, state)
+	if decided == nil && !candidate.UpdatedAt.IsZero() {
+		decided = &fallback
+	}
 	// A migration setup whose answer check ended is judged by the run's
 	// signed verdicts. When they could not be read, nothing is known about
 	// it: it reads neither kept, nor passed, nor refused.
 	reading := optimizationcampaign.MigrationReadingFor(migration, candidate, nil, run.Verdicts)
 	if migration && reading != nil && run.verdictsUnread() {
-		decided := moment(history, state)
-		if decided == nil && !candidate.UpdatedAt.IsZero() {
-			decided = &fallback
-		}
 		change.DecidedAt = decided
 		change.Outcome, change.Reason = OutcomeNotKnown, Reason{Code: "migration_verdicts_unread", Text: "The run's signed verdicts could not be read, so what became of this setup is not known. Read the report again later."}
 		return
 	}
 	if !chosen {
-		decided := moment(history, state)
-		if decided == nil && !candidate.UpdatedAt.IsZero() {
-			decided = &fallback
-		}
 		change.ProofDecidedAt, change.DecidedAt = decided, decided
 		switch state {
 		case optimizationcampaign.CandidateRejected:
 			change.Outcome, change.Reason = OutcomeRefused, failureReason(result, refusedWithoutCode)
+			// A migration setup the run rejected for its answers is refused
+			// only on a recorded BLOCK. The run's own rejection without one
+			// does not say its answers failed against the baseline.
+			if migration && strings.HasPrefix(result.FailureCode, "quality_") {
+				blocked := reading != nil && reading.Known && reading.Verdict == releaseguard.QualityBlock
+				if !blocked {
+					change.Outcome = OutcomeNotKnown
+					change.Reason = Reason{Code: "migration_verdict_unknown", Text: "The run rejected it for its answers, and no signed BLOCK verdict against the baseline is recorded, so whether its answers held is not known.", Detail: []string{"Recorded reason: " + codeWords(result.FailureCode) + "."}}
+				}
+				if reading != nil {
+					change.Reason.Detail = append(change.Reason.Detail, sentence(reading.Words))
+				}
+			}
 		case optimizationcampaign.CandidateInconclusive, optimizationcampaign.CandidateFailed, optimizationcampaign.CandidateCancelled:
 			change.Outcome, change.Reason = OutcomeNotKnown, failureReason(result, undecidedWithoutCode[state])
 		default:
@@ -382,7 +480,7 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 	}
 	switch {
 	case wentLive:
-		applyRevision(change, facts, records.ManagedCompute)
+		applyRevision(change, facts, records.ManagedCompute, records.Now)
 		if change.RolledOutAt = facts.Revision.ActivatedAt; change.RolledOutAt == nil {
 			change.RolledOutAt = moment(history, optimizationcampaign.CandidatePromoted, optimizationcampaign.CandidateObserved)
 		}
@@ -402,22 +500,7 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 				Detail: []string{"This comes from the run's own record of the rollout. It is not a read of what the endpoint serves now."}}
 			return
 		}
-		record := records.Endpoints[endpoint]
-		change.StandingBasis = BasisEndpointPlan
-		switch {
-		case !haveFacts || endpoint == "":
-			change.StandingBasis = ""
-			change.Outcome, change.Reason = OutcomeNotKnown, Reason{Code: "rollout_record_missing", Text: "The run recorded a rollout, and the setup's deployment record could not be read, so whether it still serves is not known."}
-		case !record.Found || !record.Serving[facts.Revision.DeploymentID] || facts.DeploymentDeleted:
-			change.Outcome, change.Standing = OutcomeNotKnown, StandingNotServing
-			change.Reason = Reason{Code: "not_serving", Text: "It passed its Proof and was rolled out, and the endpoint sends it no traffic now. This report does not read why."}
-		case facts.Revision.Status != "active":
-			change.Outcome, change.Standing = OutcomeKept, StandingReplaced
-			change.Reason = Reason{Code: "rolled_out_then_replaced", Text: "It passed its Proof and was rolled out, and served until a later rollout replaced it."}
-		default:
-			change.Outcome, change.Standing = OutcomeKept, StandingServing
-			change.Reason = Reason{Code: "rolled_out", Text: "It passed its Proof and was rolled out; the endpoint sends it traffic."}
-		}
+		onEndpointPlan(change, facts, haveFacts, endpoint, migration, reading, records)
 		return
 	}
 	// Not rolled out, by every record. A rollout may still have been started.
@@ -454,6 +537,59 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 	}
 }
 
+// onEndpointPlan sets the outcome of a setup the run recorded as rolled out
+// on a new or migrated endpoint, from how the endpoint's active plan routes
+// to the setup's deployment when the report is read.
+//
+// A migration moves in steps. Its canary takes part of the traffic and is a
+// rollout in progress, never kept. As the endpoint's primary beside a closed
+// API it is kept: the API stays as the fallback for good. As the primary
+// beside the open model it replaces, the migration is still to be finished,
+// so it is kept only once it takes all of the traffic.
+func onEndpointPlan(change *Change, facts domain.RevisionRollout, haveFacts bool, endpoint string, migration bool, reading *optimizationcampaign.MigrationVerdictReading, records Records) {
+	record := records.Endpoints[endpoint]
+	if !haveFacts || endpoint == "" {
+		change.Outcome, change.Reason = OutcomeNotKnown, Reason{Code: "rollout_record_missing", Text: "The run recorded a rollout, and the setup's deployment record could not be read, so whether it still serves is not known."}
+		return
+	}
+	change.StandingBasis = BasisEndpointPlan
+	route, routed := record.Routes[facts.Revision.DeploymentID]
+	if !record.Found || !routed || route.Share == ShareNone || facts.DeploymentDeleted {
+		change.Outcome, change.Standing = OutcomeNotKnown, StandingNotServing
+		change.Reason = Reason{Code: "not_serving", Text: "It passed its Proof and was rolled out, and the endpoint sends it no traffic now. This report does not read why."}
+		return
+	}
+	if migration {
+		// The baseline's kind is read from the binding the verdict judged
+		// the setup against; when that binding is gone, from what else the
+		// plan still holds.
+		openBaseline := route.BesideDeployment
+		if reading != nil && reading.Known {
+			if kind, known := record.BindingKinds[reading.Row.BindingID]; known {
+				openBaseline = kind == "deployment"
+			}
+		}
+		switch {
+		case route.Share == SharePart:
+			change.Outcome, change.Standing = OutcomeProvenNotRolledOut, StandingCanary
+			change.Canary = &Canary{Weight: route.Weight, Total: route.Total}
+			change.Reason = Reason{Code: "canary", Text: fmt.Sprintf("It passed its Proof and is a canary: the endpoint sends it %d of every %d parts of its traffic, and the rest to what it replaces.", route.Weight, route.Total)}
+			return
+		case route.Share == SharePrimary && openBaseline:
+			change.Outcome, change.Standing = OutcomeProvenNotRolledOut, StandingRollingOut
+			change.Reason = Reason{Code: "migration_not_finished", Text: "It passed its Proof and is the endpoint's primary. The model it replaces is still its fallback, so the migration is not finished."}
+			return
+		}
+	}
+	if facts.Revision.Status != "active" {
+		change.Outcome, change.Standing = OutcomeKept, StandingReplaced
+		change.Reason = Reason{Code: "rolled_out_then_replaced", Text: "It passed its Proof and was rolled out, and served until a later rollout replaced it."}
+		return
+	}
+	change.Outcome, change.Standing = OutcomeKept, StandingServing
+	change.Reason = Reason{Code: "rolled_out", Text: "It passed its Proof and was rolled out; the endpoint sends it traffic."}
+}
+
 // promoted reports whether a revision's records show it was rolled out: it
 // serves or served, or Release Guard watched it, or a rollback took it out
 // of service.
@@ -485,12 +621,14 @@ func migrationVerdict(reading *optimizationcampaign.MigrationVerdictReading) (st
 // applyRevision sets a change's outcome, standing, reason, and moments from
 // what is recorded about the revision it was rolled out as. It is called
 // only for a revision whose records show a rollout.
-func applyRevision(change *Change, facts domain.RevisionRollout, managed bool) {
+func applyRevision(change *Change, facts domain.RevisionRollout, managed bool, now time.Time) {
 	revision := facts.Revision
 	rollout := &Rollout{Deployment: facts.DeploymentName, RevisionID: revision.ID, RevisionNumber: revision.Number}
 	change.Rollout = rollout
 	var guardReasons []string
+	decision := ""
 	if facts.Evaluation != nil {
+		decision = strings.ToUpper(strings.TrimSpace(facts.Evaluation.Decision))
 		rollout.ReleaseGuard = facts.Evaluation.Decision
 		guardReasons = guardMessages(managed, facts.Evaluation.MetricsJSON, facts.Evaluation.ReasonCodesJSON)
 		change.Evidence = appendEvidence(change.Evidence, Evidence{Kind: "release_guard_evaluation", ID: facts.Evaluation.ID})
@@ -511,12 +649,25 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool) {
 		}
 	}
 	change.Evidence = appendEvidence(change.Evidence, Evidence{Kind: "deployment_revision", ID: revision.ID, Href: "/api/v1/deployments/" + facts.DeploymentName + "/revisions"})
-	// A watch that rolled the revision back before it was last put into
-	// service is history: someone restored the revision afterwards.
-	rolledBackByWatch := watch == "rolled_back" && (revision.ActivatedAt == nil || watched == nil || !watched.Before(*revision.ActivatedAt))
+	// A watch that rolled the revision back, or rejected it, before it was
+	// last put into service is history: someone restored the revision
+	// afterwards.
+	current := revision.ActivatedAt == nil || watched == nil || !watched.Before(*revision.ActivatedAt)
 	serves := revision.Status == "active" && !facts.DeploymentDeleted
+	// followed says where a revision that no longer serves went.
+	followed := func() string {
+		switch {
+		case serves:
+			return ""
+		case revision.Status == "active":
+			return StandingDeploymentDeleted
+		case revision.Status == "superseded":
+			return StandingReplaced
+		}
+		return ""
+	}
 	switch {
-	case facts.Undone != nil && facts.Undone.Type == domain.RolloutEventAutoRolledBack, facts.Undone == nil && revision.Status != "active" && rolledBackByWatch:
+	case facts.Undone != nil && facts.Undone.Type == domain.RolloutEventAutoRolledBack, facts.Undone == nil && revision.Status != "active" && watch == "rolled_back" && current:
 		change.Outcome, change.Standing = OutcomeRefused, StandingRolledBack
 		change.Reason = Reason{Code: "release_guard_rolled_back", Text: "It was rolled out, and Release Guard rolled it back.", Detail: watchReasons}
 		change.UndoneAt = watched
@@ -528,6 +679,37 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool) {
 			}
 		}
 		change.DecidedAt = change.UndoneAt
+	case watch == "failed" && current:
+		// Release Guard's rejection during the watch is the decision,
+		// whatever happened to the revision afterwards.
+		change.Outcome = OutcomeRefused
+		change.Reason = Reason{Code: "release_guard_rejected_after_rollout", Text: "It was rolled out, and Release Guard rejected it during the watch window.", Detail: watchReasons}
+		change.UndoneAt, change.DecidedAt = watched, watched
+		switch {
+		case facts.Undone != nil:
+			stamp := facts.Undone.CreatedAt.UTC()
+			change.Standing, change.UndoneAt, change.DecidedAt = StandingRolledBack, &stamp, &stamp
+			change.Reason.Text += " Someone rolled it back afterwards."
+			if recorded := strings.TrimSpace(facts.Undone.Reason); recorded != "" {
+				change.Reason.Detail = append(change.Reason.Detail, "Recorded reason of the rollback: "+sentence(recorded))
+			}
+		case serves:
+			change.Standing = StandingRollbackPending
+			change.Reason.Text += " No rollback is recorded, and it still serves."
+		case followed() == StandingDeploymentDeleted:
+			change.Standing = StandingDeploymentDeleted
+			change.Reason.Text += " No rollback is recorded; its deployment was deleted afterwards."
+		case followed() == StandingReplaced:
+			change.Standing = StandingReplaced
+			change.Reason.Text += " No rollback is recorded; a later rollout replaced it."
+		}
+		switch facts.PromoteErrorCode {
+		case "":
+		case "automatic_rollback_failed":
+			change.Reason.Detail = append(change.Reason.Detail, "The automatic rollback failed.")
+		default:
+			change.Reason.Detail = append(change.Reason.Detail, "The rollout's operation ended with: "+codeWords(facts.PromoteErrorCode)+".")
+		}
 	case facts.Undone != nil:
 		stamp := facts.Undone.CreatedAt.UTC()
 		change.Outcome, change.Standing, change.UndoneAt, change.DecidedAt = OutcomeRefused, StandingRolledBack, &stamp, &stamp
@@ -535,23 +717,24 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool) {
 		if recorded := strings.TrimSpace(facts.Undone.Reason); recorded != "" {
 			change.Reason.Detail = []string{"Recorded reason: " + sentence(recorded)}
 		}
-	case serves && watch == "failed":
-		change.Outcome, change.Standing = OutcomeRefused, StandingRollbackPending
-		change.Reason = Reason{Code: "release_guard_rejected_after_rollout", Text: "It was rolled out, and Release Guard rejected it during the watch window. No rollback is recorded yet.", Detail: watchReasons}
-		change.UndoneAt, change.DecidedAt = watched, watched
 	case facts.Evaluation == nil:
-		// A rollout requires Release Guard's acceptance. Without the
-		// evaluation, what it accepted cannot be read.
+		// Release Guard judges every revision before a guarded rollout.
+		// Without any evaluation, nothing it found can be read.
 		change.Outcome = OutcomeNotKnown
 		change.Reason = Reason{Code: "release_guard_evaluation_missing", Text: "It was rolled out, and no Release Guard evaluation of it could be read."}
+	case serves && watch == "observing" && !facts.Monitor.Deadline.IsZero() && now.After(facts.Monitor.Deadline):
+		// The watch only moves while the rollout's operation runs. Past its
+		// deadline with no result, nothing says whether the revision held.
+		change.Outcome, change.Standing = OutcomeNotKnown, StandingServing
+		change.Reason = Reason{Code: "release_guard_watch_overdue", Text: "It was rolled out and serves. Release Guard's watch passed its deadline with no recorded result, so whether it held is not known."}
 	case serves && watch == "observing":
 		change.Outcome, change.Standing = OutcomeKept, StandingWatching
 		change.Reason = Reason{Code: "rolled_out", Text: "It was rolled out and serves. Release Guard's watch window is still open.", Detail: guardReasons}
 	case serves:
 		change.Outcome, change.Standing = OutcomeKept, StandingServing
 		change.Reason = Reason{Code: "rolled_out", Text: "It was rolled out and serves.", Detail: guardReasons}
-		if watch == "rolled_back" {
-			change.Reason.Detail = append([]string{"Release Guard rolled it back once, and it was put back into service afterwards."}, change.Reason.Detail...)
+		if watch == "rolled_back" || watch == "failed" {
+			change.Reason.Detail = append([]string{"Release Guard took it out of service once, and it was put back into service afterwards."}, change.Reason.Detail...)
 		}
 	case revision.Status == "active":
 		change.Outcome, change.Standing = OutcomeKept, StandingDeploymentDeleted
@@ -563,13 +746,28 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool) {
 		change.Outcome = OutcomeNotKnown
 		change.Reason = Reason{Code: "revision_state_" + revision.Status, Text: "A rollout of this revision was recorded, and its recorded state is “" + revision.Status + "”, so whether it serves is not known."}
 	}
+	// A kept revision whose latest evaluation did not accept it says so. A
+	// rollback restores a revision without asking Release Guard again, so a
+	// revision can serve on an evaluation that rejected it.
+	if change.Outcome == OutcomeKept && decision != "ACCEPT" && watch != "observing" {
+		rollout.WithoutAcceptance = true
+		verb := "serves"
+		if change.Standing != StandingServing {
+			verb = "served"
+		}
+		words := "Release Guard's latest evaluation rejected it; it " + verb + " without Release Guard's acceptance."
+		if decision != "REJECT" {
+			words = "Release Guard's latest evaluation did not accept it (it had too little evidence to decide); it " + verb + " without Release Guard's acceptance."
+		}
+		change.Reason.Detail = append([]string{words}, change.Reason.Detail...)
+	}
 	if change.Standing != "" {
 		change.StandingBasis = BasisRolloutRecords
 	}
 }
 
-// rolloutChanges turns the rollout decisions of the window that no run's
-// setup owns into changes, one per revision.
+// rolloutChanges turns the rollout decisions of the window that no run owns
+// into changes, one per revision.
 func rolloutChanges(records Records, claimed map[string]bool) []Change {
 	var order []string
 	latest := map[string]domain.RolloutEvent{}
@@ -586,7 +784,8 @@ func rolloutChanges(records Records, claimed map[string]bool) []Change {
 	for _, id := range order {
 		event := latest[id]
 		stamp := event.CreatedAt.UTC()
-		change := Change{ID: "rollout:" + event.DeploymentName + "/" + id, Kind: KindRollout, Endpoint: event.DeploymentName, Label: event.DeploymentName + " revision", Evidence: []Evidence{}}
+		endpoint, deployment, bound := place(records, event.DeploymentName)
+		change := Change{ID: "rollout:" + event.DeploymentName + "/" + id, Kind: KindRollout, Endpoint: endpoint, Deployment: deployment, endpoints: bound, Label: event.DeploymentName + " revision", Evidence: []Evidence{}}
 		facts, found := records.Rollouts[id]
 		if !found {
 			change.Outcome, change.DecidedAt = OutcomeNotKnown, &stamp
@@ -598,7 +797,7 @@ func rolloutChanges(records Records, claimed map[string]bool) []Change {
 		}
 		revision := facts.Revision
 		change.Label = fmt.Sprintf("%s revision %d", facts.DeploymentName, revision.Number)
-		change.Endpoint, change.Model = facts.DeploymentName, revisionModel(revision)
+		change.Model = revisionModel(revision)
 		if revision.Status == "rejected" {
 			change.Rollout = &Rollout{Deployment: facts.DeploymentName, RevisionID: revision.ID, RevisionNumber: revision.Number}
 			change.Outcome, change.DecidedAt = OutcomeRefused, revision.CompletedAt
@@ -621,7 +820,7 @@ func rolloutChanges(records Records, claimed map[string]bool) []Change {
 				change.RolledOutAt = &stamp
 			}
 			change.DecidedAt = change.RolledOutAt
-			applyRevision(&change, facts, records.ManagedCompute)
+			applyRevision(&change, facts, records.ManagedCompute, records.Now)
 		}
 		change.OutcomeText, change.StandingText = outcomeWords[change.Outcome], standingWords[change.Standing]
 		changes = append(changes, change)
@@ -667,11 +866,13 @@ func guardMessages(managed bool, metrics, reasons string) []string {
 
 // measured carries the run report's comparison of one setup with the current
 // setup, with its caveats. It is nil for a setup that was never measured.
-func measured(result optimizationreport.CandidateResult, report optimizationreport.Report, candidate domain.OptimizationCandidateRun, baseline bool) *Measured {
+// rankedOn names what the run ranked on when that is not the compared
+// metric.
+func measured(result optimizationreport.CandidateResult, report optimizationreport.Report, candidate domain.OptimizationCandidateRun, baseline bool, rankedOn string) *Measured {
 	if candidate.BenchmarkID == "" {
 		return nil
 	}
-	out := &Measured{Metric: report.ObjectiveMetric, Decision: optimizationreport.DecisionUnknown, Basis: optimizationreport.BasisUnknown, Confirmation: "not_applicable", Caveats: []string{}}
+	out := &Measured{Metric: report.ObjectiveMetric, Decision: optimizationreport.DecisionUnknown, Basis: optimizationreport.BasisUnknown, Confirmation: "not_applicable", Caveats: []string{}, RankedOn: rankedOn, ComparesRankingMetric: rankedOn == ""}
 	out.Hardware, out.HardwareClass = optimizationreport.DeclaredAccelerator(candidate)
 	out.StandIn = report.SimulatedAccelerator || out.HardwareClass == optimizationreport.AcceleratorSimulated
 	if out.StandIn {
@@ -696,6 +897,9 @@ func measured(result optimizationreport.CandidateResult, report optimizationrepo
 	out.Metric, out.ChangePercent, out.NoiseFloorPercent, out.Decision = comparison.Metric, &change, &floor, comparison.Decision
 	out.Basis = optimizationreport.BasisInterleaved
 	out.Caveats = append(out.Caveats, "Each setup ran on its own server, in the same window.")
+	if rankedOn != "" {
+		out.Caveats = append(out.Caveats, "The run ranked its setups on "+rankedOn+", not on this number alone, so this comparison does not by itself say why the run chose or refused the setup.")
+	}
 	if comparison.Decision != optimizationreport.DecisionImproved {
 		return out
 	}
@@ -720,7 +924,7 @@ func answers(result optimizationreport.CandidateResult) *Answers {
 	if check == nil {
 		return nil
 	}
-	return &Answers{Verdict: check.Verdict, Source: check.Source, Reason: check.Reason}
+	return &Answers{Verdict: check.Verdict, VerdictText: answerWords[check.Verdict], Source: check.Source, Reason: check.Reason}
 }
 
 func appendEvidence(list []Evidence, item Evidence) []Evidence {

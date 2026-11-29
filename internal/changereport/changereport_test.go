@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/lab"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/pricewithheld"
@@ -515,6 +517,7 @@ func TestRolloutsOutsideARun(t *testing.T) {
 	}
 
 	// Narrowed to one endpoint.
+	store.endpoint("old-bot")
 	narrowed := load(t, store, Request{Endpoint: "old-bot"})
 	if len(narrowed.Changes) != 1 || narrowed.Changes[0].ID != "rollout:old-bot/rev-gone" || narrowed.Window.Endpoint != "old-bot" {
 		t.Fatalf("narrowed report = %+v", narrowed.Changes)
@@ -838,14 +841,309 @@ func TestRequestWindow(t *testing.T) {
 	}
 }
 
-func TestTruncatedWindowSaysSo(t *testing.T) {
-	store := newStore(t)
+// A window that holds more than one report reads is cut at one moment for
+// every kind of change, and the report says so first.
+func TestTruncatedWindowSaysSoAndCutsEveryKindAtOneMoment(t *testing.T) {
+	var runs []run
+	for index := 0; index < MaxRuns+50; index++ {
+		updated := 1 + float64(index)*0.01
+		runs = append(runs, run{id: fmt.Sprintf("run-%03d", index), intent: evolve, state: optimizationcampaign.CampaignRejected, deployment: "support-bot", updated: updated, setups: []setup{
+			control(), {id: "worse", state: optimizationcampaign.CandidateRejected, failure: optimizationcampaign.FailureRegressed, entered: map[string]float64{"rejected": updated + 0.001}, measured: against(-0.08, 0.02, optimizationcampaign.DecisionRegressed)},
+		}})
+	}
+	// An older run whose setup was rolled out and still serves. Its rollout
+	// decision is in the window, so it would come back through that
+	// decision if the cut applied to runs only.
+	runs = append(runs, run{id: "run-old", intent: evolve, state: optimizationcampaign.CampaignPromoted, deployment: "support-bot", updated: 20, setups: []setup{
+		control(), {id: "winner", state: optimizationcampaign.CandidatePromoted, entered: map[string]float64{"guard_passed": 21, "promoted": 20}, revision: "rev-old", measured: against(0.12, 0.02, optimizationcampaign.DecisionImproved)},
+	}})
+	store := newStore(t, runs...)
+	rollout := store.revision("rev-old", "active", 9, 20)
+	rollout.Evaluation = accepted("rev-old")
+	store.rollouts["rev-old"] = rollout
+	store.events = []domain.RolloutEvent{{ID: "e-old", DeploymentName: "support-bot", Type: domain.RolloutEventPromoted, RevisionID: "rev-old", CreatedAt: hoursAgo(20)}}
+
+	report := load(t, store, Request{})
+	if !report.Truncated || report.Window.CoveredSince == nil {
+		t.Fatalf("truncated = %v, covered since = %v", report.Truncated, report.Window.CoveredSince)
+	}
+	// The cut is the last change of the first run that did not fit.
+	if cutoff := hoursAgo(1 + float64(MaxRuns)*0.01); !report.Window.CoveredSince.Equal(cutoff) {
+		t.Fatalf("covered since = %v, want %v", report.Window.CoveredSince, cutoff)
+	}
+	if report.Summary.Tried != MaxRuns || report.Summary.Refused != MaxRuns || report.Summary.Kept != 0 {
+		t.Fatalf("summary = %+v, want the newest %d and nothing older, whatever its kind", report.Summary, MaxRuns)
+	}
+	for _, change := range report.Changes {
+		if !change.DecidedAt.After(*report.Window.CoveredSince) {
+			t.Fatalf("%s was decided at %v, before the cut", change.ID, change.DecidedAt)
+		}
+	}
+	// The headline, and so the CLI's first lines, say the counts are of a part.
+	if !strings.HasPrefix(report.Summary.Headline, "Only the newest part of this window, since ") || !strings.Contains(report.Summary.Headline, "200 tried: 200 refused.") || !strings.HasSuffix(report.Summary.Headline, "Narrow the window to see the rest.") {
+		t.Fatalf("headline = %q", report.Summary.Headline)
+	}
+	if text := Text(report); !strings.Contains(strings.SplitN(text, "\n\n", 3)[1], "Only the newest part of this window") {
+		t.Fatalf("the text does not say so first:\n%.400s", text)
+	}
+	// The runs are read in one batch, not one read each.
+	if store.batchReads != 1 {
+		t.Fatalf("runs were read in %d reads, want one batch", store.batchReads)
+	}
+
+	// A narrower window that holds less than the bound is complete.
+	narrow := load(t, store, Request{Since: hoursAgo(1.5)})
+	if narrow.Truncated || narrow.Window.CoveredSince != nil || narrow.Summary.Tried != 50 || strings.Contains(narrow.Summary.Headline, "newest part") {
+		t.Fatalf("narrow window: truncated=%v summary=%+v", narrow.Truncated, narrow.Summary)
+	}
+
+	// More rollout decisions than one report reads cut the window too.
+	many := newStore(t)
 	for index := 0; index <= MaxEvents; index++ {
-		store.events = append(store.events, domain.RolloutEvent{ID: "e", DeploymentName: "support-bot", Type: domain.RolloutEventPromoted, RevisionID: "rev-same", CreatedAt: hoursAgo(2)})
+		many.events = append(many.events, domain.RolloutEvent{ID: fmt.Sprintf("e-%d", index), DeploymentName: "support-bot", Type: domain.RolloutEventPromoted, RevisionID: fmt.Sprintf("rev-%d", index), CreatedAt: hoursAgo(1 + float64(index)*0.01)})
+	}
+	report = load(t, many, Request{})
+	if !report.Truncated || report.Summary.Tried != MaxEvents || !report.Window.CoveredSince.Equal(hoursAgo(1+float64(MaxEvents)*0.01)) {
+		t.Fatalf("event cut: truncated=%v tried=%d since=%v", report.Truncated, report.Summary.Tried, report.Window.CoveredSince)
+	}
+}
+
+// Release Guard's rejection during the watch is the decision, whatever
+// happened to the revision afterwards.
+func TestARejectionByTheWatchIsRefusedWhateverFollowed(t *testing.T) {
+	store := overnight(t)
+	rollout := store.rollouts["rev-winner"]
+	rollout.Evaluation = &domain.ReleaseGuardEvaluation{ID: "guard-after", CandidateRevisionID: "rev-winner", Decision: "REJECT", ReasonCodesJSON: `[{"code":"error_rate_increase","message":"error rate rose"}]`, MetricsJSON: `{"active":{},"candidate":{}}`}
+	rollout.Monitor = &domain.ReleaseGuardMonitor{ID: "m", PromotedRevisionID: "rev-winner", Status: "failed", EvaluationID: "guard-after", UpdatedAt: hoursAgo(3), Reason: `[{"code":"error_rate_increase","message":"error rate rose"}]`}
+	rollout.PromoteErrorCode = "automatic_rollback_failed"
+	const id = "run:run-1/run-1-winner"
+	for standing, set := range map[string]func(){
+		StandingRollbackPending:   func() { rollout.Revision.Status, rollout.DeploymentDeleted = "active", false },
+		StandingReplaced:          func() { rollout.Revision.Status, rollout.DeploymentDeleted = "superseded", false },
+		StandingDeploymentDeleted: func() { rollout.Revision.Status, rollout.DeploymentDeleted = "active", true },
+	} {
+		set()
+		store.rollouts["rev-winner"] = rollout
+		report := load(t, store, Request{})
+		change := changeByID(t, report, id)
+		detail := strings.Join(change.Reason.Detail, " | ")
+		if change.Outcome != OutcomeRefused || change.Standing != standing || change.Reason.Code != "release_guard_rejected_after_rollout" || report.Summary.Kept != 0 {
+			t.Fatalf("rejected by the watch, then %s = %+v", standing, change)
+		}
+		if !strings.Contains(detail, "Release Guard: Error rate rose.") || !strings.Contains(detail, "The automatic rollback failed.") || !change.DecidedAt.Equal(hoursAgo(3)) {
+			t.Fatalf("rejected by the watch, then %s: detail %q decided %v", standing, detail, change.DecidedAt)
+		}
+	}
+	// Someone rolled it back afterwards: still Release Guard's rejection.
+	rollout.Revision.Status, rollout.DeploymentDeleted = "superseded", false
+	rollout.Undone = &domain.RolloutEvent{Type: domain.RolloutEventRolledBack, RevisionID: "rev-winner", Reason: "rolled back by hand", CreatedAt: hoursAgo(2)}
+	store.rollouts["rev-winner"] = rollout
+	if change := changeByID(t, load(t, store, Request{}), id); change.Outcome != OutcomeRefused || change.Standing != StandingRolledBack || change.Reason.Code != "release_guard_rejected_after_rollout" || !change.UndoneAt.Equal(hoursAgo(2)) {
+		t.Fatalf("rejected by the watch, then rolled back by hand = %+v", change)
+	}
+}
+
+// A watch only moves while the rollout's operation runs. One past its
+// deadline with no result says nothing about whether the revision held.
+func TestAWatchPastItsDeadlineReadsNotKnown(t *testing.T) {
+	store := overnight(t)
+	rollout := store.rollouts["rev-winner"]
+	rollout.Monitor = &domain.ReleaseGuardMonitor{ID: "m", PromotedRevisionID: "rev-winner", Status: "observing", Deadline: hoursAgo(3.5), UpdatedAt: hoursAgo(3.9)}
+	store.rollouts["rev-winner"] = rollout
+	report := load(t, store, Request{})
+	change := changeByID(t, report, "run:run-1/run-1-winner")
+	if change.Outcome != OutcomeNotKnown || change.Reason.Code != "release_guard_watch_overdue" || change.Standing != StandingServing || report.Summary.Kept != 0 {
+		t.Fatalf("stale watch = %+v", change)
+	}
+	if !strings.Contains(change.Reason.Text, "passed its deadline with no recorded result") {
+		t.Fatalf("stale watch reason = %q", change.Reason.Text)
+	}
+	// Before its deadline the watch is open.
+	rollout.Monitor.Deadline = readAt.Add(time.Hour)
+	store.rollouts["rev-winner"] = rollout
+	if change = changeByID(t, load(t, store, Request{}), "run:run-1/run-1-winner"); change.Outcome != OutcomeKept || change.Standing != StandingWatching {
+		t.Fatalf("open watch = %+v", change)
+	}
+}
+
+// A revision that serves on an evaluation that rejected it is kept, because
+// it serves, and the row and the summary say so.
+func TestAKeptRevisionWithoutAcceptanceSaysSo(t *testing.T) {
+	store := newStore(t)
+	rollout := store.revision("rev-7", "active", 7, 3)
+	rollout.Evaluation = &domain.ReleaseGuardEvaluation{ID: "guard-rev-7", CandidateRevisionID: "rev-7", Decision: "REJECT", ReasonCodesJSON: `[{"code":"ttft_regression","message":"p95 time to first token rose"}]`, MetricsJSON: `{"active":{},"candidate":{}}`}
+	store.rollouts["rev-7"] = rollout
+	accepted7 := store.revision("rev-6", "superseded", 6, 9)
+	accepted7.Evaluation = accepted("rev-6")
+	store.rollouts["rev-6"] = accepted7
+	store.events = []domain.RolloutEvent{
+		{ID: "e-7", DeploymentName: "support-bot", Type: domain.RolloutEventPromoted, RevisionID: "rev-7", CreatedAt: hoursAgo(3)},
+		{ID: "e-6", DeploymentName: "support-bot", Type: domain.RolloutEventPromoted, RevisionID: "rev-6", CreatedAt: hoursAgo(9)},
 	}
 	report := load(t, store, Request{})
-	if !report.Truncated || !strings.Contains(Text(report), "Ask for a shorter window") {
-		t.Fatalf("truncated = %v", report.Truncated)
+	change := changeByID(t, report, "rollout:support-bot/rev-7")
+	if change.Outcome != OutcomeKept || change.Standing != StandingServing || !change.Rollout.WithoutAcceptance || change.Rollout.ReleaseGuard != "REJECT" {
+		t.Fatalf("serving on a rejecting evaluation = %+v rollout %+v", change, change.Rollout)
+	}
+	if len(change.Reason.Detail) == 0 || change.Reason.Detail[0] != "Release Guard's latest evaluation rejected it; it serves without Release Guard's acceptance." {
+		t.Fatalf("detail = %v", change.Reason.Detail)
+	}
+	if other := changeByID(t, report, "rollout:support-bot/rev-6"); other.Rollout.WithoutAcceptance {
+		t.Fatalf("an accepted revision is flagged: %+v", other.Rollout)
+	}
+	if report.Summary.Kept != 2 || report.Summary.KeptWithoutAcceptance != 1 || report.Summary.Headline != "2 tried: 2 kept (1 without Release Guard's acceptance)." {
+		t.Fatalf("summary = %+v", report.Summary)
+	}
+	encoded, _ := json.Marshal(report)
+	if !strings.Contains(string(encoded), `"without_acceptance":true`) || !strings.Contains(string(encoded), `"kept_without_acceptance":1`) {
+		t.Fatalf("the response does not carry the fact: %s", encoded)
+	}
+}
+
+// A report narrowed to an endpoint finds the changes recorded on the
+// deployments behind it, and an endpoint that does not exist is an error,
+// never an empty report.
+func TestNarrowingToAnEndpointResolvesItsDeployments(t *testing.T) {
+	store := newStore(t, run{id: "run-e", intent: evolve, state: optimizationcampaign.CampaignRejected, deployment: "support-bot-opt-1a2b3c4d", updated: 2, setups: []setup{
+		control(), {id: "worse", state: optimizationcampaign.CandidateRejected, failure: optimizationcampaign.FailureRegressed, entered: map[string]float64{"rejected": 3}, measured: against(-0.08, 0.02, optimizationcampaign.DecisionRegressed)},
+		{id: "running", state: optimizationcampaign.CandidateMeasuring, entered: map[string]float64{"measuring": 1}},
+	}})
+	// A deployment has an endpoint under its own name beside the one
+	// published on it.
+	store.endpoint("support-bot", "support-bot-opt-1a2b3c4d")
+	store.endpoint("support-bot-opt-1a2b3c4d", "support-bot-opt-1a2b3c4d")
+	store.endpoint("other-bot", "other-bot")
+	rejected := store.revision("rev-8", "rejected", 8, -1)
+	rejected.DeploymentName, rejected.Revision.CompletedAt = "support-bot-opt-1a2b3c4d", at(hoursAgo(2))
+	store.rollouts["rev-8"] = rejected
+	store.events = []domain.RolloutEvent{{ID: "e-8", DeploymentName: "support-bot-opt-1a2b3c4d", Type: domain.RolloutEventRejected, RevisionID: "rev-8", CreatedAt: hoursAgo(2)}}
+
+	for _, name := range []string{"", "support-bot", "support-bot-opt-1a2b3c4d"} {
+		report := load(t, store, Request{Endpoint: name})
+		if report.Summary.Tried != 2 || report.Summary.Refused != 2 || len(report.InProgress) != 1 {
+			t.Fatalf("endpoint %q: summary = %+v, in progress = %d", name, report.Summary, len(report.InProgress))
+		}
+		// The rows show the endpoint, and the deployment they were recorded on.
+		for _, change := range report.Changes {
+			if change.Endpoint != "support-bot" || change.Deployment != "support-bot-opt-1a2b3c4d" {
+				t.Fatalf("endpoint %q: %s is on %q / %q", name, change.ID, change.Endpoint, change.Deployment)
+			}
+		}
+	}
+	if report := load(t, store, Request{Endpoint: "other-bot"}); report.Summary.Tried != 0 || len(report.InProgress) != 0 {
+		t.Fatalf("another endpoint's report = %+v", report.Summary)
+	}
+	for _, name := range []string{"no-such-endpoint", "suport-bot"} {
+		if _, err := Load(context.Background(), store, testTenant, Request{Endpoint: name}, Options{Now: readAt}); !errors.Is(err, ErrEndpointNotFound) {
+			t.Fatalf("endpoint %q: err = %v, want ErrEndpointNotFound", name, err)
+		}
+	}
+}
+
+// A migration moves in steps: a canary is a rollout in progress, and kept
+// starts where the migration ends.
+func TestAMigrationCanaryIsNotKept(t *testing.T) {
+	build := func(baselineKind string) *fakeStore {
+		store := newStore(t, run{id: "run-m", intent: optimizationcampaign.IntentNewEndpoint, state: optimizationcampaign.CampaignPromoted, updated: 2,
+			migration: &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "baseline"},
+			setups: []setup{
+				control(), {id: "open", state: optimizationcampaign.CandidatePromoted, entered: map[string]float64{"qualified": 3, "promoted": 2}, revision: "rev-open", measured: against(0.01, 0.02, optimizationcampaign.DecisionNoMeasurableDifference),
+					quality: &domain.QualityEvidence{ID: "quality-open", TenantID: testTenant, RevisionID: "rev-open", Suite: "graded", Evaluator: "infercrane-graded", Score: 0.97, Passed: true, SampleCount: 200, Source: domain.QualityEvidenceSourceInferCrane}},
+			}})
+		store.verdicts["run-m"] = []domain.MigrationQualityVerdict{{ID: "verdict-1", CampaignID: "run-m", CandidateRunID: "run-m-open", RevisionID: "rev-open", BindingID: "binding-baseline", Verdict: "PASS", MarginPercent: 2}}
+		rollout := store.revision("rev-open", "active", 1, 2)
+		rollout.Revision.DeploymentID = "deployment-open"
+		store.rollouts["rev-open"] = rollout
+		store.endpoints["support-bot"] = domain.ResolvedEndpoint{Bindings: []domain.BackendBinding{{ID: "binding-open", Kind: "deployment", DeploymentID: "deployment-open"}, {ID: "binding-baseline", Kind: baselineKind, DeploymentID: map[string]string{"deployment": "deployment-old"}[baselineKind]}}}
+		return store
+	}
+	plan := func(store *fakeStore, policy string, bindings ...domain.ServingPlanBinding) Change {
+		resolved := store.endpoints["support-bot"]
+		resolved.ActivePlan = domain.ServingPlan{RoutingPolicy: policy, Bindings: bindings}
+		store.endpoints["support-bot"] = resolved
+		return changeByID(t, load(t, store, Request{}), "run:run-m/run-m-open")
+	}
+	open, baseline := "binding-open", "binding-baseline"
+	for _, kind := range []string{"external", "deployment"} {
+		store := build(kind)
+		// The canary: 1 part in 20.
+		change := plan(store, "weighted", domain.ServingPlanBinding{BindingID: open, Weight: 1}, domain.ServingPlanBinding{BindingID: baseline, Weight: 19})
+		if change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingCanary || change.Canary == nil || change.Canary.Weight != 1 || change.Canary.Total != 20 || change.StandingBasis != BasisEndpointPlan {
+			t.Fatalf("%s baseline, canary = %+v canary %+v", kind, change, change.Canary)
+		}
+		if !strings.Contains(change.Reason.Text, "1 of every 20 parts") {
+			t.Fatalf("canary reason = %q", change.Reason.Text)
+		}
+		// Primary, with the baseline as fallback.
+		change = plan(store, "primary-fallback", domain.ServingPlanBinding{BindingID: open, Priority: 0}, domain.ServingPlanBinding{BindingID: baseline, Priority: 1})
+		if kind == "external" && (change.Outcome != OutcomeKept || change.Standing != StandingServing) {
+			t.Fatalf("primary beside a closed API = %+v", change)
+		}
+		if kind == "deployment" && (change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRollingOut || change.Reason.Code != "migration_not_finished") {
+			t.Fatalf("primary beside the open model it replaces = %+v", change)
+		}
+		// Finished: it takes all of the traffic.
+		if change = plan(store, "manual", domain.ServingPlanBinding{BindingID: open}); change.Outcome != OutcomeKept || change.Standing != StandingServing {
+			t.Fatalf("%s baseline, finished = %+v", kind, change)
+		}
+		// Rolled back to the baseline.
+		if change = plan(store, "manual", domain.ServingPlanBinding{BindingID: baseline}); change.Outcome != OutcomeNotKnown || change.Standing != StandingNotServing {
+			t.Fatalf("%s baseline, rolled back = %+v", kind, change)
+		}
+	}
+}
+
+// A migration setup the run rejected for its answers is refused only on a
+// recorded BLOCK verdict.
+func TestAMigrationQualityRejectionNeedsABlockVerdict(t *testing.T) {
+	store := newStore(t, run{id: "run-m", intent: optimizationcampaign.IntentNewEndpoint, state: optimizationcampaign.CampaignRejected, updated: 2,
+		migration: &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "openai"},
+		setups: []setup{
+			control(), {id: "open", state: optimizationcampaign.CandidateRejected, failure: optimizationcampaign.FailureQualityRejected, entered: map[string]float64{"rejected": 3}, revision: "rev-open", measured: against(0.01, 0.02, optimizationcampaign.DecisionNoMeasurableDifference),
+				quality: &domain.QualityEvidence{ID: "quality-open", TenantID: testTenant, RevisionID: "rev-open", Suite: "graded", Evaluator: "infercrane-graded", Score: 0.97, Passed: true, SampleCount: 200, Source: domain.QualityEvidenceSourceInferCrane}},
+		}})
+	for verdict, want := range map[string]string{"": OutcomeNotKnown, "UNKNOWN": OutcomeNotKnown, "PASS": OutcomeNotKnown, "BLOCK": OutcomeRefused} {
+		store.verdicts["run-m"] = nil
+		if verdict != "" {
+			store.verdicts["run-m"] = []domain.MigrationQualityVerdict{{ID: "v", CampaignID: "run-m", CandidateRunID: "run-m-open", RevisionID: "rev-open", Verdict: verdict, Code: "quality_bootstrap_regression", MarginPercent: 2}}
+		}
+		change := changeByID(t, load(t, store, Request{}), "run:run-m/run-m-open")
+		if change.Outcome != want {
+			t.Fatalf("verdict %q: outcome = %s (%s), want %s", verdict, change.Outcome, change.Reason.Text, want)
+		}
+		if want == OutcomeNotKnown && (change.Reason.Code != "migration_verdict_unknown" || strings.Contains(change.Reason.Text, "changed too much")) {
+			t.Fatalf("verdict %q: reason = %+v", verdict, change.Reason)
+		}
+		if want == OutcomeRefused && change.Reason.Code != optimizationcampaign.FailureQualityRejected {
+			t.Fatalf("verdict %q: reason = %+v", verdict, change.Reason)
+		}
+	}
+}
+
+// A run for cost efficiency ranks on throughput per hourly cost. The row's
+// number is raw throughput, so it says what it is and never "worse".
+func TestTheComparisonNamesWhatTheRunRankedOn(t *testing.T) {
+	store := overnight(t)
+	campaign := store.campaigns["run-1"]
+	campaign.Objective = lab.ObjectiveCostEfficiency
+	var proposal optimizer.Proposal
+	_ = json.Unmarshal([]byte(campaign.ProposalJSON), &proposal)
+	proposal.Input.Objective = lab.ObjectiveCostEfficiency
+	encoded, _ := json.Marshal(proposal)
+	campaign.ProposalJSON = string(encoded)
+	store.campaigns["run-1"] = campaign
+	report := load(t, store, Request{})
+	worse := changeByID(t, report, "run:run-1/run-1-worse").Measured
+	if worse.ComparesRankingMetric || worse.RankedOn == "" || !strings.Contains(strings.Join(worse.Caveats, " "), "The run ranked its setups on "+worse.RankedOn) {
+		t.Fatalf("cost-efficiency measured = %+v", worse)
+	}
+	if text := MeasuredText(*worse); strings.Contains(text, "(worse)") || strings.Contains(text, "(better)") || !strings.Contains(text, "throughput changed -8.0% against a 2.0% noise floor.") {
+		t.Fatalf("cost-efficiency text = %s", text)
+	}
+	// A run that ranks on the compared metric says better or worse.
+	plain := changeByID(t, load(t, overnight(t), Request{}), "run:run-1/run-1-worse").Measured
+	if !plain.ComparesRankingMetric || plain.RankedOn != "" || !strings.Contains(MeasuredText(*plain), "(worse)") {
+		t.Fatalf("throughput measured = %+v", plain)
 	}
 }
 
@@ -892,11 +1190,11 @@ func TestWordingRules(t *testing.T) {
 	}
 	// The headline is counts in words: no percentage and no amount.
 	for _, summary := range []Summary{{Tried: 3, Kept: 1, Refused: 1, NotKnown: 1}, {Tried: 1, ProvenNotRolledOut: 1, InProgress: 2}, {}} {
-		if text := headline(summary); strings.ContainsAny(text, "%$") {
+		if text := headline(summary, nil); strings.ContainsAny(text, "%$") {
 			t.Fatalf("headline %q", text)
 		}
 	}
-	if got := headline(Summary{Tried: 3, Kept: 1, Refused: 1, NotKnown: 1}); got != "3 tried: 1 kept, 1 refused, 1 not known." {
+	if got := headline(Summary{Tried: 3, Kept: 1, Refused: 1, NotKnown: 1}, nil); got != "3 tried: 1 kept, 1 refused, 1 not known." {
 		t.Fatalf("headline = %q", got)
 	}
 }

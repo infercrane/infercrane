@@ -1072,6 +1072,10 @@ type RevisionRollout struct {
 	Evaluation        *ReleaseGuardEvaluation
 	Monitor           *ReleaseGuardMonitor
 	Undone            *RolloutEvent
+	// PromoteErrorCode is the error code of the operation that rolled the
+	// revision out, when Release Guard's watch rejected the revision and
+	// that operation failed. A failed automatic rollback is recorded there.
+	PromoteErrorCode string
 }
 
 type RouterGeneration struct {

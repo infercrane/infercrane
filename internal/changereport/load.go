@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,11 +19,13 @@ import (
 // method filters by tenant, and none writes.
 type Store interface {
 	optimizationreport.Store
-	OptimizationCampaignIDsUpdatedBetween(context.Context, string, time.Time, time.Time, int) ([]string, error)
-	OptimizationCampaignIDsByRevisionIDs(context.Context, string, []string) ([]string, error)
+	OptimizationCampaignUpdatesBetween(context.Context, string, time.Time, time.Time, int) ([]domain.OptimizationCampaign, error)
+	OptimizationCampaignsByIDs(context.Context, string, []string) (map[string]domain.OptimizationCampaign, error)
+	OptimizationCampaignsOfRevisions(context.Context, string, []string, []string) (map[string]string, error)
 	RolloutEventsBetween(context.Context, string, time.Time, time.Time, int) ([]domain.RolloutEvent, error)
 	RevisionRollouts(context.Context, string, []string) (map[string]domain.RevisionRollout, error)
 	ResolveEndpointForTenant(context.Context, string, string) (domain.ResolvedEndpoint, error)
+	DeploymentEndpoints(context.Context, string, []string) (map[string][]string, error)
 	OptimizationActivations(context.Context, string, []string) ([]domain.Operation, error)
 }
 
@@ -77,7 +80,7 @@ func (r Request) Window(now time.Time) (Window, error) {
 	case window.Until.Sub(window.Since) > MaxWindow:
 		return Window{}, fmt.Errorf("%w: the window can be at most 31 days", ErrInvalidRequest)
 	case len(window.Endpoint) > 253 || strings.ContainsAny(window.Endpoint, "\x00\r\n\t /"):
-		return Window{}, fmt.Errorf("%w: endpoint must be one endpoint or deployment name", ErrInvalidRequest)
+		return Window{}, fmt.Errorf("%w: endpoint must be one endpoint name", ErrInvalidRequest)
 	}
 	return window, nil
 }
@@ -85,7 +88,8 @@ func (r Request) Window(now time.Time) (Window, error) {
 // Load reads what was recorded about the changes of the window and assembles
 // the report. A record that is missing is not an error: the change that
 // needs it reads not known. A read that fails is an error: the report is
-// never assembled from part of the records.
+// never assembled from part of the records. ErrEndpointNotFound means the
+// request names an endpoint the tenant does not have.
 func Load(ctx context.Context, store Store, tenant string, request Request, options Options) (Report, error) {
 	now := options.Now
 	if now.IsZero() {
@@ -95,55 +99,85 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 	if err != nil {
 		return Report{}, err
 	}
-	records := Records{Window: window, Now: now.UTC(), ManagedCompute: options.ManagedCompute, Rollouts: map[string]domain.RevisionRollout{}, Endpoints: map[string]EndpointRecord{}, Activations: map[string]Activation{}}
+	if window.Endpoint != "" {
+		// A name that is no endpoint must not read as a quiet window.
+		if _, err = store.ResolveEndpointForTenant(ctx, tenant, window.Endpoint); errors.Is(err, domain.ErrNotFound) {
+			return Report{}, ErrEndpointNotFound
+		} else if err != nil {
+			return Report{}, fmt.Errorf("read the endpoint: %w", err)
+		}
+	}
+	records := Records{Window: window, Now: now.UTC(), ManagedCompute: options.ManagedCompute, Rollouts: map[string]domain.RevisionRollout{}, Endpoints: map[string]EndpointRecord{}, Activations: map[string]Activation{}, DeploymentEndpoints: map[string][]string{}}
 
-	runIDs, err := store.OptimizationCampaignIDsUpdatedBetween(ctx, tenant, window.Since, window.Until, MaxRuns+1)
+	updates, err := store.OptimizationCampaignUpdatesBetween(ctx, tenant, window.Since, window.Until, MaxRuns+1)
 	if err != nil {
 		return Report{}, fmt.Errorf("read the window's optimization runs: %w", err)
 	}
-	if len(runIDs) > MaxRuns {
-		runIDs, records.Truncated = runIDs[:MaxRuns], true
-	}
-	if records.Events, err = store.RolloutEventsBetween(ctx, tenant, window.Since, window.Until, MaxEvents+1); err != nil {
+	events, err := store.RolloutEventsBetween(ctx, tenant, window.Since, window.Until, MaxEvents+1)
+	if err != nil {
 		return Report{}, fmt.Errorf("read the window's rollout decisions: %w", err)
 	}
-	if len(records.Events) > MaxEvents {
-		records.Events, records.Truncated = records.Events[:MaxEvents], true
+	// A rollout decision on a revision that a run measured belongs to that
+	// run, even when the run itself finished before the window.
+	var eventDeployments, eventRevisions []string
+	for _, event := range events {
+		eventDeployments, eventRevisions = append(eventDeployments, event.DeploymentName), append(eventRevisions, event.RevisionID)
 	}
-	// A rollout decision on a revision that a run's setup was rolled out as
-	// belongs to that setup, even when the run itself finished before the
-	// window.
-	var revisionIDs []string
-	for _, event := range records.Events {
-		revisionIDs = append(revisionIDs, event.RevisionID)
+	owners := map[string]string{}
+	for _, batch := range batches(eventRevisions, 500) {
+		found, readErr := store.OptimizationCampaignsOfRevisions(ctx, tenant, unique(eventDeployments), batch)
+		if readErr != nil {
+			return Report{}, fmt.Errorf("read the runs behind the window's rollouts: %w", readErr)
+		}
+		for revision, campaign := range found {
+			owners[revision] = campaign
+		}
 	}
-	owners, err := store.OptimizationCampaignIDsByRevisionIDs(ctx, tenant, revisionIDs)
-	if err != nil {
-		return Report{}, fmt.Errorf("read the runs behind the window's rollouts: %w", err)
-	}
-	seen := map[string]bool{}
-	for _, id := range append(runIDs, owners...) {
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		run, found, runErr := loadRun(ctx, store, tenant, id, options)
-		if runErr != nil {
-			return Report{}, runErr
-		}
-		if found {
-			records.Runs = append(records.Runs, run)
-		}
+	runIDs, taken, cutoff := cut(updates, events, owners)
+	records.Events = taken
+	if !cutoff.IsZero() {
+		records.Truncated, records.CoveredAfter = true, cutoff.UTC()
 	}
 
+	campaigns, err := store.OptimizationCampaignsByIDs(ctx, tenant, runIDs)
+	if err != nil {
+		return Report{}, fmt.Errorf("read the window's optimization runs: %w", err)
+	}
+	var started []domain.OptimizationCampaign
+	for _, id := range runIDs {
+		// Nothing was tried in a run that has not been approved.
+		if campaign, found := campaigns[id]; found && campaign.State != optimizationcampaign.CampaignAwaitingApproval {
+			started = append(started, campaign)
+		}
+	}
+	rows, err := evidenceRows(ctx, store, tenant, started)
+	if err != nil {
+		return Report{}, err
+	}
+	revisionIDs := append([]string(nil), eventRevisions...)
+	deployments := append([]string(nil), eventDeployments...)
 	endpoints := map[string]bool{}
 	var loaded []string
-	for _, run := range records.Runs {
-		loaded = append(loaded, run.Campaign.ID)
+	for _, campaign := range started {
+		run := RunRecords{Campaign: campaign, Benchmarks: map[string]bool{}}
+		if run.Report, err = optimizationreport.LoadCampaign(ctx, store, tenant, campaign, rows, optimizationreport.Options{ManagedCompute: options.ManagedCompute}); err != nil {
+			return Report{}, fmt.Errorf("read the report of optimization run %s: %w", campaign.ID, err)
+		}
+		if optimizationcampaign.IsMigration(campaign) {
+			// Verdicts that cannot be read are not an error: the setups they
+			// judge read not known, as every reader of them does.
+			run.Verdicts = optimizationreport.LoadMigrationVerdicts(ctx, store, tenant, campaign)
+		}
 		var proposal optimizer.Proposal
-		_ = json.Unmarshal([]byte(run.Campaign.ProposalJSON), &proposal)
-		onDeployment := run.Campaign.Intent == optimizationcampaign.IntentEvolveEndpoint && run.Campaign.TargetDeployment != ""
-		for _, candidate := range run.Campaign.Candidates {
+		_ = json.Unmarshal([]byte(campaign.ProposalJSON), &proposal)
+		onDeployment := campaign.Intent == optimizationcampaign.IntentEvolveEndpoint && campaign.TargetDeployment != ""
+		if onDeployment {
+			deployments = append(deployments, campaign.TargetDeployment)
+		}
+		for _, candidate := range campaign.Candidates {
+			if _, found := rows.Benchmarks[candidate.BenchmarkID]; found {
+				run.Benchmarks[candidate.BenchmarkID] = true
+			}
 			// A setup measured as a revision of the deployment it improves is
 			// read from that revision's records whatever the run says of it:
 			// the run records a rollout only after Release Guard's watch.
@@ -155,15 +189,17 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 				continue
 			}
 			revisionIDs = append(revisionIDs, candidate.RevisionID)
-			if run.Campaign.AgentID != "" {
+			if campaign.AgentID != "" {
 				continue
 			}
-			name := runEndpoint(run.Campaign, proposal)
+			name := runEndpoint(campaign, proposal)
 			if name == "" {
 				name = draftName(candidate)
 			}
 			endpoints[name] = true
 		}
+		loaded = append(loaded, campaign.ID)
+		records.Runs = append(records.Runs, run)
 	}
 	for _, batch := range batches(revisionIDs, 500) {
 		rollouts, readErr := store.RevisionRollouts(ctx, tenant, batch)
@@ -172,6 +208,15 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 		}
 		for id, rollout := range rollouts {
 			records.Rollouts[id] = rollout
+		}
+	}
+	for _, batch := range batches(deployments, 500) {
+		found, readErr := store.DeploymentEndpoints(ctx, tenant, batch)
+		if readErr != nil {
+			return Report{}, fmt.Errorf("read the endpoints of the window's deployments: %w", readErr)
+		}
+		for deployment, names := range found {
+			records.DeploymentEndpoints[deployment] = names
 		}
 	}
 	for name := range endpoints {
@@ -195,55 +240,116 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 		}
 		// Newest first: the first operation seen for a setup is its latest.
 		for _, operation := range operations {
-			var request optimizationcampaign.ActivateRequest
-			if json.Unmarshal([]byte(operation.RequestJSON), &request) != nil || request.CandidateID == "" {
+			var activate optimizationcampaign.ActivateRequest
+			if json.Unmarshal([]byte(operation.RequestJSON), &activate) != nil || activate.CandidateID == "" {
 				continue
 			}
-			if _, seen := records.Activations[request.CandidateID]; !seen {
-				records.Activations[request.CandidateID] = Activation{Status: operation.Status, ErrorCode: operation.ErrorCode}
+			if _, seen := records.Activations[activate.CandidateID]; !seen {
+				records.Activations[activate.CandidateID] = Activation{Status: operation.Status, ErrorCode: operation.ErrorCode}
 			}
 		}
 	}
 	return Assemble(records), nil
 }
 
-// loadRun reads one run, its report, and which of its evidence records
-// exist. found is false when the run no longer exists.
-func loadRun(ctx context.Context, store Store, tenant, id string, options Options) (RunRecords, bool, error) {
-	campaign, err := store.OptimizationCampaign(ctx, tenant, id)
-	if errors.Is(err, domain.ErrNotFound) {
-		return RunRecords{}, false, nil
+// cut applies the one bound on what a report loads, and the one rule for
+// what is left out when the window holds more. Runs (by their last change)
+// and rollout decisions (by their time) are walked together, newest first,
+// until MaxRuns runs or MaxEvents decisions are in hand; a run behind a
+// rollout decision counts as a run. The walk stops at the first item that
+// does not fit, and that item's time is the cutoff: the report then covers
+// exactly the changes decided after it, whichever kind they are.
+func cut(updates []domain.OptimizationCampaign, events []domain.RolloutEvent, owners map[string]string) (runIDs []string, taken []domain.RolloutEvent, cutoff time.Time) {
+	type item struct {
+		at    time.Time
+		run   string
+		event *domain.RolloutEvent
+		// beyond marks the first run or decision past what was read: older
+		// ones exist and were not read.
+		beyond bool
 	}
-	if err != nil {
-		return RunRecords{}, false, fmt.Errorf("read optimization run %s: %w", id, err)
+	var items []item
+	for index, update := range updates {
+		items = append(items, item{at: update.UpdatedAt, run: update.ID, beyond: index >= MaxRuns})
 	}
-	run := RunRecords{Campaign: campaign, Benchmarks: map[string]bool{}}
-	if campaign.State == optimizationcampaign.CampaignAwaitingApproval {
-		// Nothing was tried: the run has not been approved.
-		return run, false, nil
+	for index := range events {
+		items = append(items, item{at: events[index].CreatedAt, event: &events[index], beyond: index >= MaxEvents})
 	}
-	if run.Report, err = optimizationreport.Load(ctx, store, tenant, id, optimizationreport.Options{ManagedCompute: options.ManagedCompute}); errors.Is(err, domain.ErrNotFound) {
-		return RunRecords{}, false, nil
-	} else if err != nil {
-		return RunRecords{}, false, fmt.Errorf("read the report of optimization run %s: %w", id, err)
+	sort.SliceStable(items, func(i, j int) bool { return items[i].at.After(items[j].at) })
+	have := map[string]bool{}
+	fits := func(run string) bool { return run == "" || have[run] || len(have) < MaxRuns }
+	add := func(run string) {
+		if run != "" && !have[run] {
+			have[run] = true
+			runIDs = append(runIDs, run)
+		}
 	}
-	var benchmarkIDs []string
-	for _, candidate := range campaign.Candidates {
-		benchmarkIDs = append(benchmarkIDs, candidate.BenchmarkID)
+	for _, current := range items {
+		owner := current.run
+		if current.event != nil {
+			owner = owners[current.event.RevisionID]
+		}
+		if current.beyond || !fits(owner) || (current.event != nil && len(taken) >= MaxEvents) {
+			return runIDs, taken, current.at
+		}
+		add(owner)
+		if current.event != nil {
+			taken = append(taken, *current.event)
+		}
 	}
-	benchmarks, err := store.BenchmarksByIDs(ctx, tenant, benchmarkIDs)
-	if err != nil {
-		return RunRecords{}, false, fmt.Errorf("read the measurements of optimization run %s: %w", id, err)
+	return runIDs, taken, time.Time{}
+}
+
+// evidenceRows reads, in one batch per kind, the evidence rows the setups of
+// the given runs name, for the run reports to look up by ID.
+func evidenceRows(ctx context.Context, store Store, tenant string, campaigns []domain.OptimizationCampaign) (optimizationreport.Records, error) {
+	rows := optimizationreport.Records{Benchmarks: map[string]domain.BenchmarkResult{}, Quality: map[string]domain.QualityEvidence{}, ReleaseGuard: map[string]domain.ReleaseGuardEvaluation{}, Rankings: map[string]domain.LabEvaluation{}}
+	var benchmarkIDs, qualityIDs, guardIDs, rankingIDs []string
+	for _, campaign := range campaigns {
+		for _, candidate := range campaign.Candidates {
+			benchmarkIDs = append(benchmarkIDs, candidate.BenchmarkID)
+			qualityIDs = append(qualityIDs, candidate.QualityEvidenceID)
+			guardIDs = append(guardIDs, candidate.ReleaseGuardEvaluationID)
+			rankingIDs = append(rankingIDs, candidate.LabEvaluationID)
+		}
 	}
-	for benchmarkID := range benchmarks {
-		run.Benchmarks[benchmarkID] = true
+	for _, batch := range batches(benchmarkIDs, 500) {
+		found, err := store.BenchmarksByIDs(ctx, tenant, batch)
+		if err != nil {
+			return rows, fmt.Errorf("read the runs' measurements: %w", err)
+		}
+		for id, row := range found {
+			rows.Benchmarks[id] = row
+		}
 	}
-	if optimizationcampaign.IsMigration(campaign) {
-		// Verdicts that cannot be read are not an error: the setups they
-		// judge read not known, as every reader of them does.
-		run.Verdicts = optimizationreport.LoadMigrationVerdicts(ctx, store, tenant, campaign)
+	for _, batch := range batches(qualityIDs, 500) {
+		found, err := store.QualityEvidenceByIDs(ctx, tenant, batch)
+		if err != nil {
+			return rows, fmt.Errorf("read the runs' answer checks: %w", err)
+		}
+		for id, row := range found {
+			rows.Quality[id] = row
+		}
 	}
-	return run, true, nil
+	for _, batch := range batches(guardIDs, 500) {
+		found, err := store.ReleaseGuardEvaluationsByIDs(ctx, tenant, batch)
+		if err != nil {
+			return rows, fmt.Errorf("read the runs' Release Guard evaluations: %w", err)
+		}
+		for id, row := range found {
+			rows.ReleaseGuard[id] = row
+		}
+	}
+	for _, batch := range batches(rankingIDs, 500) {
+		found, err := store.LabEvaluationsByIDs(ctx, tenant, batch)
+		if err != nil {
+			return rows, fmt.Errorf("read the runs' rankings: %w", err)
+		}
+		for id, row := range found {
+			rows.Rankings[id] = row
+		}
+	}
+	return rows, nil
 }
 
 // rolledOut reports whether a setup's rows record a rollout.
@@ -257,53 +363,76 @@ func rolledOut(candidate domain.OptimizationCandidateRun) bool {
 	return false
 }
 
-// servingRecord is the deployments an endpoint's active plan sends traffic
-// to: a binding with weight in a weighted plan, the first-priority binding
-// of a primary-fallback plan, and any binding of another plan. A fallback
-// that only takes traffic when the primary fails is not serving.
+// servingRecord reads how an endpoint's active plan routes to each
+// deployment bound in it.
 func servingRecord(resolved domain.ResolvedEndpoint) EndpointRecord {
-	record := EndpointRecord{Found: true, Serving: map[string]bool{}}
+	record := EndpointRecord{Found: true, Routes: map[string]Route{}, BindingKinds: map[string]string{}}
 	plan := resolved.ActivePlan
-	first := -1
+	deploymentOf := map[string]string{}
+	for _, binding := range resolved.Bindings {
+		record.BindingKinds[binding.ID] = binding.Kind
+		deploymentOf[binding.ID] = binding.DeploymentID
+	}
+	first, total := -1, 0
 	for _, binding := range plan.Bindings {
 		if first < 0 || binding.Priority < first {
 			first = binding.Priority
 		}
+		total += binding.Weight
 	}
-	active := map[string]bool{}
 	for _, binding := range plan.Bindings {
+		deployment := deploymentOf[binding.BindingID]
+		if deployment == "" {
+			continue
+		}
+		route := Route{Share: ShareAll}
 		switch plan.RoutingPolicy {
 		case "weighted":
-			active[binding.BindingID] = binding.Weight > 0
+			route.Weight, route.Total = binding.Weight, total
+			switch {
+			case binding.Weight <= 0:
+				route.Share = ShareNone
+			case binding.Weight < total:
+				route.Share = SharePart
+			}
 		case "primary-fallback":
-			active[binding.BindingID] = binding.Priority == first
-		default:
-			active[binding.BindingID] = true
+			if binding.Priority != first {
+				// A fallback takes traffic only when the primary fails.
+				route.Share = ShareNone
+			} else if len(plan.Bindings) > 1 {
+				route.Share = SharePrimary
+			}
 		}
-	}
-	for _, binding := range resolved.Bindings {
-		if active[binding.ID] && binding.DeploymentID != "" {
-			record.Serving[binding.DeploymentID] = true
+		for _, other := range plan.Bindings {
+			if other.BindingID != binding.BindingID && record.BindingKinds[other.BindingID] == "deployment" {
+				route.BesideDeployment = true
+			}
 		}
+		record.Routes[deployment] = route
 	}
 	return record
 }
 
-func batches(ids []string, size int) [][]string {
+func unique(values []string) []string {
 	seen := map[string]bool{}
-	var unique []string
-	for _, id := range ids {
-		if id != "" && !seen[id] {
-			seen[id] = true
-			unique = append(unique, id)
+	var out []string
+	for _, value := range values {
+		if value != "" && !seen[value] {
+			seen[value] = true
+			out = append(out, value)
 		}
 	}
+	return out
+}
+
+func batches(ids []string, size int) [][]string {
+	rest := unique(ids)
 	var out [][]string
-	for len(unique) > size {
-		out, unique = append(out, unique[:size]), unique[size:]
+	for len(rest) > size {
+		out, rest = append(out, rest[:size]), rest[size:]
 	}
-	if len(unique) > 0 {
-		out = append(out, unique)
+	if len(rest) > 0 {
+		out = append(out, rest)
 	}
 	return out
 }

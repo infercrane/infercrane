@@ -14,7 +14,8 @@ import (
 // caller's workspace in a time window, by outcome, with its recorded reason
 // and the records that hold its evidence. It reads recorded state only, and
 // only the caller's workspace. since and until bound the window (the last 24
-// hours by default); endpoint narrows it to one endpoint or deployment.
+// hours by default); endpoint narrows it to one endpoint, and an endpoint
+// the workspace does not have is not found.
 func (a API) changes(w http.ResponseWriter, r *http.Request) {
 	store, ok := a.Store.(changereport.Store)
 	if !ok {
@@ -51,6 +52,11 @@ func (a API) changes(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, changereport.ErrInvalidRequest):
 		writeError(w, http.StatusBadRequest, "invalid_request", changeRequestProblem(err))
+		return
+	case errors.Is(err, changereport.ErrEndpointNotFound):
+		// Never an empty report: a mistyped name must not read as a window
+		// in which nothing was tried.
+		writeError(w, http.StatusNotFound, "not_found", "endpoint was not found")
 		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal", "the change report could not be assembled")
