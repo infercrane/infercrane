@@ -1678,6 +1678,13 @@ def try_switch(campaign: str, endpoint: str, baseline_id: str, verdicts: list[di
             "why": f"{', '.join(sorted({verdict.get('verdict', '?') for verdict in verdicts})) or 'no verdict'}: canary refused for {sum(refused)} of {len(verdicts)} verdicts; endpoint {'stayed on' if stayed else 'LEFT'} the baseline alone"}
 
 
+def migration_labels(labels: dict, candidate_model: str) -> dict:
+    """In a migration the setups serve the candidate model, and "your current setup" is the
+    endpoint's current model, so the candidate's starting point is named by its model."""
+    return {key: value.replace("A copy of your current setup", f"A copy of {candidate_model}'s first setup").replace("Your current setup", candidate_model)
+            for key, value in labels.items()}
+
+
 def run_migration(budget: float, requests_total: int | None, current_model: str, inputs: Path) -> None:
     """The right-size demonstration: the endpoint serves current_model; the migration Proof
     judges the run's model (--model) against it on the demonstration's task set."""
@@ -1722,7 +1729,7 @@ def run_migration(budget: float, requests_total: int | None, current_model: str,
         select_model(candidate_model)
         configure(models.ENGINE.key, models.ACCELERATOR.key, RUN["current_setup"])
         doc = proposal(digest, eval_set, f"{endpoint}/{binding}")
-        labels = {candidate["id"]: CANDIDATES[index][0] for index, candidate in enumerate(doc["candidates"])}
+        labels = migration_labels({candidate["id"]: CANDIDATES[index][0] for index, candidate in enumerate(doc["candidates"])}, candidate_model)
         (STATE_DIR / "proposal.json").write_text(json.dumps(doc, indent=2))
         campaign = campaign_create(doc)
         save({"campaign": campaign, "labels": labels})

@@ -244,5 +244,15 @@ class SwitchTest(unittest.TestCase):
             poc_modal.deployment_binding("chat")
 
 
+
+class LabelsTest(unittest.TestCase):
+    def test_a_migrations_setups_are_named_by_the_candidate_model(self) -> None:
+        # In a migration "your current setup" is the endpoint's current model, not the
+        # candidate's starting point.
+        labels = poc_modal.migration_labels({"a": "Your current setup (the publisher's vLLM command)", "b": "A copy of your current setup (must not win)",
+                                             "c": "One draft token"}, "Qwen/Qwen3-4B")
+        self.assertEqual(labels, {"a": "Qwen/Qwen3-4B (the publisher's vLLM command)", "b": "A copy of Qwen/Qwen3-4B's first setup (must not win)",
+                                  "c": "One draft token"})
+
 if __name__ == "__main__":
     unittest.main()
