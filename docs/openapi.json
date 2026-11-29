@@ -3201,9 +3201,10 @@
                   "type": "string"
                 },
                 "outcome": {
-                  "description": "kept: rolled out and not undone since, by anything recorded when the report was read. proven_not_rolled_out: it passed its Proof and was not rolled out. refused: a recorded rejection or rollback. not_known: undecided, or evidence that is missing or could not be read.",
+                  "description": "kept: rolled out and not undone since, by anything recorded when the report was read. rolling_out: it passed its Proof and takes part of its endpoint's traffic, or all of it while what it replaces still stands by (a canary, a migration that is not finished). proven_not_rolled_out: it passed its Proof and serves no traffic. refused: a recorded rejection or rollback. not_known: undecided, or evidence that is missing or could not be read.",
                   "enum": [
                     "kept",
+                    "rolling_out",
                     "proven_not_rolled_out",
                     "refused",
                     "not_known"
@@ -3349,8 +3350,9 @@
                     "replaced",
                     "deployment_deleted",
                     "rolled_out",
-                    "rolling_out",
                     "canary",
+                    "primary",
+                    "rollout_started",
                     "waiting_for_rollout",
                     "approval_ended",
                     "run_cancelled",
@@ -3539,6 +3541,10 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "rolling_out": {
+                "minimum": 0,
+                "type": "integer"
+              },
               "tried": {
                 "minimum": 0,
                 "type": "integer"
@@ -3548,6 +3554,7 @@
               "tried",
               "kept",
               "kept_without_acceptance",
+              "rolling_out",
               "proven_not_rolled_out",
               "refused",
               "not_known",
@@ -3557,14 +3564,14 @@
             "type": "object"
           },
           "truncated": {
-            "description": "True when the window held more runs or rollout decisions than one report reads. The report then covers only the changes decided after window.covered_since, and every count is of that part.",
+            "description": "True when the window held more runs or rollout decisions than one report reads. The report then covers only the changes decided at or after window.covered_since, and every count is of that part.",
             "type": "boolean"
           },
           "window": {
             "additionalProperties": false,
             "properties": {
               "covered_since": {
-                "description": "Set on a truncated report: only changes decided after this moment are in it, whatever their kind.",
+                "description": "Set on a truncated report: only changes decided at or after this moment are in it, whatever their kind. It is never later than until.",
                 "format": "date-time",
                 "type": "string"
               },
@@ -21498,7 +21505,7 @@
             }
           },
           {
-            "description": "Only the changes of this endpoint, on whichever of its deployments they were recorded. An endpoint the organization does not have is 404, never an empty report.",
+            "description": "Only the changes of this endpoint, on whichever of its deployments they were recorded. A name that no endpoint of the organization has and no change in the window carries is 404, never an empty report.",
             "in": "query",
             "name": "endpoint",
             "required": false,

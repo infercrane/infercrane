@@ -1047,6 +1047,13 @@ const (
 	RolloutEventAutoRolledBack = "revision_auto_rolled_back"
 )
 
+// CampaignActivity is the latest moment, inside a time window, at which one
+// of an optimization run's setups entered a state.
+type CampaignActivity struct {
+	CampaignID string
+	At         time.Time
+}
+
 // RolloutEvent is one recorded rollout decision on a deployment. RevisionID
 // is the revision the decision is about: the one promoted, the one rejected,
 // or the one a rollback took out of service. RestoredRevisionID is the

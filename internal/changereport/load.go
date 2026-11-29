@@ -19,7 +19,7 @@ import (
 // method filters by tenant, and none writes.
 type Store interface {
 	optimizationreport.Store
-	OptimizationCampaignUpdatesBetween(context.Context, string, time.Time, time.Time, int) ([]domain.OptimizationCampaign, error)
+	OptimizationCampaignActivityBetween(context.Context, string, time.Time, time.Time, int) ([]domain.CampaignActivity, error)
 	OptimizationCampaignsByIDs(context.Context, string, []string) (map[string]domain.OptimizationCampaign, error)
 	OptimizationCampaignsOfRevisions(context.Context, string, []string, []string) (map[string]string, error)
 	RolloutEventsBetween(context.Context, string, time.Time, time.Time, int) ([]domain.RolloutEvent, error)
@@ -99,17 +99,18 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 	if err != nil {
 		return Report{}, err
 	}
+	exists := false
 	if window.Endpoint != "" {
-		// A name that is no endpoint must not read as a quiet window.
-		if _, err = store.ResolveEndpointForTenant(ctx, tenant, window.Endpoint); errors.Is(err, domain.ErrNotFound) {
-			return Report{}, ErrEndpointNotFound
-		} else if err != nil {
+		switch _, err = store.ResolveEndpointForTenant(ctx, tenant, window.Endpoint); {
+		case err == nil:
+			exists = true
+		case !errors.Is(err, domain.ErrNotFound):
 			return Report{}, fmt.Errorf("read the endpoint: %w", err)
 		}
 	}
-	records := Records{Window: window, Now: now.UTC(), ManagedCompute: options.ManagedCompute, Rollouts: map[string]domain.RevisionRollout{}, Endpoints: map[string]EndpointRecord{}, Activations: map[string]Activation{}, DeploymentEndpoints: map[string][]string{}}
+	records := Records{EndpointExists: exists, Window: window, Now: now.UTC(), ManagedCompute: options.ManagedCompute, Rollouts: map[string]domain.RevisionRollout{}, Endpoints: map[string]EndpointRecord{}, Activations: map[string]Activation{}, DeploymentEndpoints: map[string][]string{}}
 
-	updates, err := store.OptimizationCampaignUpdatesBetween(ctx, tenant, window.Since, window.Until, MaxRuns+1)
+	activity, err := store.OptimizationCampaignActivityBetween(ctx, tenant, window.Since, window.Until, MaxRuns+1)
 	if err != nil {
 		return Report{}, fmt.Errorf("read the window's optimization runs: %w", err)
 	}
@@ -133,10 +134,10 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 			owners[revision] = campaign
 		}
 	}
-	runIDs, taken, cutoff := cut(updates, events, owners)
+	runIDs, taken, covered := cut(activity, events, owners)
 	records.Events = taken
-	if !cutoff.IsZero() {
-		records.Truncated, records.CoveredAfter = true, cutoff.UTC()
+	if !covered.IsZero() {
+		records.Truncated, records.CoveredFrom = true, covered.UTC()
 	}
 
 	campaigns, err := store.OptimizationCampaignsByIDs(ctx, tenant, runIDs)
@@ -249,17 +250,29 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 			}
 		}
 	}
-	return Assemble(records), nil
+	report, carried := assemble(records)
+	// A name that neither an endpoint nor any row of the window carries must
+	// not read as a quiet window. A name the rows carry is found though no
+	// endpoint has it: a run names the endpoint it would start before
+	// anything publishes it, and a deleted endpoint's changes stay recorded.
+	if window.Endpoint != "" && !exists && !carried {
+		return Report{}, ErrEndpointNotFound
+	}
+	return report, nil
 }
 
 // cut applies the one bound on what a report loads, and the one rule for
-// what is left out when the window holds more. Runs (by their last change)
-// and rollout decisions (by their time) are walked together, newest first,
-// until MaxRuns runs or MaxEvents decisions are in hand; a run behind a
-// rollout decision counts as a run. The walk stops at the first item that
-// does not fit, and that item's time is the cutoff: the report then covers
-// exactly the changes decided after it, whichever kind they are.
-func cut(updates []domain.OptimizationCampaign, events []domain.RolloutEvent, owners map[string]string) (runIDs []string, taken []domain.RolloutEvent, cutoff time.Time) {
+// what is left out when the window holds more. Runs and rollout decisions
+// are walked together, newest first, each by the time that places its rows
+// in the window: a run by the latest moment one of its setups entered a
+// state, a rollout decision by its own time. The walk stops at the first
+// item that does not fit MaxRuns runs (a run behind a rollout decision
+// counts as one) or MaxEvents decisions. The time of the last item taken is
+// then where the report's cover begins: it holds the changes decided at or
+// after that moment, whichever kind they are. Both times lie inside the
+// window, so the cover never begins after the window ends. covered is zero
+// when everything fit.
+func cut(activity []domain.CampaignActivity, events []domain.RolloutEvent, owners map[string]string) (runIDs []string, taken []domain.RolloutEvent, covered time.Time) {
 	type item struct {
 		at    time.Time
 		run   string
@@ -269,8 +282,8 @@ func cut(updates []domain.OptimizationCampaign, events []domain.RolloutEvent, ow
 		beyond bool
 	}
 	var items []item
-	for index, update := range updates {
-		items = append(items, item{at: update.UpdatedAt, run: update.ID, beyond: index >= MaxRuns})
+	for index, run := range activity {
+		items = append(items, item{at: run.At, run: run.CampaignID, beyond: index >= MaxRuns})
 	}
 	for index := range events {
 		items = append(items, item{at: events[index].CreatedAt, event: &events[index], beyond: index >= MaxEvents})
@@ -284,18 +297,20 @@ func cut(updates []domain.OptimizationCampaign, events []domain.RolloutEvent, ow
 			runIDs = append(runIDs, run)
 		}
 	}
+	var last time.Time
 	for _, current := range items {
 		owner := current.run
 		if current.event != nil {
 			owner = owners[current.event.RevisionID]
 		}
 		if current.beyond || !fits(owner) || (current.event != nil && len(taken) >= MaxEvents) {
-			return runIDs, taken, current.at
+			return runIDs, taken, last
 		}
 		add(owner)
 		if current.event != nil {
 			taken = append(taken, *current.event)
 		}
+		last = current.at
 	}
 	return runIDs, taken, time.Time{}
 }

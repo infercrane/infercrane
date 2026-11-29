@@ -12,6 +12,7 @@ import (
 
 var outcomeWords = map[string]string{
 	OutcomeKept:               "Kept",
+	OutcomeRollingOut:         "Passed its Proof, rolling out",
 	OutcomeProvenNotRolledOut: "Passed its Proof, not rolled out",
 	OutcomeRefused:            "Refused",
 	OutcomeNotKnown:           "Not known",
@@ -23,7 +24,8 @@ var standingWords = map[string]string{
 	StandingReplaced:          "Served until a later rollout replaced it",
 	StandingRolledOut:         "Rolled out; what serves now is not read by this report",
 	StandingDeploymentDeleted: "Served until its deployment was deleted",
-	StandingRollingOut:        "A rollout was started and has not finished",
+	StandingRolloutStarted:    "A rollout was started and has not finished",
+	StandingPrimary:           "The endpoint's primary; the model it replaces is still the fallback",
 	StandingCanary:            "Canary: it takes part of the endpoint's traffic",
 	StandingWaiting:           "Waiting for you to roll it out",
 	StandingApprovalEnded:     "The run's approval ended before a rollout",
@@ -181,6 +183,7 @@ func headline(summary Summary, coveredSince *time.Time) string {
 			words string
 		}{
 			{summary.Kept, kept},
+			{summary.RollingOut, "rolling out"},
 			{summary.ProvenNotRolledOut, "passed its Proof and not rolled out"},
 			{summary.Refused, "refused"},
 			{summary.NotKnown, "not known"},

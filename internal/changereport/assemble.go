@@ -17,8 +17,8 @@ import (
 	"github.com/infercrane/infercrane/internal/releaseguard"
 )
 
-// Records is everything Assemble reads: what was recorded, as it was read at
-// Now.
+// Records is everything a report is assembled from: what was recorded, as it
+// was read at Now.
 type Records struct {
 	Window Window
 	Now    time.Time
@@ -43,9 +43,13 @@ type Records struct {
 	// (pricewithheld.GuardEvaluation).
 	ManagedCompute bool
 	// Truncated says the window held more than one report reads. The
-	// report then covers only the changes decided after CoveredAfter.
-	Truncated    bool
-	CoveredAfter time.Time
+	// report then covers only the changes decided at or after CoveredFrom.
+	Truncated   bool
+	CoveredFrom time.Time
+	// EndpointExists says the endpoint the report is narrowed to exists.
+	// One that does not is still a name the window's rows may carry: a run
+	// that starts an endpoint names it before anything publishes it.
+	EndpointExists bool
 }
 
 // RunRecords is one optimization run: its rows, its run report, and which of
@@ -118,15 +122,18 @@ func (a Activation) finished() (ended, failed bool) {
 	return false, false
 }
 
-// Assemble builds the report from what was recorded. It does no I/O.
-func Assemble(records Records) Report {
+// assemble builds the report from what was recorded. It does no I/O. It also
+// reports whether any row of the window is on the endpoint the report is
+// narrowed to, so a name no row carries and no endpoint has can be told from
+// an endpoint with a quiet window.
+func assemble(records Records) (Report, bool) {
 	report := Report{
 		SchemaVersion: SchemaVersion, Window: records.Window, StandingAsOf: records.Now.UTC(),
 		Changes: []Change{}, InProgress: []Pending{}, Truncated: records.Truncated,
 		NotCovered: append([]string(nil), NotCovered...),
 	}
 	if records.Truncated {
-		covered := records.CoveredAfter.UTC()
+		covered := records.CoveredFrom.UTC()
 		report.Window.CoveredSince = &covered
 	}
 	// claimed are the revisions a run measured: a rollout decision on one
@@ -162,7 +169,7 @@ func Assemble(records Records) Report {
 	})
 	sort.SliceStable(report.InProgress, func(i, j int) bool { return report.InProgress[i].ID < report.InProgress[j].ID })
 	report.Summary = summarize(report.Changes, len(report.InProgress), report.Window.CoveredSince)
-	return report
+	return report, len(report.Changes)+len(report.InProgress) > 0
 }
 
 func summarize(changes []Change, pending int, coveredSince *time.Time) Summary {
@@ -174,6 +181,8 @@ func summarize(changes []Change, pending int, coveredSince *time.Time) Summary {
 			if change.Rollout != nil && change.Rollout.WithoutAcceptance {
 				summary.KeptWithoutAcceptance++
 			}
+		case OutcomeRollingOut:
+			summary.RollingOut++
 		case OutcomeProvenNotRolledOut:
 			summary.ProvenNotRolledOut++
 		case OutcomeRefused:
@@ -187,8 +196,8 @@ func summarize(changes []Change, pending int, coveredSince *time.Time) Summary {
 }
 
 // inWindow reports whether any recorded moment of the change falls inside
-// the window, or, on a truncated report, after the one cutoff every kind of
-// change shares. A change with no recorded moment is kept: its run or its
+// the window, or, on a truncated report, at or after the one cutoff every
+// kind of change shares. A change with no recorded moment is kept: its run or its
 // rollout decision was read because it changed inside the window.
 func inWindow(records Records, change Change) bool {
 	moments := 0
@@ -201,7 +210,7 @@ func inWindow(records Records, change Change) bool {
 			continue
 		}
 		if records.Truncated {
-			if moment.After(records.CoveredAfter) {
+			if !moment.Before(records.CoveredFrom) {
 				return true
 			}
 		} else if !moment.Before(records.Window.Since) {
@@ -510,7 +519,7 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 		case !ended, !failed:
 			// Started, or finished a moment ago with the run's own record
 			// still to follow.
-			change.Outcome, change.Standing, change.StandingBasis = OutcomeProvenNotRolledOut, StandingRollingOut, BasisRolloutOperation
+			change.Outcome, change.Standing, change.StandingBasis = OutcomeProvenNotRolledOut, StandingRolloutStarted, BasisRolloutOperation
 			change.Reason = Reason{Code: "rollout_started", Text: "It passed its Proof. A rollout was started and has not finished."}
 			return
 		case !onDeployment:
@@ -541,8 +550,8 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 // on a new or migrated endpoint, from how the endpoint's active plan routes
 // to the setup's deployment when the report is read.
 //
-// A migration moves in steps. Its canary takes part of the traffic and is a
-// rollout in progress, never kept. As the endpoint's primary beside a closed
+// A migration moves in steps. Its canary takes part of the traffic and is
+// rolling out, never kept and never "not rolled out". As the endpoint's primary beside a closed
 // API it is kept: the API stays as the fallback for good. As the primary
 // beside the open model it replaces, the migration is still to be finished,
 // so it is kept only once it takes all of the traffic.
@@ -571,12 +580,12 @@ func onEndpointPlan(change *Change, facts domain.RevisionRollout, haveFacts bool
 		}
 		switch {
 		case route.Share == SharePart:
-			change.Outcome, change.Standing = OutcomeProvenNotRolledOut, StandingCanary
+			change.Outcome, change.Standing = OutcomeRollingOut, StandingCanary
 			change.Canary = &Canary{Weight: route.Weight, Total: route.Total}
 			change.Reason = Reason{Code: "canary", Text: fmt.Sprintf("It passed its Proof and is a canary: the endpoint sends it %d of every %d parts of its traffic, and the rest to what it replaces.", route.Weight, route.Total)}
 			return
 		case route.Share == SharePrimary && openBaseline:
-			change.Outcome, change.Standing = OutcomeProvenNotRolledOut, StandingRollingOut
+			change.Outcome, change.Standing = OutcomeRollingOut, StandingPrimary
 			change.Reason = Reason{Code: "migration_not_finished", Text: "It passed its Proof and is the endpoint's primary. The model it replaces is still its fallback, so the migration is not finished."}
 			return
 		}
@@ -654,6 +663,21 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool, n
 	// afterwards.
 	current := revision.ActivatedAt == nil || watched == nil || !watched.Before(*revision.ActivatedAt)
 	serves := revision.Status == "active" && !facts.DeploymentDeleted
+	// A watch only moves while the rollout's operation runs. It is open
+	// while the revision serves inside the deadline. Past the deadline with
+	// no result it is overdue: for a revision that still serves, and for one
+	// that was replaced only after the deadline had passed.
+	observing := watch == "observing"
+	overdue := false
+	if observing && !facts.Monitor.Deadline.IsZero() {
+		switch {
+		case serves, revision.CompletedAt == nil:
+			overdue = now.After(facts.Monitor.Deadline)
+		default:
+			overdue = revision.CompletedAt.After(facts.Monitor.Deadline)
+		}
+	}
+	watchOpen := observing && serves && !overdue
 	// followed says where a revision that no longer serves went.
 	followed := func() string {
 		switch {
@@ -722,12 +746,16 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool, n
 		// Without any evaluation, nothing it found can be read.
 		change.Outcome = OutcomeNotKnown
 		change.Reason = Reason{Code: "release_guard_evaluation_missing", Text: "It was rolled out, and no Release Guard evaluation of it could be read."}
-	case serves && watch == "observing" && !facts.Monitor.Deadline.IsZero() && now.After(facts.Monitor.Deadline):
-		// The watch only moves while the rollout's operation runs. Past its
-		// deadline with no result, nothing says whether the revision held.
+	case overdue:
+		// Past its deadline with no result, nothing says whether the
+		// revision held, whether it still serves or was replaced since.
 		change.Outcome, change.Standing = OutcomeNotKnown, StandingServing
 		change.Reason = Reason{Code: "release_guard_watch_overdue", Text: "It was rolled out and serves. Release Guard's watch passed its deadline with no recorded result, so whether it held is not known."}
-	case serves && watch == "observing":
+		if !serves {
+			change.Standing = followed()
+			change.Reason.Text = "It was rolled out. Release Guard's watch passed its deadline with no recorded result, so whether it held is not known. It no longer serves."
+		}
+	case watchOpen:
 		change.Outcome, change.Standing = OutcomeKept, StandingWatching
 		change.Reason = Reason{Code: "rolled_out", Text: "It was rolled out and serves. Release Guard's watch window is still open.", Detail: guardReasons}
 	case serves:
@@ -749,7 +777,10 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool, n
 	// A kept revision whose latest evaluation did not accept it says so. A
 	// rollback restores a revision without asking Release Guard again, so a
 	// revision can serve on an evaluation that rejected it.
-	if change.Outcome == OutcomeKept && decision != "ACCEPT" && watch != "observing" {
+	// An open watch is the one exemption: its ticks are evaluations that
+	// wait, and it has not decided yet. A watch that never concluded before
+	// the revision was replaced leaves the revision without acceptance.
+	if change.Outcome == OutcomeKept && decision != "ACCEPT" && !watchOpen {
 		rollout.WithoutAcceptance = true
 		verb := "serves"
 		if change.Standing != StandingServing {

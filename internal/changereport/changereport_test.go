@@ -568,7 +568,7 @@ func TestARolloutIsReadFromItsRevisionWhileTheRunLags(t *testing.T) {
 	store := build()
 	store.revision("rev-w", "candidate", 4, -1)
 	change := changeByID(t, load(t, store, Request{}), id)
-	if change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRollingOut || change.StandingBasis != BasisRolloutOperation || change.Reason.Code != "rollout_started" {
+	if change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRolloutStarted || change.StandingBasis != BasisRolloutOperation || change.Reason.Code != "rollout_started" {
 		t.Fatalf("a rollout that was started = %+v", change)
 	}
 
@@ -629,7 +629,7 @@ func TestARolloutIsReadFromItsRevisionWhileTheRunLags(t *testing.T) {
 	if change = agent("", ""); change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingWaiting {
 		t.Fatalf("agent setup nobody rolled out = %+v", change)
 	}
-	if change = agent("running", ""); change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRollingOut {
+	if change = agent("running", ""); change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRolloutStarted {
 		t.Fatalf("agent setup being rolled out = %+v", change)
 	}
 	// A rollout the run recorded on an agent's endpoint reads kept, and the
@@ -867,15 +867,15 @@ func TestTruncatedWindowSaysSoAndCutsEveryKindAtOneMoment(t *testing.T) {
 	if !report.Truncated || report.Window.CoveredSince == nil {
 		t.Fatalf("truncated = %v, covered since = %v", report.Truncated, report.Window.CoveredSince)
 	}
-	// The cut is the last change of the first run that did not fit.
-	if cutoff := hoursAgo(1 + float64(MaxRuns)*0.01); !report.Window.CoveredSince.Equal(cutoff) {
-		t.Fatalf("covered since = %v, want %v", report.Window.CoveredSince, cutoff)
+	// The cover begins at the decision of the oldest run that fit.
+	if covered := hoursAgo(1 + float64(MaxRuns-1)*0.01 + 0.001); !report.Window.CoveredSince.Equal(covered) {
+		t.Fatalf("covered since = %v, want %v", report.Window.CoveredSince, covered)
 	}
 	if report.Summary.Tried != MaxRuns || report.Summary.Refused != MaxRuns || report.Summary.Kept != 0 {
 		t.Fatalf("summary = %+v, want the newest %d and nothing older, whatever its kind", report.Summary, MaxRuns)
 	}
 	for _, change := range report.Changes {
-		if !change.DecidedAt.After(*report.Window.CoveredSince) {
+		if change.DecidedAt.Before(*report.Window.CoveredSince) {
 			t.Fatalf("%s was decided at %v, before the cut", change.ID, change.DecidedAt)
 		}
 	}
@@ -903,8 +903,36 @@ func TestTruncatedWindowSaysSoAndCutsEveryKindAtOneMoment(t *testing.T) {
 		many.events = append(many.events, domain.RolloutEvent{ID: fmt.Sprintf("e-%d", index), DeploymentName: "support-bot", Type: domain.RolloutEventPromoted, RevisionID: fmt.Sprintf("rev-%d", index), CreatedAt: hoursAgo(1 + float64(index)*0.01)})
 	}
 	report = load(t, many, Request{})
-	if !report.Truncated || report.Summary.Tried != MaxEvents || !report.Window.CoveredSince.Equal(hoursAgo(1+float64(MaxEvents)*0.01)) {
+	if !report.Truncated || report.Summary.Tried != MaxEvents || !report.Window.CoveredSince.Equal(hoursAgo(1+float64(MaxEvents-1)*0.01)) {
 		t.Fatalf("event cut: truncated=%v tried=%d since=%v", report.Truncated, report.Summary.Tried, report.Window.CoveredSince)
+	}
+}
+
+// The cut goes by when setups were decided, not by when their run last
+// changed: cleaning a run up changes the run and decides nothing.
+func TestTheCutGoesByDecisionTimeNotByCleanup(t *testing.T) {
+	var runs []run
+	for index := 0; index < MaxRuns+50; index++ {
+		// Decided 3.9 hours ago, cleaned up about 2 hours ago.
+		runs = append(runs, run{id: fmt.Sprintf("run-%03d", index), intent: evolve, state: optimizationcampaign.CampaignCleaned, deployment: "support-bot", updated: 2 + float64(index)*0.001, setups: []setup{
+			{id: "control", state: optimizationcampaign.CandidateCleaned, failure: "measured_candidate_superseded", entered: map[string]float64{"rejected": 3.9, "cleaned": 2}, measured: control().measured},
+			{id: "worse", state: optimizationcampaign.CandidateCleaned, failure: optimizationcampaign.FailureRegressed, entered: map[string]float64{"rejected": 3.9, "cleaned": 2}, measured: against(-0.08, 0.02, optimizationcampaign.DecisionRegressed)},
+		}})
+	}
+	store := newStore(t, runs...)
+	for name, request := range map[string]Request{"until now": {}, "until before the cleanup": {Since: hoursAgo(24), Until: hoursAgo(3.5)}} {
+		report := load(t, store, request)
+		if !report.Truncated || report.Summary.Tried != MaxRuns || report.Summary.Refused != MaxRuns {
+			t.Fatalf("%s: truncated=%v summary=%+v, want the %d setups of the runs that fit", name, report.Truncated, report.Summary, MaxRuns)
+		}
+		if report.Window.CoveredSince == nil || !report.Window.CoveredSince.Equal(hoursAgo(3.9)) || report.Window.CoveredSince.After(report.Window.Until) {
+			t.Fatalf("%s: covered since = %v with until %v", name, report.Window.CoveredSince, report.Window.Until)
+		}
+	}
+	// A window that ends before anything was decided holds nothing, and says
+	// so plainly.
+	if report := load(t, store, Request{Since: hoursAgo(24), Until: hoursAgo(5)}); report.Truncated || report.Summary.Tried != 0 || report.Summary.Headline != "No change was tried in this window." {
+		t.Fatalf("window before the decisions: %+v", report.Summary)
 	}
 }
 
@@ -958,6 +986,25 @@ func TestAWatchPastItsDeadlineReadsNotKnown(t *testing.T) {
 	if !strings.Contains(change.Reason.Text, "passed its deadline with no recorded result") {
 		t.Fatalf("stale watch reason = %q", change.Reason.Text)
 	}
+	// Stalled, and replaced only after its deadline had passed: still not
+	// known, never plain kept.
+	rollout.Evaluation = &domain.ReleaseGuardEvaluation{ID: "guard-wait", CandidateRevisionID: "rev-winner", Decision: "WAIT", ReasonCodesJSON: `[{"code":"insufficient_requests","message":"too few requests"}]`, MetricsJSON: `{"active":{},"candidate":{}}`}
+	rollout.Revision.Status, rollout.Revision.CompletedAt = "superseded", at(hoursAgo(2))
+	store.rollouts["rev-winner"] = rollout
+	report = load(t, store, Request{})
+	if change = changeByID(t, report, "run:run-1/run-1-winner"); change.Outcome != OutcomeNotKnown || change.Reason.Code != "release_guard_watch_overdue" || change.Standing != StandingReplaced || report.Summary.Kept != 0 {
+		t.Fatalf("stale watch, then replaced = %+v", change)
+	}
+	// Replaced before the deadline: the watch never concluded, so it served
+	// without Release Guard's acceptance, and the row and the summary say so.
+	rollout.Revision.CompletedAt = at(hoursAgo(3.7))
+	store.rollouts["rev-winner"] = rollout
+	report = load(t, store, Request{})
+	if change = changeByID(t, report, "run:run-1/run-1-winner"); change.Outcome != OutcomeKept || change.Standing != StandingReplaced || !change.Rollout.WithoutAcceptance || report.Summary.KeptWithoutAcceptance != 1 {
+		t.Fatalf("replaced while the watch was open = %+v rollout %+v summary %+v", change, change.Rollout, report.Summary)
+	}
+	rollout.Revision.Status, rollout.Revision.CompletedAt = "active", nil
+	rollout.Evaluation = accepted("rev-winner")
 	// Before its deadline the watch is open.
 	rollout.Monitor.Deadline = readAt.Add(time.Hour)
 	store.rollouts["rev-winner"] = rollout
@@ -1038,6 +1085,30 @@ func TestNarrowingToAnEndpointResolvesItsDeployments(t *testing.T) {
 			t.Fatalf("endpoint %q: err = %v, want ErrEndpointNotFound", name, err)
 		}
 	}
+
+	// A run that starts an endpoint names it before anything publishes it,
+	// and for good if nothing wins. The report shows that name on its rows,
+	// so narrowing to it finds them though no such endpoint exists.
+	starting := newStore(t, run{id: "run-n", intent: optimizationcampaign.IntentNewEndpoint, state: optimizationcampaign.CampaignQualified, updated: 2, setups: []setup{
+		{id: "control", state: optimizationcampaign.CandidateRejected, failure: "measured_candidate_superseded", entered: map[string]float64{"rejected": 3}, measured: control().measured},
+		{id: "winner", state: optimizationcampaign.CandidateQualified, entered: map[string]float64{"qualified": 3}, measured: against(0.12, 0.02, optimizationcampaign.DecisionImproved)},
+	}})
+	all := load(t, starting, Request{})
+	if len(all.Changes) != 2 || all.Changes[0].Endpoint != "support-bot" {
+		t.Fatalf("unfiltered rows = %+v", all.Changes)
+	}
+	narrowed, err := Load(context.Background(), starting, testTenant, Request{Endpoint: "support-bot"}, Options{Now: readAt})
+	if err != nil || narrowed.Summary.Tried != 2 || narrowed.Summary.ProvenNotRolledOut != 1 || narrowed.Summary.Refused != 1 {
+		t.Fatalf("an endpoint only the rows name: %+v, %v", narrowed.Summary, err)
+	}
+	if _, err = Load(context.Background(), starting, testTenant, Request{Endpoint: "suport-bot"}, Options{Now: readAt}); !errors.Is(err, ErrEndpointNotFound) {
+		t.Fatalf("a name neither an endpoint nor a row carries: err = %v", err)
+	}
+	// An endpoint that exists and had a quiet window is an empty report.
+	starting.endpoint("quiet-bot")
+	if quiet, quietErr := Load(context.Background(), starting, testTenant, Request{Endpoint: "quiet-bot"}, Options{Now: readAt}); quietErr != nil || quiet.Summary.Tried != 0 {
+		t.Fatalf("an existing endpoint with a quiet window: %+v, %v", quiet.Summary, quietErr)
+	}
 }
 
 // A migration moves in steps: a canary is a rollout in progress, and kept
@@ -1068,8 +1139,13 @@ func TestAMigrationCanaryIsNotKept(t *testing.T) {
 		store := build(kind)
 		// The canary: 1 part in 20.
 		change := plan(store, "weighted", domain.ServingPlanBinding{BindingID: open, Weight: 1}, domain.ServingPlanBinding{BindingID: baseline, Weight: 19})
-		if change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingCanary || change.Canary == nil || change.Canary.Weight != 1 || change.Canary.Total != 20 || change.StandingBasis != BasisEndpointPlan {
+		if change.Outcome != OutcomeRollingOut || change.OutcomeText != "Passed its Proof, rolling out" || change.Standing != StandingCanary || change.Canary == nil || change.Canary.Weight != 1 || change.Canary.Total != 20 || change.StandingBasis != BasisEndpointPlan {
 			t.Fatalf("%s baseline, canary = %+v canary %+v", kind, change, change.Canary)
+		}
+		// A canary takes traffic: nothing calls it "not rolled out".
+		canary := load(t, store, Request{})
+		if canary.Summary.RollingOut != 1 || canary.Summary.ProvenNotRolledOut != 0 || !strings.Contains(canary.Summary.Headline, "1 rolling out") || strings.Contains(Text(canary), "not rolled out") || !strings.Contains(Text(canary), "Passed its Proof, rolling out (1)") {
+			t.Fatalf("%s baseline, canary summary = %+v\n%s", kind, canary.Summary, Text(canary))
 		}
 		if !strings.Contains(change.Reason.Text, "1 of every 20 parts") {
 			t.Fatalf("canary reason = %q", change.Reason.Text)
@@ -1079,7 +1155,7 @@ func TestAMigrationCanaryIsNotKept(t *testing.T) {
 		if kind == "external" && (change.Outcome != OutcomeKept || change.Standing != StandingServing) {
 			t.Fatalf("primary beside a closed API = %+v", change)
 		}
-		if kind == "deployment" && (change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRollingOut || change.Reason.Code != "migration_not_finished") {
+		if kind == "deployment" && (change.Outcome != OutcomeRollingOut || change.Standing != StandingPrimary || change.Reason.Code != "migration_not_finished") {
 			t.Fatalf("primary beside the open model it replaces = %+v", change)
 		}
 		// Finished: it takes all of the traffic.

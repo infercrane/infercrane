@@ -30,28 +30,37 @@ func changeReportLimit(limit int) int {
 	return limit
 }
 
-// OptimizationCampaignUpdatesBetween returns the ID and last change of the
-// tenant's optimization runs that existed before until and changed at or
-// after since, newest change first. A run whose setups were decided inside
-// the window was updated at or after those decisions, so it is among them.
-// It reads the tenant's runs through optimization_campaigns_tenant_created_idx.
-func (s *Store) OptimizationCampaignUpdatesBetween(ctx context.Context, tenant string, since, until time.Time, limit int) ([]domain.OptimizationCampaign, error) {
+// activityStates are the states whose entry is a moment in a setup's life
+// that a change report places it by. Cleanup is left out: a run that was
+// only cleaned up inside a window decided nothing in it.
+var activityStates = []string{"provisioning", "ready", "measuring", "validating", "ranked", "qualified", "guarding", "guard_passed", "rejected", "inconclusive", "promoted", "observed", "failed", "cancelled"}
+
+// OptimizationCampaignActivityBetween returns the tenant's optimization runs
+// in which a setup entered a state inside the window, with the latest such
+// moment, newest first. It orders runs by when their setups were decided,
+// not by the run's last change: cleaning a run up changes the run and
+// decides nothing. A setup with no recorded state history counts by its own
+// last change. The read goes from the tenant's runs that changed since the
+// window began (optimization_campaigns_tenant_created_idx) to their setups
+// (optimization_candidate_runs_campaign_rank_idx).
+func (s *Store) OptimizationCampaignActivityBetween(ctx context.Context, tenant string, since, until time.Time, limit int) ([]domain.CampaignActivity, error) {
 	if tenant == "" {
 		tenant = "global"
 	}
-	rows, err := s.QueryContext(ctx, `SELECT id,updated_at FROM optimization_campaigns WHERE tenant_id=? AND updated_at>=? AND created_at<=? ORDER BY updated_at DESC,id LIMIT ?`, tenant, since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano), changeReportLimit(limit))
+	from, to := since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano)
+	rows, err := s.QueryContext(ctx, `SELECT c.campaign_id,MAX(m.at) AS latest FROM optimization_campaigns p JOIN optimization_candidate_runs c ON c.tenant_id=p.tenant_id AND c.campaign_id=p.id CROSS JOIN LATERAL (SELECT (e.value)::timestamptz AS at FROM jsonb_each_text(c.state_entered_at) e WHERE e.key=ANY(?) UNION ALL SELECT c.updated_at WHERE c.state_entered_at='{}'::jsonb) m WHERE p.tenant_id=? AND p.updated_at>=? AND p.created_at<=? AND m.at>=? AND m.at<=? GROUP BY c.campaign_id ORDER BY latest DESC,c.campaign_id LIMIT ?`, activityStates, tenant, from, to, from, to, changeReportLimit(limit))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []domain.OptimizationCampaign
+	var out []domain.CampaignActivity
 	for rows.Next() {
-		var row domain.OptimizationCampaign
-		var updated string
-		if err = rows.Scan(&row.ID, &updated); err != nil {
+		var row domain.CampaignActivity
+		var at time.Time
+		if err = rows.Scan(&row.CampaignID, &at); err != nil {
 			return nil, err
 		}
-		row.TenantID, row.UpdatedAt = tenant, parseTime(updated)
+		row.At = at.UTC()
 		out = append(out, row)
 	}
 	return out, rows.Err()

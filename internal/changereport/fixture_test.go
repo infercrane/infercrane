@@ -255,26 +255,43 @@ func (f *fakeStore) MigrationVerdictsForCampaign(_ context.Context, tenant, id s
 	return f.verdicts[id], f.verdictErr
 }
 
-// OptimizationCampaignUpdatesBetween returns the runs newest change first,
-// cut at the limit, as the PostgreSQL store does.
-func (f *fakeStore) OptimizationCampaignUpdatesBetween(_ context.Context, tenant string, since, until time.Time, limit int) ([]domain.OptimizationCampaign, error) {
+// OptimizationCampaignActivityBetween returns the runs in which a setup
+// entered a state inside the window, by the latest such moment, newest
+// first and cut at the limit, as the PostgreSQL store does. Cleanup is not
+// such a moment.
+func (f *fakeStore) OptimizationCampaignActivityBetween(_ context.Context, tenant string, since, until time.Time, limit int) ([]domain.CampaignActivity, error) {
 	if !f.saw(tenant) {
 		return nil, nil
 	}
 	if f.err != nil {
 		return nil, f.err
 	}
-	var out []domain.OptimizationCampaign
+	var out []domain.CampaignActivity
 	for id, campaign := range f.campaigns {
-		if !campaign.UpdatedAt.Before(since) && !campaign.CreatedAt.After(until) {
-			out = append(out, domain.OptimizationCampaign{ID: id, UpdatedAt: campaign.UpdatedAt})
+		if campaign.UpdatedAt.Before(since) || campaign.CreatedAt.After(until) {
+			continue
+		}
+		var latest time.Time
+		for _, candidate := range campaign.Candidates {
+			history := stateTimes(candidate.StateEnteredAtJSON)
+			if len(history) == 0 {
+				history = map[string]time.Time{"updated": candidate.UpdatedAt}
+			}
+			for state, at := range history {
+				if state != "proposed" && state != "cleaned" && !at.Before(since) && !at.After(until) && at.After(latest) {
+					latest = at
+				}
+			}
+		}
+		if !latest.IsZero() {
+			out = append(out, domain.CampaignActivity{CampaignID: id, At: latest})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		if !out[i].At.Equal(out[j].At) {
+			return out[i].At.After(out[j].At)
 		}
-		return out[i].ID < out[j].ID
+		return out[i].CampaignID < out[j].CampaignID
 	})
 	if len(out) > limit {
 		out = out[:limit]

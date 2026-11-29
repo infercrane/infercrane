@@ -1,11 +1,11 @@
 ---
 title: "Change report"
-description: "One summary of every change InferCrane tried on your models in a time window: kept, passed its Proof but not rolled out, refused, or not known, each with its recorded reason and its evidence."
+description: "One summary of every change InferCrane tried on your models in a time window: kept, rolling out, passed its Proof but not rolled out, refused, or not known, each with its recorded reason and its evidence."
 ---
 
 The change report answers one question about a stretch of time: what was tried on your models, and
 what became of each change? It lists every setup an optimization run measured against your current
-one, and every rollout, under one of four outcomes, with the recorded reason and the records that
+one, and every rollout, under one of five outcomes, with the recorded reason and the records that
 hold the evidence.
 
 ```bash Read the last 24 hours
@@ -38,21 +38,23 @@ a change and is not listed. A run that starts a new endpoint, or moves one to an
 current setup of its own, so every setup it measured is listed, the one the others were compared
 with too.
 
-## The four outcomes
+## The five outcomes
 
 | Outcome | What it means |
 |---|---|
 | **Kept** | The change was rolled out and nothing recorded since has undone it. It serves, or it served until a later rollout replaced it or its deployment was deleted. On an endpoint an InferCrane agent serves, it is the rollout the run recorded once Release Guard's watch had passed. |
-| **Passed its Proof, not rolled out** | The run chose the setup and its evidence is readable, and nobody rolled it out: it waits for you, the run's approval ended, or the run was cancelled. |
+| **Passed its Proof, rolling out** | It passed and takes part of its endpoint's traffic, or all of it while what it replaces still stands by: a migration's canary, or a migration that is not finished. |
+| **Passed its Proof, not rolled out** | The run chose the setup and its evidence is readable, and it serves no traffic: it waits for you, a rollout was started and has not cut over, the run's approval ended, or the run was cancelled. |
 | **Refused** | A recorded rejection: it measured worse, showed no measurable difference, did not repeat its gain on fresh servers, changed answers too much, was rejected by Release Guard before or after its rollout, or was rolled out and then rolled back. |
 | **Not known** | The run could not decide, the setup failed before a decision, or a record the outcome needs is missing or could not be read. |
 
-Setups still being measured are listed apart and counted in none of the four.
+Setups still being measured are listed apart and counted in none of the five.
 
 Missing evidence never reads kept. A setup the run chose whose measurement record cannot be read is
 **not known**. So is a rollout with no readable Release Guard evaluation, a rolled-out setup whose
 rollout record is gone, a setup whose rollout was started and failed on an endpoint this report
-cannot read, and a rollout whose watch passed its deadline with no recorded result.
+cannot read, and a rollout whose watch passed its deadline with no recorded result, whether the
+revision still serves or was replaced after that deadline.
 
 A rejection by Release Guard during its watch is the decision, whatever happened afterwards. If the
 automatic rollback failed and a later rollout replaced the revision, the change still reads
@@ -60,7 +62,8 @@ automatic rollback failed and a later rollout replaced the revision, the change 
 when that is recorded.
 
 A kept change can serve without Release Guard's acceptance: a rollback restores an earlier revision
-without asking Release Guard again, so that revision can serve on an evaluation that rejected it.
+without asking Release Guard again, so that revision can serve on an evaluation that rejected it,
+and a revision replaced while its watch was still open never got the watch's verdict.
 Such a row is kept, because it serves, and it says so: `rollout.without_acceptance` is true, the
 reason leads with it, and `summary.kept_without_acceptance` counts these rows so that `kept` alone
 never hides them.
@@ -76,9 +79,9 @@ A migration moves in steps, and kept starts where it ends:
 
 | The endpoint's plan | Reads |
 |---|---|
-| The setup takes part of the traffic (the canary) | Passed its Proof, standing `canary`, with the plan's weights in `canary` |
+| The setup takes part of the traffic (the canary) | Rolling out, standing `canary`, with the plan's weights in `canary` |
 | The setup is the primary and a closed API is its fallback | Kept, `serving`: the API stays as the fallback |
-| The setup is the primary and the open model it replaces is its fallback | Passed its Proof, standing `rolling_out`, until the migration is finished |
+| The setup is the primary and the open model it replaces is its fallback | Rolling out, standing `primary`, until the migration is finished |
 | The setup takes all of the traffic | Kept, `serving` |
 | The setup is no longer in the plan | Not known, `not_serving` |
 
@@ -120,8 +123,9 @@ watch reads refused. What the endpoint serves later is not read, and the row say
 | `replaced` | It served until a later rollout replaced it. |
 | `deployment_deleted` | It served until its deployment was deleted. |
 | `rolled_out` | The run recorded the rollout after the watch window passed. What serves now is not read here (endpoints an InferCrane agent serves). |
-| `rolling_out` | It passed, and a rollout was started that has not finished. |
 | `canary` | It passed, and its endpoint sends it part of the traffic while what it replaces takes the rest. |
+| `primary` | It is its endpoint's primary, and the model it replaces is still the fallback until the migration is finished. |
+| `rollout_started` | It passed, and a rollout was started that has not finished; nothing shows it takes traffic yet. |
 | `waiting_for_rollout` | It passed and waits for you to roll it out. |
 | `approval_ended`, `run_cancelled`, `released` | It passed, and its server was removed without a rollout. |
 | `rolled_back` | It was rolled out and then rolled back, by Release Guard or by a person. |
@@ -169,17 +173,21 @@ infercrane report changes --endpoint support-bot --json
 
 `--endpoint` keeps one endpoint's changes, on whichever deployment they were recorded: a setup of a
 run on the deployment behind the endpoint is found under the endpoint's name, and each row shows
-both `endpoint` and `deployment` when they differ. An endpoint the workspace does not have is an
-error (`404`), never an empty report, so a mistyped name cannot read as a quiet window.
+both `endpoint` and `deployment` when they differ. A run that starts an endpoint names it before
+anything publishes it, so that name is found too, as is any endpoint name the window's rows carry.
+A name that no endpoint of the workspace has and no row carries is an error (`404`), never an empty
+report, so a mistyped name cannot read as a quiet window.
 
 A change is in the window when any of its recorded moments is: the run's decision, the rollout, or
 the rollback.
 
 One report reads at most 200 runs, counting the runs behind rollout decisions, and 500 rollout
-decisions. A window that holds more is cut at one moment for every kind of change:
-`window.covered_since`. The report then holds exactly the changes decided after that moment,
-`truncated` is true, and the headline and the CLI's first lines say that the counts cover only the
-newest part of the window. Narrow the window to see the rest.
+decisions. Runs are taken newest first by when their setups were decided, not by when the run last
+changed: cleaning a run up changes the run and decides nothing. A window that holds more is cut at
+one moment for every kind of change, `window.covered_since`, which is never later than `until`.
+The report then holds the changes decided at or after that moment, `truncated` is true, and the
+headline and the CLI's first lines say that the counts cover only the newest part of the window.
+Narrow the window to see the rest.
 
 ## Control API
 
@@ -191,8 +199,8 @@ newest part of the window. Narrow the window to see the rest.
   "window": { "since": "2026-11-28T09:00:00Z", "until": "2026-11-29T09:00:00Z", "default": true },
   "standing_as_of": "2026-11-29T09:00:00Z",
   "summary": {
-    "tried": 4, "kept": 1, "kept_without_acceptance": 0, "proven_not_rolled_out": 0, "refused": 2,
-    "not_known": 1, "in_progress": 1,
+    "tried": 4, "kept": 1, "kept_without_acceptance": 0, "rolling_out": 0,
+    "proven_not_rolled_out": 0, "refused": 2, "not_known": 1, "in_progress": 1,
     "headline": "4 tried: 1 kept, 2 refused, 1 not known. 1 still being measured."
   },
   "changes": [

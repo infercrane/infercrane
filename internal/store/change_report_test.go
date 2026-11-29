@@ -179,15 +179,16 @@ func TestChangeReportReadsRecordedRolloutsAndRuns(t *testing.T) {
 		t.Fatalf("watched revision = %+v evaluation %+v monitor %+v", watched, watched.Evaluation, watched.Monitor)
 	}
 
-	updates, err := s.OptimizationCampaignUpdatesBetween(ctx, "global", started, finished, 100)
-	if err != nil || len(updates) != 1 || updates[0].ID != campaign.ID || updates[0].UpdatedAt.IsZero() {
-		t.Fatalf("runs changed in the window = %+v, %v", updates, err)
+	// The run is found by when its setups entered a state, newest first.
+	activity, err := s.OptimizationCampaignActivityBetween(ctx, "global", started, finished, 100)
+	if err != nil || len(activity) != 1 || activity[0].CampaignID != campaign.ID || activity[0].At.Before(started) || activity[0].At.After(finished) {
+		t.Fatalf("runs decided in the window = %+v, %v", activity, err)
 	}
-	if updates, err = s.OptimizationCampaignUpdatesBetween(ctx, "global", finished, finished.Add(time.Hour), 100); err != nil || len(updates) != 0 {
-		t.Fatalf("runs changed after the window = %+v, %v", updates, err)
+	if activity, err = s.OptimizationCampaignActivityBetween(ctx, "global", finished, finished.Add(time.Hour), 100); err != nil || len(activity) != 0 {
+		t.Fatalf("runs decided after the window = %+v, %v", activity, err)
 	}
-	if updates, err = s.OptimizationCampaignUpdatesBetween(ctx, "tenant-b", started, finished, 100); err != nil || len(updates) != 0 {
-		t.Fatalf("another tenant read runs: %+v, %v", updates, err)
+	if activity, err = s.OptimizationCampaignActivityBetween(ctx, "tenant-b", started, finished, 100); err != nil || len(activity) != 0 {
+		t.Fatalf("another tenant read runs: %+v, %v", activity, err)
 	}
 	byID, err := s.OptimizationCampaignsByIDs(ctx, "global", []string{campaign.ID, "missing"})
 	if err != nil || len(byID) != 1 || len(byID[campaign.ID].Candidates) != 2 || byID[campaign.ID].Candidates[0].Rank != 1 || byID[campaign.ID].TargetDeployment != deployment {
@@ -264,6 +265,21 @@ func TestChangeReportReadsRecordedRolloutsAndRuns(t *testing.T) {
 	other, err := changereport.Load(ctx, s, "tenant-b", changereport.Request{}, changereport.Options{})
 	if err != nil || other.Summary.Tried != 0 {
 		t.Fatalf("another tenant's report = %+v, %v", other.Summary, err)
+	}
+
+	// Cleaning a run up changes the run and decides nothing: a window that
+	// holds only the cleanup does not find the run.
+	decided := time.Now().UTC().Add(time.Second)
+	for _, candidate := range campaign.Candidates {
+		if _, err = s.TransitionOptimizationCandidate(ctx, "global", campaign.ID, candidate.ID, optimizationcampaign.CandidateRejected, optimizationcampaign.CandidateCleaned, domain.OptimizationCandidateRun{}); err != nil {
+			t.Fatalf("clean up: %v", err)
+		}
+	}
+	if activity, err = s.OptimizationCampaignActivityBetween(ctx, "global", decided, decided.Add(time.Hour), 100); err != nil || len(activity) != 0 {
+		t.Fatalf("a window that holds only the cleanup found %+v, %v", activity, err)
+	}
+	if activity, err = s.OptimizationCampaignActivityBetween(ctx, "global", started, decided.Add(time.Hour), 100); err != nil || len(activity) != 1 || !activity[0].At.Before(decided) {
+		t.Fatalf("after cleanup the run is placed by its decisions: %+v, %v", activity, err)
 	}
 
 	// A deleted deployment's revision keeps its state; the read says the

@@ -23,7 +23,12 @@ const SchemaVersion = "infercrane.change-report/v1"
 // Outcomes. Kept means rolled out and not undone since, by anything recorded
 // up to the moment the report was read.
 const (
-	OutcomeKept               = "kept"
+	OutcomeKept = "kept"
+	// OutcomeRollingOut: it passed its Proof and takes part of its
+	// endpoint's traffic, or all of it while what it replaces still stands
+	// by: a canary, or a migration that is not finished.
+	OutcomeRollingOut = "rolling_out"
+	// OutcomeProvenNotRolledOut: it passed its Proof and serves no traffic.
 	OutcomeProvenNotRolledOut = "proven_not_rolled_out"
 	OutcomeRefused            = "refused"
 	OutcomeNotKnown           = "not_known"
@@ -53,9 +58,12 @@ const (
 	StandingRolledOut = "rolled_out"
 	// StandingDeploymentDeleted: it served until its deployment was deleted.
 	StandingDeploymentDeleted = "deployment_deleted"
-	// StandingRollingOut: it passed, and a rollout was started that has not
-	// finished.
-	StandingRollingOut = "rolling_out"
+	// StandingRolloutStarted: it passed, and a rollout was started that has
+	// not finished; nothing shows it takes traffic yet.
+	StandingRolloutStarted = "rollout_started"
+	// StandingPrimary: it is its endpoint's primary, and the model it
+	// replaces is still the fallback until the migration is finished.
+	StandingPrimary = "primary"
 	// StandingCanary: it passed, and its endpoint sends it part of the
 	// traffic while the model it replaces takes the rest.
 	StandingCanary = "canary"
@@ -145,8 +153,9 @@ type Window struct {
 	Until    time.Time `json:"until"`
 	Default  bool      `json:"default"`
 	Endpoint string    `json:"endpoint,omitempty"`
-	// CoveredSince is set on a truncated report: only changes decided after
-	// this moment are in it, whatever their kind.
+	// CoveredSince is set on a truncated report: only changes decided at or
+	// after this moment are in it, whatever their kind. It is never later
+	// than Until.
 	CoveredSince *time.Time `json:"covered_since,omitempty"`
 }
 
@@ -159,6 +168,7 @@ type Summary struct {
 	// although Release Guard's latest evaluation did not accept them. They
 	// are part of Kept and are counted here so Kept alone never hides them.
 	KeptWithoutAcceptance int    `json:"kept_without_acceptance"`
+	RollingOut            int    `json:"rolling_out"`
 	ProvenNotRolledOut    int    `json:"proven_not_rolled_out"`
 	Refused               int    `json:"refused"`
 	NotKnown              int    `json:"not_known"`

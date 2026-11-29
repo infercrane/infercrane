@@ -20,7 +20,7 @@ func Text(report Report) string {
 		fmt.Fprintf(&b, ", on %s", report.Window.Endpoint)
 	}
 	fmt.Fprintf(&b, "\nRead at %s. Every outcome is what the records said then.\n\n%s\n", report.StandingAsOf.UTC().Format(stampLayout), report.Summary.Headline)
-	for _, outcome := range []string{OutcomeKept, OutcomeProvenNotRolledOut, OutcomeRefused, OutcomeNotKnown} {
+	for _, outcome := range []string{OutcomeKept, OutcomeRollingOut, OutcomeProvenNotRolledOut, OutcomeRefused, OutcomeNotKnown} {
 		var rows []Change
 		for _, change := range report.Changes {
 			if change.Outcome == outcome {
