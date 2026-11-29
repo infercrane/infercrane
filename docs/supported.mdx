@@ -24,7 +24,7 @@ infercrane plan MODEL_REPOSITORY --cloud kubernetes --gpu ACCELERATOR --output j
 |---|---|---|
 | NVIDIA H100 | Measured | Qwen3.8-27B-FP8 on vLLM 0.34.0, 23 Nov 2026 ([receipt](/testing/qwen38-27b-fp8-h100-campaign-2026-11-23)). Qwen3-8B with FP8 weights and trained drafts on vLLM 0.34.0, 26 Nov 2026 ([receipt](/features/trained-drafts)) |
 | NVIDIA H200 | Measured | Qwen3.8-27B-FP8 on vLLM 0.34.0 and SGLang 0.5.20, 23 Nov 2026 ([receipt](/testing/qwen38-27b-fp8-h200-rerun-2026-11-23)) |
-| NVIDIA L4 | Measured | Qwen3-8B (BF16, FP8 weights, FP8 KV cache, published FP8 checkpoints) on vLLM 0.34.0, 26 Nov 2026 ([receipt](/testing/qwen3-8b-fp8-l4-confirmation-2026-11-26)) |
+| NVIDIA L4 | Measured | Qwen3-8B (BF16, FP8 weights, FP8 KV cache, published FP8 checkpoints) on vLLM 0.34.0, 26 Nov 2026 ([receipt](/testing/qwen3-8b-fp8-l4-confirmation-2026-11-26)). Qwen3-4B passed the migration Proof against Qwen3-8B on 500 GSM8K items on vLLM 0.34.0, 29 Nov 2026; answer quality only, speed and cost not compared ([receipt](/testing/qwen3-8b-to-4b-migration-l4-2026-11-29)) |
 | NVIDIA A10G | Install path qualified, no speed measured | Amazon EKS with one A10G: install, deploy, the agent, migration with a 5% canary, rollback, and removal; Qwen3-8B and Qwen3-0.6B on vLLM 0.34.0, 27 Nov 2026 ([record](/testing/aws-real-evidence#eks-customer-install-on-one-a10g-27-nov-2026)) |
 | NVIDIA L40S | Measured on an earlier engine | Qwen3-8B on vLLM 0.22.1, August 2026 ([receipt](/testing/runpod-qwen-real-evidence)). Not yet measured through InferCrane on vLLM 0.34.0 |
 | NVIDIA B200 | Measured on an earlier engine | Qwen3.8-27B-FP8 on SGLang 0.5.20, September 2026. Not yet measured through InferCrane on vLLM 0.34.0 or SGLang 0.5.23 |

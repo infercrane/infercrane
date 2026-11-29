@@ -114,17 +114,6 @@ def check_inputs(directory: Path = COMMITTED) -> float:
     return share
 
 
-def consistent(reference: dict, measured: dict, items: list[str], tolerance: float = 0.02) -> dict:
-    """The consistency gate: the current model's share right on the items, in the run and in
-    the earlier reading, differ by at most tolerance (2 points)."""
-    def share(scores: dict) -> float:
-        return sum(float(scores[item]) for item in items) / len(items)
-    if not items or any(item not in reference or item not in measured for item in items):
-        return {"pass": False, "why": "the two readings do not hold the same items"}
-    then, now = share(reference), share(measured)
-    return {"pass": abs(now - then) <= tolerance + 1e-12, "earlier": round(then, 4), "run": round(now, 4), "difference": round(now - then, 4), "tolerance": tolerance}
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=["prepare"])
