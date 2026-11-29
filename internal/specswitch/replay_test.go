@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,29 @@ import (
 // when every goroutine waits on it. On real sockets and the real clock, the
 // load of a parallel test run changed what the replay measured, and it failed
 // its 90% bar with no change in the switch's behaviour.
+
+// inBubble runs f in a synctest bubble with one P, and gives the earlier
+// number of Ps back afterwards.
+//
+// Go 1.26's runtime runs every timer of a bubble with one race context, the
+// bubble's. Two timers firing at the same moment on two threads then use it
+// at once, and a race build crashes: a ThreadSanitizer CHECK failure, or a
+// SIGSEGV under time.AfterFunc (golang/go#76691, fixed by 784ea961 in Go
+// 1.27). The switch's proxies have FlushInterval -1, so each response they
+// copy starts a timer that fires at once, and the stand-in tests copy
+// thousands of them from many goroutines. With one P, two goroutines never
+// run at the same time, and the race detector still checks every access
+// against happens-before.
+//
+// One P also keeps the outcome the same from run to run. With more, the order
+// in which goroutines run within one instant of the fake clock varies, and at
+// two Ps 3 replays in 30 gave a second set of throughput shares (above the
+// bars too). Go 1.27 removes the crash, not that.
+func inBubble(t *testing.T, f func(*testing.T)) {
+	t.Helper()
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	synctest.Test(t, f)
+}
 
 const (
 	replayScale     = 50.0 // stand-in seconds run 50 times faster than real ones
@@ -199,7 +223,7 @@ func TestStandInReplayReachesTheBandWinnerInEveryBand(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the stand-in replay sends tens of thousands of requests")
 	}
-	synctest.Test(t, standInReplay)
+	inBubble(t, standInReplay)
 }
 
 func standInReplay(t *testing.T) {
@@ -310,7 +334,7 @@ func standInReplay(t *testing.T) {
 	if path := os.Getenv("INFERCRANE_SPECSWITCH_REPLAY_RECORD"); path != "" {
 		record := map[string]any{
 			"schema":      "infercrane.specswitch-stand-in-replay/v1",
-			"what":        "Stand-in engines with the H100 map's short-chat speeds and cache rooms (Qwen3.8-27B-FP8, vLLM 0.34.0 medians), time-compressed 50x, on a fake clock (testing/synctest) and an in-memory network; the switch against each engine alone. Not a measurement of any GPU.",
+			"what":        "Stand-in engines with the H100 map's short-chat speeds and cache rooms (Qwen3.8-27B-FP8, vLLM 0.34.0 medians), time-compressed 50x, on a fake clock (testing/synctest) with one P and an in-memory network; the switch against each engine alone. Not a measurement of any GPU.",
 			"rooms":       map[string]int{"drafts-3": replayRoomThree, "drafts-1": replayRoomOne},
 			"policies":    policies,
 			"timing_real": DefaultTiming(),
@@ -494,7 +518,7 @@ func TestStandInTraceAcrossBands(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the stand-in trace sends tens of thousands of requests")
 	}
-	synctest.Test(t, standInTrace)
+	inBubble(t, standInTrace)
 }
 
 func standInTrace(t *testing.T) {
@@ -511,7 +535,7 @@ func standInTrace(t *testing.T) {
 	}
 	record := map[string]any{
 		"schema": "infercrane.specswitch-stand-in-trace/v1",
-		"what": "Stand-in engines with the H100 map's short-chat speeds and cache rooms, 50x time, on a fake clock (testing/synctest) and an in-memory network; a trace of 32, 128, 32 requests at once; the switch's default timing " +
+		"what": "Stand-in engines with the H100 map's short-chat speeds and cache rooms, 50x time, on a fake clock (testing/synctest) with one P and an in-memory network; a trace of 32, 128, 32 requests at once; the switch's default timing " +
 			"(raise after 3 s, lower after 2 min, a minute's dwell); each point a phase length and a time for each sleep and each wake. Not a measurement of any GPU.",
 		"grid": grid,
 	}
