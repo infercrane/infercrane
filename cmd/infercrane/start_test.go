@@ -111,13 +111,16 @@ func TestStartPrintsTheSuggestionInPlainWordsAndWritesItsSpec(t *testing.T) {
 		"For chat traffic: up to 16 requests at once, about 40 tokens in and 264 out, $1,500.00 a month.",
 		"You use gpt-4o-mini today. InferCrane does not guess", "/features/migration",
 		"Suggested starting setup", "Qwen3 8B on one L4 · vllm 0.34.0", "Measured by InferCrane (2026-11-26)",
-		"Per month   $321.20 on runpod", "Per 1M out  unknown:", "In InferCrane's run on one L4 on Modal, no router, this setup served 242.7 output tokens a second",
+		"Per month   $321.20 on runpod", "Budget      fits: $321.20 a month at the listed price, within your $1,500.00.", "Per 1M out  unknown:", "In InferCrane's run on one L4 on Modal, no router, this setup served 242.7 output tokens a second",
 		"Latency     unknown:", "the first token arrived in 218 ms at the 95th percentile, inside the target you set. Your servers may differ; the Proof measures them.", "--max-model-len 8192",
 		"Changes from the publisher's command:", "The Proof on your own traffic confirms or refuses it.", "infercrane deploy " + path,
 	} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("output is missing %q:\n%s", expected, output)
 		}
+	}
+	if !strings.Contains(output, "Defaults used: --kind chat. Pass") || strings.Contains(output, "$1500") {
+		t.Fatalf("a named cloud counted as a default, or money in a second format:\n%s", output)
 	}
 	if strings.Contains(output, "would be $") || strings.Contains(output, "listed price that") || strings.Contains(output, "your target") {
 		t.Fatalf("a dollar figure per token or a verdict on the caller's target:\n%s", output)
@@ -142,5 +145,33 @@ func TestStartPrintsTheSuggestionInPlainWordsAndWritesItsSpec(t *testing.T) {
 	}
 	if err = startCommand(context.Background(), cfg, nil); err == nil || !strings.Contains(err.Error(), "--closed-model") {
 		t.Fatalf("empty request: %v", err)
+	}
+}
+
+// Every default that shaped the answer is named as the flag that sets it,
+// the cloud the suggested setup is priced on included.
+func TestStartNamesEveryDefaultItUsed(t *testing.T) {
+	var received intentplan.Request
+	server := startServer(t, &received)
+	defer server.Close()
+	cfg := config.Config{ControlURL: server.URL, APIKey: "secret"}
+	for _, test := range []struct {
+		args     []string
+		expected string
+	}{
+		{[]string{"--budget", "1500"}, "Defaults used: --kind chat, --peak 8, --input-tokens 1024, --output-tokens 256, --cloud runpod. Pass other values to change the answer."},
+		{[]string{"qwen3-8b", "--peak", "4", "--input-tokens", "500", "--output-tokens", "200"}, "Defaults used: --kind chat, --cloud runpod. Pass other values to change the answer."},
+		{[]string{"qwen3-8b", "--kind", "chat", "--cloud", "runpod", "--peak", "4", "--input-tokens", "500", "--output-tokens", "200"}, ""},
+	} {
+		output, err := captureStdout(t, func() error { return startCommand(context.Background(), cfg, test.args) })
+		if err != nil {
+			t.Fatalf("%v: %v", test.args, err)
+		}
+		if test.expected == "" && strings.Contains(output, "Defaults used") || test.expected != "" && !strings.Contains(output, test.expected) {
+			t.Fatalf("%v: want %q:\n%s", test.args, test.expected, output)
+		}
+		if test.expected != "" && !strings.Contains(output, "on runpod (runpod's listed price of $") {
+			t.Fatalf("%v: the default cloud is not the one the setup is priced on:\n%s", test.args, output)
+		}
 	}
 }
