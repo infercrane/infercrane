@@ -59,7 +59,7 @@ func (s *Store) CreateOptimizationCampaign(ctx context.Context, campaign domain.
 			return campaign, false, errors.New("optimization campaign model must match the target deployment")
 		}
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO optimization_campaigns(id,tenant_id,idempotency_key,input_digest,model_identity,objective,source,intent,target_deployment_name,target_endpoint_name,agent_id,state,proposal_json,max_candidates,origin_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),?,?::jsonb,?,NULLIF(?,'')::jsonb,?,?) ON CONFLICT(tenant_id,idempotency_key) DO NOTHING`, campaign.ID, campaign.TenantID, campaign.IdempotencyKey, campaign.InputDigest, campaign.ModelIdentity, campaign.Objective, campaign.Source, campaign.Intent, campaign.TargetDeployment, campaign.TargetEndpoint, campaign.AgentID, optimizationcampaign.CampaignAwaitingApproval, campaign.ProposalJSON, len(candidates), campaign.OriginJSON, stamp, stamp)
+	result, err := tx.ExecContext(ctx, `INSERT INTO optimization_campaigns(id,tenant_id,idempotency_key,input_digest,model_identity,objective,source,intent,target_deployment_name,target_endpoint_name,agent_id,state,proposal_json,max_candidates,origin_json,migration_baseline_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),?,?::jsonb,?,NULLIF(?,'')::jsonb,NULLIF(?,''),?,?) ON CONFLICT(tenant_id,idempotency_key) DO NOTHING`, campaign.ID, campaign.TenantID, campaign.IdempotencyKey, campaign.InputDigest, campaign.ModelIdentity, campaign.Objective, campaign.Source, campaign.Intent, campaign.TargetDeployment, campaign.TargetEndpoint, campaign.AgentID, optimizationcampaign.CampaignAwaitingApproval, campaign.ProposalJSON, len(candidates), campaign.OriginJSON, campaign.MigrationBaselineKind, stamp, stamp)
 	if err != nil {
 		return campaign, false, err
 	}
@@ -159,7 +159,7 @@ func (s *Store) optimizationCampaign(ctx context.Context, predicate string, valu
 	return row, err
 }
 
-const optimizationCampaignColumns = `id,tenant_id,idempotency_key,input_digest,model_identity,objective,source,intent,COALESCE(target_deployment_name,''),COALESCE(target_endpoint_name,''),COALESCE(agent_id,''),state,proposal_json::text,max_candidates,approved_max_cost_usd,approval_expires_at,approved_by,approved_at,cancel_requested,failure_code,origin_json::text,created_at,updated_at`
+const optimizationCampaignColumns = `id,tenant_id,idempotency_key,input_digest,model_identity,objective,source,intent,COALESCE(target_deployment_name,''),COALESCE(target_endpoint_name,''),COALESCE(agent_id,''),state,proposal_json::text,max_candidates,approved_max_cost_usd,approval_expires_at,approved_by,approved_at,cancel_requested,failure_code,origin_json::text,COALESCE(migration_baseline_kind,''),created_at,updated_at`
 
 // scanOptimizationCampaign reads one campaign row selected with
 // optimizationCampaignColumns, without its candidates.
@@ -168,7 +168,7 @@ func scanOptimizationCampaign(scanner interface{ Scan(...any) error }) (domain.O
 	var cost sql.NullFloat64
 	var expiry, approvedAt, approvedBy, failure, origin sql.NullString
 	var created, updated string
-	if err := scanner.Scan(&row.ID, &row.TenantID, &row.IdempotencyKey, &row.InputDigest, &row.ModelIdentity, &row.Objective, &row.Source, &row.Intent, &row.TargetDeployment, &row.TargetEndpoint, &row.AgentID, &row.State, &row.ProposalJSON, &row.MaxCandidates, &cost, &expiry, &approvedBy, &approvedAt, &row.CancelRequested, &failure, &origin, &created, &updated); err != nil {
+	if err := scanner.Scan(&row.ID, &row.TenantID, &row.IdempotencyKey, &row.InputDigest, &row.ModelIdentity, &row.Objective, &row.Source, &row.Intent, &row.TargetDeployment, &row.TargetEndpoint, &row.AgentID, &row.State, &row.ProposalJSON, &row.MaxCandidates, &cost, &expiry, &approvedBy, &approvedAt, &row.CancelRequested, &failure, &origin, &row.MigrationBaselineKind, &created, &updated); err != nil {
 		return row, err
 	}
 	if cost.Valid {

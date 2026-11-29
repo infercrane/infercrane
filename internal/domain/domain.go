@@ -1116,6 +1116,25 @@ type DatasetReferences struct {
 // step is refused for good; a new Proof can pass again.
 var ErrMigrationVerdictSuperseded = errors.New("a newer migration verdict for this setup's revision is not PASS")
 
+// ErrMigrationPlanChanged: a migration step was prepared against a plan the
+// endpoint no longer serves, either the one the caller said it saw
+// (expected_plan_id) or the one the step read, because another step landed
+// first. Nothing changed; the caller reads the endpoint and decides again.
+var ErrMigrationPlanChanged = errors.New("the endpoint's serving plan changed")
+
+// ErrMigrationAbandonWouldCommit: abandon was asked from primary while the
+// baseline cannot serve, so it could only leave the new model alone, which is
+// finish. Nothing changed.
+var ErrMigrationAbandonWouldCommit = errors.New("the migration is on primary and its baseline cannot serve, so abandon would commit to the new model")
+
+// A migration campaign's baseline kind, recorded when the campaign is
+// created: a closed API behind an external binding, or an open model the
+// endpoint already serves through a deployment binding.
+const (
+	MigrationBaselineClosedAPI  = "closed_api"
+	MigrationBaselineDeployment = "deployment"
+)
+
 type Replica struct {
 	ID, TenantID, DeploymentID, RevisionID, ExternalKey, LifecycleState string
 	Provider, ProviderRequestID, ProviderResourceID                     string
@@ -1179,7 +1198,12 @@ type OptimizationCampaign struct {
 	TargetEndpoint, AgentID string
 	// OriginJSON is continualoptimizer.Origin for a run a Stay optimized
 	// check proposed; empty for a run a person created.
-	OriginJSON                    string
+	OriginJSON string
+	// MigrationBaselineKind is MigrationBaselineClosedAPI or
+	// MigrationBaselineDeployment for a migration campaign, recorded when it
+	// was created; empty for any other campaign, and for a migration campaign
+	// created before it was recorded (its baseline kind is then unknown).
+	MigrationBaselineKind         string
 	MaxCandidates                 int
 	ApprovedMaxCostUSD            *float64
 	ApprovalExpiresAt, ApprovedAt *time.Time

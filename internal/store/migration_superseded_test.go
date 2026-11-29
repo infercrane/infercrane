@@ -63,7 +63,7 @@ func TestMigrationCanaryRefusesASupersededPass(t *testing.T) {
 			if activated || !errors.Is(err, domain.ErrMigrationVerdictSuperseded) {
 				t.Fatalf("a superseded PASS: activated=%v err=%v", activated, err)
 			}
-			stage, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour)
+			stage, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, "")
 			if !refusedFor(stage, err, replaced) {
 				t.Fatalf("the refusal does not say why: %+v %v", stage.Evaluation, err)
 			}
@@ -71,7 +71,7 @@ func TestMigrationCanaryRefusesASupersededPass(t *testing.T) {
 				t.Fatalf("the endpoint moved: %s -> %s", before.ID, now.ID)
 			}
 			again := later(t, ctx, s, f.verdict(t, ctx, s, releaseguard.QualityPass, f.deployment.ActiveRevisionID), 2*time.Second)
-			if stage, err = s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); !refusedFor(stage, err, replaced) {
+			if stage, err = s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); !refusedFor(stage, err, replaced) {
 				t.Fatalf("a later PASS lifted the older PASS's refusal: %+v %v", stage.Evaluation, err)
 			}
 			if activated, _, err = s.StartMigrationCanary(ctx, "global", f.endpoint.Name, again.ID); err != nil || !activated {
@@ -112,14 +112,14 @@ func TestMigrationPrimaryRefusesASupersededPassAndRollbackStaysOpen(t *testing.T
 	}
 	canary := activePlan(t, ctx, s, f.endpoint.Name)
 	block := later(t, ctx, s, f.verdict(t, ctx, s, releaseguard.QualityBlock, f.deployment.ActiveRevisionID), time.Second)
-	stage, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour)
+	stage, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour, "")
 	if !refusedFor(stage, err, block) {
 		t.Fatalf("primary on a superseded PASS: %+v %v", stage.Evaluation, err)
 	}
 	if now := activePlan(t, ctx, s, f.endpoint.Name); now.ID != canary.ID {
 		t.Fatalf("a refused primary moved the endpoint: %+v", now)
 	}
-	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour)
+	rollback, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, "")
 	if err != nil || !rollback.Activated {
 		t.Fatalf("rollback under a superseded PASS: %+v %v", rollback.Evaluation, err)
 	}
@@ -132,7 +132,7 @@ func TestMigrationPrimaryRefusesASupersededPassAndRollbackStaysOpen(t *testing.T
 // primary on pass, with requests on both models for Release Guard to compare.
 func openModelPrimary(t *testing.T, ctx context.Context, s *Store, m openModelMigration, pass domain.MigrationQualityVerdict) {
 	t.Helper()
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("canary: %+v %v", stage.Evaluation, err)
 	}
 	policy, err := s.EndpointReleaseGuardPolicy(ctx, "global", m.endpoint.Name)
@@ -151,7 +151,7 @@ func openModelPrimary(t *testing.T, ctx context.Context, s *Store, m openModelMi
 	}
 	m.record(t, ctx, s, m.small, "small-superseded-1", 250, 100, 0, 20)
 	m.record(t, ctx, s, m.small, "small-superseded-2", 260, 100, 0, 20)
-	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour); err != nil || !stage.Activated {
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour, ""); err != nil || !stage.Activated {
 		t.Fatalf("primary: %+v %v", stage.Evaluation, err)
 	}
 }
@@ -169,7 +169,7 @@ func TestOpenModelFinishAndAbandonRefuseASupersededPass(t *testing.T) {
 		openModelPrimary(t, ctx, s, m, pass)
 		primary := activePlan(t, ctx, s, m.endpoint.Name)
 		block := later(t, ctx, s, m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityBlock, m.deployment.ActiveRevisionID), time.Second)
-		stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepFinish, "", 0, time.Hour)
+		stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepFinish, "", 0, time.Hour, "")
 		if !refusedFor(stage, err, block) {
 			t.Fatalf("finish on a superseded PASS: %+v %v", stage.Evaluation, err)
 		}
@@ -180,14 +180,14 @@ func TestOpenModelFinishAndAbandonRefuseASupersededPass(t *testing.T) {
 		if now := activePlan(t, ctx, s, m.endpoint.Name); now.ID != primary.ID {
 			t.Fatalf("a refused finish moved the endpoint: %+v", now)
 		}
-		if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour); err != nil || !stage.Activated {
+		if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, ""); err != nil || !stage.Activated {
 			t.Fatalf("rollback under a superseded PASS: %+v %v", stage.Evaluation, err)
 		}
 	})
 	t.Run("abandon", func(t *testing.T) {
 		m := newOpenModelMigration(t, ctx, s)
 		pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
-		if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+		if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
 			t.Fatalf("canary: %+v %v", stage.Evaluation, err)
 		}
 		canary := activePlan(t, ctx, s, m.endpoint.Name)
@@ -196,7 +196,7 @@ func TestOpenModelFinishAndAbandonRefuseASupersededPass(t *testing.T) {
 		if err := s.SetTargetHealth(ctx, m.bigTarget.ID, "unhealthy"); err != nil {
 			t.Fatal(err)
 		}
-		stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour)
+		stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour, "")
 		if !refusedFor(stage, err, block) {
 			t.Fatalf("abandon to the small model on a superseded PASS: %+v %v", stage.Evaluation, err)
 		}
@@ -207,7 +207,7 @@ func TestOpenModelFinishAndAbandonRefuseASupersededPass(t *testing.T) {
 		if err = s.SetTargetHealth(ctx, m.bigTarget.ID, "healthy"); err != nil {
 			t.Fatal(err)
 		}
-		if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour); err != nil || !stage.Activated {
+		if stage, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour, ""); err != nil || !stage.Activated {
 			t.Fatalf("abandon back to the large model: %+v %v", stage.Evaluation, err)
 		}
 		if now := activePlan(t, ctx, s, m.endpoint.Name); now.MigrationVerdictID != "" || len(now.Bindings) != 1 || now.Bindings[0].BindingID != m.big.ID {
@@ -280,7 +280,7 @@ func TestMigrationActivationRefusesAPassSupersededAfterTheGuard(t *testing.T) {
 				if step == MigrationStepCanary {
 					verdictID = pass.ID
 				}
-				stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, step, verdictID, 0, time.Hour)
+				stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, step, verdictID, 0, time.Hour, "")
 				done <- result{stage, err}
 			}()
 			waitForLockWait(t, ctx, s, "INSERT INTO endpoint_release_guard_evaluations%")
@@ -363,7 +363,7 @@ func TestMigrationActivationAndAVerdictWriteSerialize(t *testing.T) {
 		recordErr := make(chan error, 1)
 		go func() {
 			<-start
-			stage, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour)
+			stage, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, "")
 			staged <- stage
 			stageErr <- err
 		}()
@@ -387,7 +387,7 @@ func TestMigrationActivationAndAVerdictWriteSerialize(t *testing.T) {
 			}
 			continue
 		}
-		if primary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour); !refusedFor(primary, err, block) {
+		if primary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour, ""); !refusedFor(primary, err, block) {
 			t.Fatalf("round %d: the canary landed, and primary went on despite the BLOCK: %+v %v", round, primary.Evaluation, err)
 		}
 	}
