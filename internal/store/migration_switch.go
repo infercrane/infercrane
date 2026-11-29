@@ -157,6 +157,23 @@ func (s *Store) MigrationVerdictsForSetup(ctx context.Context, tenant, campaign,
 	return migrationVerdictsForSetup(ctx, s, tenant, campaign, run, revision)
 }
 
+// MigrationPassSupersededBy reads whether the PASS a serving plan cites still
+// holds, by the rule the switch applies under the endpoint's lock
+// (supersedingMigrationVerdict). It returns the verdict that supersedes it,
+// or nil when it holds. A cited verdict that is not found, or is not a PASS,
+// is an error, so a reader says the PASS was not read rather than that it
+// holds.
+func (s *Store) MigrationPassSupersededBy(ctx context.Context, tenant, verdictID string) (*domain.MigrationQualityVerdict, error) {
+	pass, err := migrationVerdictRow(ctx, s, tenant, verdictID)
+	if err != nil {
+		return nil, err
+	}
+	if pass.Verdict != releaseguard.QualityPass {
+		return nil, fmt.Errorf("the cited migration verdict %s is %s, not a PASS", pass.ID, pass.Verdict)
+	}
+	return supersedingMigrationVerdict(ctx, s, tenant, pass)
+}
+
 // supersededWords say which verdict replaced a PASS.
 func supersededWords(newer domain.MigrationQualityVerdict) string {
 	return fmt.Sprintf("a verdict for this setup's revision recorded no earlier than the PASS is %s (%s, %s): a superseded PASS moves no traffic to the new model; run a new Proof", newer.Verdict, newer.Code, newer.ID)

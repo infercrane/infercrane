@@ -480,3 +480,47 @@ func TestMigrationVerdictsAreFoundByTheEvidenceTheyName(t *testing.T) {
 		}
 	}
 }
+
+// The endpoint read uses the switch's rule: the PASS a canary serves on holds
+// until a BLOCK or UNKNOWN for its run and revision is recorded no earlier
+// than it (a tie fails closed); another run's or revision's verdict changes
+// nothing. A verdict that is not found, or not a PASS, is an error, never a
+// PASS that holds.
+func TestMigrationPassSupersededByReadsTheSwitchRule(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	f := newMigrationFixture(t, ctx, s)
+	pass := f.verdict(t, ctx, s, releaseguard.QualityPass, f.deployment.ActiveRevisionID)
+	if activated, _, err := s.StartMigrationCanary(ctx, "global", f.endpoint.Name, pass.ID); err != nil || !activated {
+		t.Fatalf("canary: activated=%v err=%v", activated, err)
+	}
+	cited := activePlan(t, ctx, s, f.endpoint.Name).MigrationVerdictID
+	if cited != pass.ID {
+		t.Fatalf("the canary cites %q, not the PASS %q", cited, pass.ID)
+	}
+	if by, err := s.MigrationPassSupersededBy(ctx, "global", cited); err != nil || by != nil {
+		t.Fatalf("a PASS that holds: by=%+v err=%v", by, err)
+	}
+	otherRevision := later(t, ctx, s, f.verdict(t, ctx, s, releaseguard.QualityBlock, "another-revision"), time.Second)
+	if by, err := s.MigrationPassSupersededBy(ctx, "global", cited); err != nil || by != nil {
+		t.Fatalf("another revision's BLOCK %s superseded it: by=%+v err=%v", otherRevision.ID, by, err)
+	}
+	if by, err := s.MigrationPassSupersededBy(ctx, "another-tenant", cited); !errors.Is(err, domain.ErrNotFound) || by != nil {
+		t.Fatalf("another tenant read the PASS: by=%+v err=%v", by, err)
+	}
+	tie := f.verdict(t, ctx, s, releaseguard.QualityUnknown, f.deployment.ActiveRevisionID)
+	at(t, ctx, s, tie, pass.CreatedAt)
+	if by, err := s.MigrationPassSupersededBy(ctx, "global", cited); err != nil || by == nil || by.ID != tie.ID {
+		t.Fatalf("an UNKNOWN at the PASS's instant: by=%+v err=%v", by, err)
+	}
+	block := later(t, ctx, s, f.verdict(t, ctx, s, releaseguard.QualityBlock, f.deployment.ActiveRevisionID), 2*time.Second)
+	if by, err := s.MigrationPassSupersededBy(ctx, "global", cited); err != nil || by == nil || by.ID != block.ID || by.Verdict != releaseguard.QualityBlock {
+		t.Fatalf("the newest superseding verdict is the BLOCK %s: by=%+v err=%v", block.ID, by, err)
+	}
+	if _, err := s.MigrationPassSupersededBy(ctx, "global", "no-such-verdict"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("an unknown verdict: %v", err)
+	}
+	if by, err := s.MigrationPassSupersededBy(ctx, "global", block.ID); err == nil || by != nil {
+		t.Fatalf("a cited BLOCK read as a PASS: by=%+v err=%v", by, err)
+	}
+}
