@@ -287,7 +287,7 @@ func (a API) stayOptimizedCheck(ctx context.Context, checks stayOptimizedStore, 
 	if modelFired && !retryLater {
 		observed.ModelRevision = model.Key
 	}
-	if evidence.hourly > 0 {
+	if evidence.hourly > 0 && !retryLater {
 		observed.HourlyUSDPerReplica, observed.PriceSource = evidence.hourly, evidence.priceSource
 	}
 	if scheduled && !retryLater {

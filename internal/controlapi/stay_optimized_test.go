@@ -391,6 +391,48 @@ func TestStayOptimizedTriesAgainWhenTheRegistryCannotBeRead(t *testing.T) {
 	}
 }
 
+// A price move alone fires a check. When the registry cannot be read, the
+// price it moved from stays recorded, so the next check fires on the same
+// move again rather than finding nothing changed.
+func TestStayOptimizedKeepsAPriceMoveWhenTheRegistryCannotBeRead(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	policy := continualoptimizer.DefaultPolicy()
+	policy.QualityEvalSet = digest
+	store := newStayOptimizedFake(t, policy)
+	var spec domain.DeploymentRevisionSpec
+	_ = json.Unmarshal([]byte(store.revisions[0].SpecJSON), &spec)
+	spec.RuntimeVersion = support.DefaultRuntimeVersion
+	encoded, _ := json.Marshal(spec)
+	store.revisions[0].SpecJSON = string(encoded)
+	yesterday := time.Now().UTC().Add(-24 * time.Hour)
+	observed, _ := json.Marshal(continualoptimizer.Observed{ScheduledAt: &yesterday, HourlyUSDPerReplica: 1, EngineRelease: "vllm@" + support.DefaultRuntimeVersion})
+	store.state.ObservedJSON = string(observed)
+	past := time.Now().Add(-time.Minute)
+	store.state.NextCheckAt = &past
+	store.registryErr = errors.New("connection reset")
+	loop := StayOptimized{API: stayOptimizedAPI(t, store), Owner: "instance-a"}
+	if _, err := loop.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	firesOnPrice := func(decision continualoptimizer.Decision) bool {
+		for _, trigger := range decision.Triggers {
+			if trigger.Kind == continualoptimizer.TriggerPriceChange {
+				return true
+			}
+		}
+		return false
+	}
+	var kept continualoptimizer.Observed
+	if len(store.decisions) != 1 || !firesOnPrice(store.decisions[0]) || store.campaign.ID != "" || json.Unmarshal([]byte(store.state.ObservedJSON), &kept) != nil || kept.HourlyUSDPerReplica != 1 {
+		t.Fatalf("decisions=%+v campaign=%q observed=%s", store.decisions, store.campaign.ID, store.state.ObservedJSON)
+	}
+	store.registryErr = nil
+	store.state.NextCheckAt = &past
+	if _, err := loop.RunOnce(context.Background()); err != nil || len(store.decisions) != 2 || !firesOnPrice(store.decisions[1]) {
+		t.Fatalf("the next check did not fire on the price again: err=%v decisions=%+v", err, store.decisions)
+	}
+}
+
 // The weekly check runs on its own: with nothing else changed, an endpoint
 // already on the pinned release is checked once the week has passed, and
 // not before.

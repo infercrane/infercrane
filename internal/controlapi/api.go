@@ -1596,22 +1596,39 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 	// The input digest covers the normalised input, so the eval set is
 	// stored as it is looked up: trimmed and in lower case.
 	request.Proposal.Input.QualityEvalSet = strings.ToLower(strings.TrimSpace(request.Proposal.Input.QualityEvalSet))
-	// A retried create of a run that already exists returns that run before
-	// anything that can change since is read again: the Data registry, the
-	// eval set's upload, the migration's baseline, the compute connection.
-	existing, found, retryErr := a.retriedCampaign(r.Context(), actor.TenantID, key, request.Proposal, request.Intent, request.TargetDeployment, request.TargetEndpoint)
-	if errors.Is(retryErr, domain.ErrConflict) {
-		writeError(w, http.StatusConflict, "idempotency_conflict", "idempotency key belongs to a different optimization proposal")
-		return
+	// The run is built once, as it is stored (campaignRecord): the create
+	// stores it and a retry is compared with it by the store's rule.
+	proposalJSON, marshalErr := json.Marshal(request.Proposal)
+	candidates, invalid := campaignCandidateRuns(request.Proposal)
+	record := func(agentID, baselineKind string) domain.OptimizationCampaign {
+		return campaignRecord(actor.TenantID, key, request.Proposal, proposalJSON, request.Intent, request.TargetDeployment, request.TargetEndpoint, agentID, baselineKind)
 	}
-	if retryErr != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "optimization run could not be read")
-		return
+	// answeredRetry answers a retried create of a run that already exists,
+	// with that run, before anything that can change since is read again:
+	// the Data registry, the eval set's upload, the migration's baseline,
+	// the compute connection. A key reused for another request is a
+	// conflict, as the store decides it.
+	answeredRetry := func(agentID string) bool {
+		if marshalErr != nil || invalid != "" {
+			return false
+		}
+		existing, found, retryErr := a.retriedCampaign(r.Context(), record(agentID, ""), len(candidates))
+		switch {
+		case errors.Is(retryErr, domain.ErrConflict):
+			writeError(w, http.StatusConflict, "idempotency_conflict", "idempotency key belongs to a different optimization proposal")
+		case retryErr != nil:
+			writeError(w, http.StatusInternalServerError, "internal", "optimization run could not be read")
+		case found:
+			_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "optimization_campaign.create", ResourceType: "optimization_campaign", ResourceName: existing.ID, Outcome: "succeeded"})
+			w.Header().Set("Location", "/api/v1/optimization/campaigns/"+existing.ID)
+			writeJSON(w, http.StatusOK, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(existing), a.campaignQualityInputs(r.Context(), actor.TenantID, existing)[existing.ID]), "created": false, "provider_mutation": false})
+		default:
+			return false
+		}
+		return true
 	}
-	if found {
-		_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "optimization_campaign.create", ResourceType: "optimization_campaign", ResourceName: existing.ID, Outcome: "succeeded"})
-		w.Header().Set("Location", "/api/v1/optimization/campaigns/"+existing.ID)
-		writeJSON(w, http.StatusOK, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(existing), a.campaignQualityInputs(r.Context(), actor.TenantID, existing)[existing.ID]), "created": false, "provider_mutation": false})
+	// A run on an agent's endpoint is compared once its agent is read, below.
+	if strings.TrimSpace(request.TargetEndpoint) == "" && answeredRetry("") {
 		return
 	}
 	if request.Proposal.Input.ComputeConnectionID != "" && actor.ID != "bootstrap" {
@@ -1661,6 +1678,9 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusUnprocessableEntity, "invalid_agent_run", refused)
 			return
 		}
+		if answeredRetry(agentID) {
+			return
+		}
 	}
 	// A declared live setup the proposal carries itself (an upgrade Proof on
 	// an agent's endpoint) is checked here, as the proposal API checks one
@@ -1698,18 +1718,15 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 		}
 		migrationBaselineKind = kind
 	}
-	proposalJSON, err := json.Marshal(request.Proposal)
-	if err != nil || len(proposalJSON) > 1<<20 {
+	if marshalErr != nil || len(proposalJSON) > 1<<20 {
 		writeError(w, http.StatusRequestEntityTooLarge, "proposal_too_large", "optimization proposal exceeds the one MiB storage boundary")
 		return
 	}
-	campaign := domain.OptimizationCampaign{TenantID: actor.TenantID, IdempotencyKey: key, InputDigest: request.Proposal.InputDigest, ModelIdentity: request.Proposal.Input.ModelIdentity, Objective: request.Proposal.Input.Objective, Source: request.Proposal.AlgorithmVersion, Intent: request.Intent, TargetDeployment: request.TargetDeployment, TargetEndpoint: request.TargetEndpoint, AgentID: agentID, ProposalJSON: string(proposalJSON), MigrationBaselineKind: migrationBaselineKind}
-	candidates, invalid := campaignCandidateRuns(request.Proposal)
 	if invalid != "" {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_proposal", invalid)
 		return
 	}
-	campaign, created, err := store.CreateOptimizationCampaign(r.Context(), campaign, candidates)
+	campaign, created, err := store.CreateOptimizationCampaign(r.Context(), record(agentID, migrationBaselineKind), candidates)
 	if errors.Is(err, domain.ErrConflict) {
 		writeError(w, http.StatusConflict, "idempotency_conflict", "idempotency key belongs to a different optimization proposal")
 		return

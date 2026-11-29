@@ -271,25 +271,24 @@ type retriedCampaignStore interface {
 	RetriedOptimizationCampaign(context.Context, domain.OptimizationCampaign, int) (domain.OptimizationCampaign, bool, error)
 }
 
-// retriedCampaign is the run this idempotency key already made from the same
-// request, built here exactly as the create stores it and compared by the
-// store's rule: the whole proposal counts, so a setup edited under the same
-// ID is a conflict (domain.ErrConflict). A run on an agent's endpoint is
-// left to the store's own replay, since its agent is read from live state.
-func (a API) retriedCampaign(ctx context.Context, tenant, key string, proposal optimizer.Proposal, intent, targetDeployment, targetEndpoint string) (domain.OptimizationCampaign, bool, error) {
+// retriedCampaign asks the store whether requested, built by campaignRecord
+// as the create stores it, is a retry of the run its idempotency key made.
+// The store decides by the create's own rule (optimizationcampaign.
+// SameRequest): found for the same request, domain.ErrConflict for another.
+func (a API) retriedCampaign(ctx context.Context, requested domain.OptimizationCampaign, setups int) (domain.OptimizationCampaign, bool, error) {
 	store, ok := a.Store.(retriedCampaignStore)
-	if !ok || strings.TrimSpace(targetEndpoint) != "" {
+	if !ok {
 		return domain.OptimizationCampaign{}, false, nil
 	}
-	proposalJSON, err := json.Marshal(proposal)
-	candidates, invalid := campaignCandidateRuns(proposal)
-	if err != nil || invalid != "" {
-		// The create refuses these itself.
-		return domain.OptimizationCampaign{}, false, nil
-	}
+	return store.RetriedOptimizationCampaign(ctx, requested, setups)
+}
+
+// campaignRecord is the run a create stores, and the request a retry is
+// compared with: the one place it is built.
+func campaignRecord(tenant, key string, proposal optimizer.Proposal, proposalJSON []byte, intent, targetDeployment, targetEndpoint, agentID, baselineKind string) domain.OptimizationCampaign {
 	if intent == "" {
 		intent = optimizationcampaign.IntentNewEndpoint
 	}
-	requested := domain.OptimizationCampaign{TenantID: tenant, IdempotencyKey: key, InputDigest: proposal.InputDigest, ModelIdentity: proposal.Input.ModelIdentity, Objective: proposal.Input.Objective, Source: proposal.AlgorithmVersion, Intent: intent, TargetDeployment: strings.TrimSpace(targetDeployment), ProposalJSON: string(proposalJSON)}
-	return store.RetriedOptimizationCampaign(ctx, requested, len(candidates))
+	return domain.OptimizationCampaign{TenantID: tenant, IdempotencyKey: key, InputDigest: proposal.InputDigest, ModelIdentity: proposal.Input.ModelIdentity, Objective: proposal.Input.Objective, Source: proposal.AlgorithmVersion, Intent: intent,
+		TargetDeployment: strings.TrimSpace(targetDeployment), TargetEndpoint: strings.TrimSpace(targetEndpoint), AgentID: agentID, ProposalJSON: string(proposalJSON), MigrationBaselineKind: baselineKind}
 }
