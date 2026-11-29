@@ -178,6 +178,16 @@ QWEN3_8B = Model("Qwen/Qwen3-8B", "b968826d9c46dd6066d109eabc6255188de91218", ()
                          # (modal_gpu.py --action check) before a paid campaign on it.
                          "vllm-0.34.0@L40S": EngineSetup()},
                  chosen_by="the small model of the cheap-GPU ladder: Qwen3-8B on one L4 before any H100")
+# The candidate of the right-size demonstration (rules-right-size-demo-2026-11-28.md): a smaller
+# size of the family the endpoint serves, judged against Qwen3-8B by the migration Proof. Same
+# tokenizer files as the 8B. On one L4 it gets the 8B's 8,192-token context, so both models
+# answer the graded items with the same room. No serving check yet: the paid chain runs one first.
+QWEN3_4B = Model("Qwen/Qwen3-4B", "1cfa9a7208912126459214e8b04321603b3df60c", (),
+                 "vLLM defaults, as Qwen3-8B",
+                 setups={"vllm-0.34.0@L4": EngineSetup(
+                     added_args=("--max-model-len", "8192"),
+                     added_because="the same context room as Qwen3-8B's server on one L4, so both models answer the graded items alike")},
+                 chosen_by="the candidate of the right-size demonstration: a smaller size of the family the endpoint serves")
 # The most downloaded FP8 checkpoint from Qwen, Z.ai and DeepSeek that fits one H100 on
 # 2026-11-21 (poc_modal.py choose-model). Its command is vLLM's own recipe for one H100 in FP8,
 # the page the model card links; the recipe needs vLLM 0.17 or later and transformers
@@ -220,7 +230,7 @@ QWEN38_27B_FP8 = Model("Qwen/Qwen3.8-27B-FP8", "c3a462cc3d38cf351f3b26cbd763469e
                        publisher_speculation=("--speculative-config", '{"method":"mtp","num_speculative_tokens":3}'),
                        speculation_source="https://recipes.vllm.ai/Qwen/Qwen3.8-27B.md?hardware=h100&variant=fp8&strategy=single_node_tp (read 2026-11-23)",
                        chosen_by="poc_modal.py choose-model: most downloaded FP8 checkpoint from Qwen, Z.ai and DeepSeek that fits one H100")
-MODELS = {model.id: model for model in (QWEN3_8B, QWEN38_27B_FP8)}
+MODELS = {model.id: model for model in (QWEN3_8B, QWEN3_4B, QWEN38_27B_FP8)}
 
 
 # Arguments a pod may pass to vLLM: the publishers' commands and the single-GPU changes the

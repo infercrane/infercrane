@@ -295,6 +295,20 @@ setup and each setup every item, 32 at a time, and judges them with the product'
 the same 1,000 items and the same rule that decided FP8 at load in the fast-track map's step 2.
 A 1,000-item set takes about 12 minutes of each server on an L4.
 
+### A model change judged by the migration Proof
+
+`migrate --model SMALLER --current-model CURRENT` runs a migration through the product: the
+endpoint serves CURRENT, the run's traffic goes to it through the gateway and is captured, and
+the migration Proof judges SMALLER against it on the committed task set
+(`right-size-demo-2026-11-28/`). The driver checks those inputs against their record
+(`inputs.json`) before it starts and refuses a folder that differs. After the verdict it tries
+the switch: on a PASS, activation as a canary, whose plan must cite the verdict and give the
+candidate more than 0% and at most 5% of the traffic by its weights (no traffic is sent through
+it), and then rollback to CURRENT alone; on a BLOCK or
+UNKNOWN, a canary that must be refused. It writes `right-size-demo-result.json`. The rules are
+`rules-right-size-demo-2026-11-28.md`, and the run of 29 November 2026 is in
+`docs/testing/qwen3-8b-to-4b-migration-l4-2026-11-29.md`, with its commands.
+
 ### A live endpoint after the campaign
 
 `run --keep-endpoint MINUTES` (at most 60) serves the current setup again after the campaign, as
@@ -375,8 +389,20 @@ The broker is the spend guard. Every remote container stops when the first of th
 - the pod stops renewing its lease for 3 minutes (pod, broker, or laptop gone),
 - the broker's estimated spend reaches `--budget-usd` (no new GPU within 10 minutes of the cap),
 - the broker exits: the Modal app is ephemeral and stops with it (`poc_modal.py stop-gpus`),
+- the driver is stopped: TERM, HUP and INT unwind it like Ctrl-C, so it deletes the endpoints and
+  stops the broker. The pods would keep renewing their leases otherwise, because the broker runs in
+  its own session. A signal the driver was started ignoring stays ignored: under `nohup` HUP is,
+  so closing the terminal does not end a run. The teardown's CLI calls have no timeout, so a
+  teardown that hangs is ended with KILL or QUIT, and the broker then stops the servers,
+- the driver is gone without unwinding (killed outright): the broker watches the driver's process
+  (`--harness-pid`), stops every container, and exits. The watch checks the pid only, every 5
+  seconds: if another process reuses the pid within one tick, the run falls back to the cap and the
+  timeout. It cannot stop a run whose driver is still running,
 - the function timeout, the hard cap per container: 6 hours, or less with `--gpu-timeout-minutes`
   (30 to 360). The broker defines the app, so the run's value reaches every container.
+
+Once the broker has stopped every container, for any of these reasons, it grants no new lease:
+a pod that restarts while the run ends gets no GPU.
 
 At most 4 GPUs run at once (the node also advertises only 4 lease slots), and at most 6
 start in one run, 12 with real text. The estimate uses Modal's list prices: H100 SXM5 $0.001097/s or H200
