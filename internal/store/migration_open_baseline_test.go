@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -313,27 +312,14 @@ func TestOpenModelMigrationSerializesSwitchesAndCapsTheCanary(t *testing.T) {
 		t.Fatalf("a 50%% canary was activated: %v", err)
 	}
 
-	var wg sync.WaitGroup
-	results := make([]error, 2)
-	activated := make([]bool, 2)
-	for index := range results {
-		wg.Add(1)
-		go func(index int) {
-			defer wg.Done()
-			stage, stageErr := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour)
-			results[index], activated[index] = stageErr, stage.Activated
-		}(index)
+	// The loser is refused with ErrConflict and changes nothing
+	// (migration_step_race_test.go).
+	steps := [2]string{MigrationStepCanary, MigrationStepCanary}
+	results := raceMigrationSteps(ctx, s, m.endpoint.Name, pass.ID, steps)
+	plan := settledRace(t, ctx, s, m.endpoint.Name, steps, results)
+	if !results[0].activated && !results[1].activated {
+		t.Fatalf("neither switch took the canary: %+v", results)
 	}
-	wg.Wait()
-	for index, stageErr := range results {
-		if stageErr != nil && !errors.Is(stageErr, ErrConflict) {
-			t.Fatalf("switch %d: %v", index, stageErr)
-		}
-	}
-	if !activated[0] && !activated[1] {
-		t.Fatalf("neither switch took the canary: %v", results)
-	}
-	plan := activePlan(t, ctx, s, m.endpoint.Name)
 	if plan.RoutingPolicy != "weighted" || plan.MigrationVerdictID != pass.ID || len(plan.Bindings) != 2 || canaryBasisPoints(plan, m.small.ID) > MaxMigrationCanaryBasisPoints {
 		t.Fatalf("after two switches at once: %+v", plan)
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/qualityevidence"
 	"github.com/infercrane/infercrane/internal/releaseguard"
@@ -76,15 +77,15 @@ func (s *Store) AuditEventRecorded(ctx context.Context, tenant, action, resource
 }
 
 // MigrationBaselineAnswers reports whether a baseline deployment has a
-// replica of the revision the graded check would ask (domain.ReplicaAnswers),
-// the same test the check itself uses.
+// replica of the revision the graded check would ask, by the check's own
+// test (optimizationcampaign.ReplicaAnswers).
 func (s *Store) MigrationBaselineAnswers(ctx context.Context, tenant, deploymentID, revisionID string) (bool, error) {
 	replicas, err := s.ReplicasForDeployment(ctx, tenant, deploymentID)
 	if err != nil {
 		return false, err
 	}
 	for _, replica := range replicas {
-		if domain.ReplicaAnswers(replica, revisionID) {
+		if optimizationcampaign.ReplicaAnswers(replica, revisionID) {
 			return true, nil
 		}
 	}
@@ -672,16 +673,35 @@ func (s *Store) StageMigration(ctx context.Context, tenant, endpointName, step, 
 		return stage, err
 	}
 	stage.Plan = plan
-	if err = s.SetEndpointPlan(ctx, tenant, endpointName, plan.ID, "candidate"); err != nil {
+	// The step was prepared against the plan the endpoint served when it
+	// was read. When two steps run at once, one of them finds the other's
+	// change at the candidate, the evaluation, or the activation below, and
+	// is refused with ErrConflict, leaving the endpoint as the other left it.
+	preparedOn := resolved.ActivePlan.ID
+	if err = s.setEndpointPlan(ctx, tenant, endpointName, plan.ID, "candidate", &preparedOn); err != nil {
 		return stage, err
 	}
-	if stage.Evaluation, err = s.EvaluateEndpointReleaseGuard(ctx, tenant, endpointName, window); err != nil {
+	evaluation, err := s.EvaluateEndpointReleaseGuard(ctx, tenant, endpointName, window)
+	if errors.Is(err, ErrConflict) {
+		// The candidate this step staged is gone: another step was taken.
+		return stage, errEndpointPlanChanged
+	}
+	if err != nil {
 		return stage, err
 	}
+	if evaluation.CandidateServingPlanID != plan.ID || evaluation.ActiveServingPlanID != preparedOn {
+		// The guard judged another step's plan, or this one against
+		// another active plan.
+		return stage, errEndpointPlanChanged
+	}
+	stage.Evaluation = evaluation
 	if stage.Evaluation.Decision != "PASS" {
 		return stage, nil
 	}
-	if err = s.SetEndpointPlan(ctx, tenant, endpointName, plan.ID, "active"); err != nil {
+	if err = s.setEndpointPlan(ctx, tenant, endpointName, plan.ID, "active", &preparedOn); errors.Is(err, ErrConflict) {
+		// The candidate or the active plan changed after the evaluation.
+		return stage, errEndpointPlanChanged
+	} else if err != nil {
 		return stage, err
 	}
 	stage.Activated = true
@@ -729,6 +749,10 @@ func (s *Store) findOrCreatePlan(ctx context.Context, tenant string, resolved do
 // takes: at most 5% of the endpoint's traffic to the verdict's deployment.
 func (s *Store) StartMigrationCanary(ctx context.Context, tenant, endpoint, verdictID string) (bool, string, error) {
 	stage, err := s.StageMigration(ctx, tenant, endpoint, MigrationStepCanary, verdictID, MaxMigrationCanaryBasisPoints, time.Hour)
+	if errors.Is(err, errServingPlanAlreadyActive) {
+		// A retried activation: this verdict's canary already serves.
+		return true, "", nil
+	}
 	if err == nil && !stage.Activated && strings.Contains(stage.Evaluation.ReasonCodesJSON, `"migration_canary_baseline_not_routed"`) {
 		// Transient: the caller may wait and try again.
 		return false, stage.Evaluation.Decision, domain.ErrMigrationBaselineNotRouted

@@ -305,6 +305,14 @@ type replicaLister interface {
 	ReplicasForDeployment(context.Context, string, string) ([]domain.Replica, error)
 }
 
+// ReplicaAnswers reports whether a replica can answer requests to a revision
+// directly: ready or active, healthy, with an address and a provider. The
+// graded check of a migration asks such a replica, and a migration whose
+// baseline has none is refused before it starts.
+func ReplicaAnswers(replica domain.Replica, revisionID string) bool {
+	return revisionID != "" && replica.RevisionID == revisionID && replica.Endpoint != "" && replica.Provider != "" && replica.Health == "healthy" && (replica.LifecycleState == "ready" || replica.LifecycleState == "active")
+}
+
 // liveReplica selects the lowest-ordinal healthy ready replica of one exact
 // revision and the credential it was started with.
 func liveReplica(ctx context.Context, store replicaLister, backends map[string]BenchmarkBackend, tenant string, deployment domain.Deployment, revisionID string) (domain.Replica, BenchmarkBackend, string, error) {
@@ -315,7 +323,7 @@ func liveReplica(ctx context.Context, store replicaLister, backends map[string]B
 	var selected domain.Replica
 	ordinal := int(^uint(0) >> 1)
 	for _, replica := range replicas {
-		if domain.ReplicaAnswers(replica, revisionID) && replica.Ordinal < ordinal {
+		if ReplicaAnswers(replica, revisionID) && replica.Ordinal < ordinal {
 			selected, ordinal = replica, replica.Ordinal
 		}
 	}

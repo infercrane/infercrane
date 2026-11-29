@@ -165,6 +165,11 @@ Approving the run's winner with `infercrane optimize activate` takes the canary 
 The canary interleaves: at 5% it sends one request in every 20 to your deployment, not a first
 run of requests.
 
+Steps land one at a time. When two steps are taken on an endpoint at once, one takes effect and the
+other is refused with 409 Conflict and changes nothing: read the endpoint and decide again. A step
+whose plan the endpoint already serves, such as the same canary twice, is refused the same way. An
+activation retried after its canary landed finds that canary serving and is done.
+
 A plan that routes between a closed API and an open model never passes the usual same-model check;
 a migration plan cites its signed verdict instead, and only for the endpoint, binding, and revision
 it judged. A weighted plan across two different models exists only as a migration canary. Release

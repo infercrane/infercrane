@@ -464,7 +464,7 @@ func (a API) validMigrationCampaign(w http.ResponseWriter, r *http.Request, tena
 	if binding.Kind == "deployment" {
 		// The graded check asks a replica of the baseline's active revision;
 		// without one every setup would end "reference unavailable" after it
-		// was paid for. The test is the check's own (domain.ReplicaAnswers).
+		// was paid for. The test is the check's own (optimizationcampaign.ReplicaAnswers).
 		ready, readyErr := proofStore.MigrationBaselineAnswers(r.Context(), tenant, baseline.Deployment.ID, baseline.Deployment.ActiveRevisionID)
 		if readyErr != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "the baseline's replicas could not be read")
