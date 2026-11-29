@@ -235,6 +235,8 @@ func validateMigrationPlan(ctx context.Context, tx *tx, tenant string, plan doma
 //     open-model baseline only. It stops being a fallback and rollback ends.
 //   - abandon:  canary -> [owned] on its own, for an open-model baseline that
 //     cannot serve, so rollback is refused; on the canary's PASS verdict.
+//     From primary, abandon is a rollback or is refused: committing to the
+//     owned deployment from primary is always finish.
 func migrationTransition(resolved domain.ResolvedEndpoint, baselineOf func(domain.ServingPlan) string) (step, owned, baseline string) {
 	active, candidate := resolved.ActivePlan, resolved.CandidatePlan
 	if candidate == nil {
@@ -424,7 +426,7 @@ func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resol
 		}
 		switch {
 		case !judged:
-			topology["owned"] = "the new model serves another revision than the one the verdict judged: run a new Proof"
+			topology["owned"] = "the new model serves another revision than the one the verdict judged: put the judged revision back on it, or restore the baseline and roll back; a new Proof needs the baseline serving"
 			return record("REJECT", []string{"migration_" + step + "_revision_not_judged"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
 		case !ready:
 			return record("REJECT", []string{"migration_" + step + "_owned_not_ready"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
@@ -647,9 +649,15 @@ func (s *Store) StageMigration(ctx context.Context, tenant, endpointName, step, 
 			return stage, fmt.Errorf("%w: %v", ErrMigrationRead, readyErr)
 		}
 		target := baselineID
-		if !ready {
-			// The baseline cannot take traffic back: the owned deployment
-			// stays alone, if its PASS verdict still holds.
+		switch {
+		case !ready && active.RoutingPolicy == "primary-fallback":
+			// From primary, abandoning never commits to the owned deployment:
+			// that is finish, taken explicitly.
+			return stage, fmt.Errorf("%w: the migration is on primary and its baseline cannot serve, so abandon would commit to the new model; run infercrane migrate finish %s to keep the new model alone (rollback then ends), or start the baseline (or wake it if it scales to zero) and roll back", ErrConflict, endpointName)
+		case !ready:
+			// From a canary the baseline cannot take traffic back: the owned
+			// deployment stays alone, if its PASS verdict still holds. The
+			// guard reads both again before it commits.
 			for _, planned := range active.Bindings {
 				if planned.BindingID != baselineID {
 					target = planned.BindingID

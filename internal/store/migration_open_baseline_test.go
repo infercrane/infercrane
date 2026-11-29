@@ -443,7 +443,7 @@ func TestOpenModelMigrationFinishAndAbandonCheckTheJudgedRevision(t *testing.T) 
 		t.Fatal(err)
 	}
 	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour)
-	if err != nil || stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_abandon_revision_not_judged") || !strings.Contains(stage.Evaluation.MetricsJSON, "run a new Proof") {
+	if err != nil || stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_abandon_revision_not_judged") || !strings.Contains(stage.Evaluation.MetricsJSON, "put the judged revision back") {
 		t.Fatalf("abandon to a revision the verdict did not judge: %+v %v", stage.Evaluation, err)
 	}
 }
@@ -466,5 +466,59 @@ func TestAuditEventRecordedFindsOnlyTheSameEvent(t *testing.T) {
 		if found, err := s.AuditEventRecorded(ctx, test.tenant, "deployment.cleanup_held", "deployment", "qwen-big", test.outcome); err != nil || found != test.want {
 			t.Errorf("%s: found=%v err=%v", name, found, err)
 		}
+	}
+}
+
+// From primary, abandon never commits to the small model: with the large
+// model down it is refused and names finish; with it ready it rolls back.
+func TestOpenModelMigrationAbandonFromPrimaryNeverCommits(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	m := newOpenModelMigration(t, ctx, s)
+	pass := m.verdictAgainst(t, ctx, s, m.big, releaseguard.QualityPass, m.deployment.ActiveRevisionID)
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour); err != nil || !stage.Activated {
+		t.Fatalf("canary: %+v %v", stage.Evaluation, err)
+	}
+	policy, err := s.EndpointReleaseGuardPolicy(ctx, "global", m.endpoint.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.Enabled, policy.MinimumRequests, policy.MaxTTFTRegressionPercent, policy.MaxLatencyRegressionPercent = true, 2, 300, 300
+	if _, err = s.SetEndpointReleaseGuardPolicy(ctx, "global", m.endpoint.Name, policy); err != nil {
+		t.Fatal(err)
+	}
+	for index, ttft := range []float64{300, 320} {
+		input, cached, output, served := 100, 0, 20, ttft
+		if err = s.RecordRequest(ctx, domain.InferenceRecord{RequestID: "big-abandon-" + string(rune('a'+index)) + m.suffix, TenantID: "global", EndpointID: m.endpoint.ID, BindingID: m.big.ID, DeploymentID: m.bigDeployment.ID, RevisionID: m.bigDeployment.ActiveRevisionID, OperationName: "chat", StartedAt: time.Now().UTC(), StatusCode: 200, LatencyMS: served * 2, TTFTMS: &served, InputTokens: &input, OutputTokens: &output, CachedInputTokens: &cached}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.record(t, ctx, s, m.small, "small-abandon-1", 250, 100, 0, 20)
+	m.record(t, ctx, s, m.small, "small-abandon-2", 260, 100, 0, 20)
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour); err != nil || !stage.Activated {
+		t.Fatalf("primary: %+v %v", stage.Evaluation, err)
+	}
+
+	// The large model down: abandon is refused and names the real choices.
+	if err = s.SetTargetHealth(ctx, m.bigTarget.ID, "unhealthy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "migrate finish") || !strings.Contains(err.Error(), "roll back") {
+		t.Fatalf("abandon from primary with the large model down: %v", err)
+	}
+	if plan := activePlan(t, ctx, s, m.endpoint.Name); plan.RoutingPolicy != "primary-fallback" || plan.MigrationVerdictID != pass.ID {
+		t.Fatalf("a refused abandon moved traffic: %+v", plan)
+	}
+
+	// The large model ready again: abandon rolls back to it.
+	if err = s.SetTargetHealth(ctx, m.bigTarget.ID, "healthy"); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepAbandon, "", 0, time.Hour)
+	if err != nil || !stage.Activated || !strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_rollback_to_baseline") || strings.Contains(stage.Evaluation.ReasonCodesJSON, "migration_finished") {
+		t.Fatalf("abandon from primary with the large model ready: %+v %v", stage.Evaluation, err)
+	}
+	if plan := activePlan(t, ctx, s, m.endpoint.Name); plan.MigrationVerdictID != "" || len(plan.Bindings) != 1 || plan.Bindings[0].BindingID != m.big.ID {
+		t.Fatalf("after abandoning from primary: %+v", plan)
 	}
 }

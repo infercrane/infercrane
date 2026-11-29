@@ -182,13 +182,17 @@ func closedAPIStep(evaluation map[string]any) bool {
 	return closed
 }
 
-// abandonedTo says where an abandoned migration left the endpoint.
+// abandonedTo says where an abandoned migration left the endpoint, from the
+// reason the server reported; it never guesses.
 func abandonedTo(evaluation map[string]any) string {
 	reasons, _ := json.Marshal(evaluation["reasons"])
-	if strings.Contains(string(reasons), "migration_abandoned_to_owned") {
+	switch {
+	case strings.Contains(string(reasons), `"migration_abandoned_to_owned"`):
 		return "your deployment serves alone"
+	case strings.Contains(string(reasons), `"migration_rollback_to_baseline"`):
+		return "the baseline serves alone"
 	}
-	return "the baseline serves alone"
+	return "see the endpoint's plan for what serves now"
 }
 
 // migrationReasonWords says in plain words what a refused step needs, for
@@ -199,8 +203,8 @@ func migrationReasonWords(evaluation map[string]any) string {
 		"migration_canary_baseline_not_routed":  "the endpoint must serve on the baseline alone, and the baseline must be ready, before a canary",
 		"migration_rollback_baseline_not_ready": "the baseline deployment has no ready replica: start it, or wake it if it scales to zero, then roll back (or abandon the migration)",
 		"migration_finish_owned_not_ready":      "your deployment must be ready to serve alone",
-		"migration_finish_revision_not_judged":  "your deployment serves another revision than the one the verdict judged: run a new Proof",
-		"migration_abandon_revision_not_judged": "your deployment serves another revision than the one the verdict judged: run a new Proof",
+		"migration_finish_revision_not_judged":  "your deployment serves another revision than the one the verdict judged: put the judged revision back on it, or restore the baseline and roll back",
+		"migration_abandon_revision_not_judged": "your deployment serves another revision than the one the verdict judged: put the judged revision back on it, or restore the baseline and roll back",
 		"migration_abandon_owned_not_ready":     "neither model can serve alone yet: wait until one is ready",
 		"migration_abandon_baseline_ready":      "the baseline is ready: roll back instead",
 		"migration_quality_verdict_invalid":     "the verdict no longer holds (another revision, or another endpoint): run a new Proof",

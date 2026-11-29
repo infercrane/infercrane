@@ -206,7 +206,7 @@ Everything above applies, with these differences:
   | primary | primary-fallback: the new model first, the current model as fallback | endpoint Release Guard on the two bindings' requests from the canary |
   | rollback | the current model alone | the current model is ready; otherwise it is refused (`migration_rollback_baseline_not_ready`) and traffic stays where it is. Start it, or wake it if it scales to zero, then roll back |
   | finish | the new model alone | after primary, while the new model is ready and still serves the revision the verdict judged. The current model stops being a fallback and rollback ends |
-  | abandon | the current model alone if it is ready, otherwise the new model alone | from a canary or primary that can go neither forward nor back; to the new model only on its PASS verdict for the revision it serves. It is audited like every step |
+  | abandon | from a canary: the current model alone if it is ready, otherwise the new model alone. From primary: the current model alone | from a canary, to the new model only on its PASS verdict for the revision it serves, read again before it commits. From primary, abandon never commits to the new model: it rolls back when the current model is ready and is refused otherwise; committing is always `finish`. It is audited like every step |
 
   The verdict names the revision of the current model that answered. After a new revision there,
   run a new Proof. `infercrane optimize activate` keeps trying a canary refused because the current
@@ -215,13 +215,23 @@ Everything above applies, with these differences:
   plan publishes only the routes that are ready. If the current model goes down after the canary was
   admitted, the new model serves all of the endpoint's traffic until the current model is back,
   because failing most requests would be worse.
+- **Two notions of ready.** A switch step needs a model that can take traffic: a healthy server
+  attached to its deployment, or a ready replica of its active revision. A run and its graded check
+  need more: a replica of the active revision that answers requests directly, with an address. A
+  server you attached can serve traffic, but the graded check cannot ask it. So a run can be
+  refused (`migration_baseline_not_serving`) while rollback to the same model is allowed.
 - **When it cannot go forward or back.**
   - Primary with both models down: nothing serves until one is back. Roll back when the current
     model is ready again, or finish when the new model is.
   - A canary with the current model down, and Release Guard refusing primary: rollback is refused
     while the current model cannot serve. `infercrane migrate abandon ENDPOINT` leaves the new model
     serving alone on its PASS verdict. Once the current model is ready again, abandon rolls back
-    instead.
+    instead. From primary, abandon is refused while the current model is down: choose `finish`, or
+    start the current model and roll back.
+  - The current model down, and the new model now on a revision the verdict did not judge: every
+    step is refused, and traffic stays on that revision. A new Proof needs the current model
+    serving, so the exits are: start the current model again and roll back; put the judged revision
+    back on the new model and then finish or abandon; or delete the endpoint.
 - **Retiring the current model is yours.** InferCrane does not scale it down. When the new model has
   served as primary for as long as you want, run `infercrane migrate finish` and then scale the old
   deployment down or delete it. Finishing ends the rollback path. Until then you pay for both, and
