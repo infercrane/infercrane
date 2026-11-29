@@ -5,12 +5,18 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 project=${INFERCRANE_RESTORE_PROJECT:-"infercrane-restore-$(date -u +%Y%m%d%H%M%S)-$$"}
 evidence=$(mktemp -d)
 compose="docker compose --project-name $project --file $root/compose.yaml --file $root/compose.ha.yaml"
+# One cleanup, on success, failure or a signal; a signal ends the script at once.
 cleanup() {
-  docker rm -f "$project-restored-control" >/dev/null 2>&1 || true
-  $compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  trap '' HUP INT TERM
+  "$root/scripts/record-docker-volumes.sh" "$project" "$project-restored-control"
+  docker rm -f --volumes "$project-restored-control" >/dev/null 2>&1 || true
+  $compose down --rmi local --volumes --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$evidence"
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 $compose up --build -d postgres worker-a worker-b infercrane >/dev/null
 attempt=0

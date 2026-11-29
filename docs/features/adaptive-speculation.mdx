@@ -123,9 +123,11 @@ infercrane-specswitch --config switch.json --check
 infercrane-specswitch --config switch.json
 ```
 
-`--config-json` takes the same document as one argument. A zero timing takes its default. Bands
-must rise and end in an open band. A configuration holds two to four engines, a queue of at most
-4,096 requests and 512 MiB of queued request bodies; a request body is at most 16 MiB.
+`--config-json` takes the same document as one argument. Once the command serves, it logs
+`speculation switch serving` with the addresses it holds, `listen` and `admin`; a port of 0 takes
+one the system picks. A zero timing takes its default. Bands must rise and end in an open band. A
+configuration holds two to four engines, a queue of at most 4,096 requests and 512 MiB of queued
+request bodies; a request body is at most 16 MiB.
 
 The two policies differ above one draft token's room: for all output, one draft token keeps the
 lead it had at 128 on the map; for output within a first-token limit, requests that wait for room

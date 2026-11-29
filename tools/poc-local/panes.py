@@ -31,7 +31,7 @@ monitor = live.monitor
 B, DIM, R = "\x1b[1m", "\x1b[2m", "\x1b[0m"
 GREEN, AMBER, RED, PURPLE, BLUE, GRAY = "\x1b[38;5;36m", "\x1b[38;5;214m", "\x1b[38;5;203m", "\x1b[38;5;141m", "\x1b[38;5;75m", "\x1b[38;5;245m"
 STAGES = ["proposed", "provisioning", "ready", "measuring", "validating", "ranked", "qualified"]
-STATE_WORDS = {"proposed": "queued", "provisioning": "starting a server", "ready": "server ready", "measuring": "measuring vs your current setup",
+STATE_WORDS = {"proposed": "queued", "provisioning": "starting a server", "ready": "server ready", "measuring": "measuring, each setup on its own server in the same time window",
                "validating": "checking answer quality", "ranked": "measured", "qualified": "winner", "rejected": "rejected", "inconclusive": "no clear result",
                "failed": "failed", "cancelled": "cancelled", "cleaned": "server removed"}
 REASON_WORDS = {"measured_no_measurable_difference": "no real difference", "release_guard_rejected": "failed the safety check", "quality_failed": "answers got worse"}
