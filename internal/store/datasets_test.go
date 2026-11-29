@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/infercrane/infercrane/internal/continualoptimizer"
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 )
 
@@ -133,8 +135,8 @@ func TestDeletingADatasetWithItsUploadRemovesBoth(t *testing.T) {
 	if registered, err := s.Dataset(ctx, "global", stored); err != nil || !registered.StoredByInferCrane {
 		t.Fatalf("before: %+v %v", registered, err)
 	}
-	if err := s.DeleteDatasetWithUpload(ctx, "global", stored); err != nil {
-		t.Fatalf("delete with the upload: %v", err)
+	if references, err := s.DeleteDatasetWithUpload(ctx, "global", stored); err != nil || references != (domain.DatasetReferences{}) {
+		t.Fatalf("delete with the upload: %+v %v", references, err)
 	}
 	if _, err := s.Dataset(ctx, "global", stored); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("the registration stayed: %v", err)
@@ -145,7 +147,7 @@ func TestDeletingADatasetWithItsUploadRemovesBoth(t *testing.T) {
 
 	alone, _ := set()
 	register(alone)
-	if err := s.DeleteDatasetWithUpload(ctx, "global", alone); !errors.Is(err, domain.ErrDatasetNoUpload) {
+	if _, err := s.DeleteDatasetWithUpload(ctx, "global", alone); !errors.Is(err, domain.ErrDatasetNoUpload) {
 		t.Fatalf("a registration without a copy: %v", err)
 	}
 	if _, err := s.Dataset(ctx, "global", alone); err != nil {
@@ -154,10 +156,72 @@ func TestDeletingADatasetWithItsUploadRemovesBoth(t *testing.T) {
 
 	unregistered, unregisteredBody := set()
 	upload(unregisteredBody)
-	if err := s.DeleteDatasetWithUpload(ctx, "global", unregistered); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := s.DeleteDatasetWithUpload(ctx, "global", unregistered); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("an unregistered digest: %v", err)
 	}
 	if _, err := s.QualityEvalSet(ctx, "global", unregistered); err != nil {
 		t.Fatalf("an upload without a registration was deleted: %v", err)
+	}
+}
+
+// The same set registered and uploaded in two tenants: one tenant's delete
+// with the upload removes only its own rows, and deleting it again finds
+// nothing. The answer counts what still names the set in that tenant: runs
+// awaiting approval, runs in progress, and Stay optimized policies; another
+// tenant's run is not counted.
+func TestDeletingADatasetWithItsUploadStaysInItsTenantAndCountsWhatNamesIt(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	if err := s.CreateTenant(ctx, "other-tenant", "other"); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(fmt.Sprintf(`{"schema":"infercrane.dev/quality-eval-set/v1","name":"shared-%d","version":"1","grading":"answer_line","prompts":[{"id":"a","prompt":"6 x 7? Answer:","expected":["42"]}]}`, time.Now().UnixNano()))
+	digest := qualitycheck.Digest(body)
+	expires := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
+	for _, tenant := range []string{"global", "other-tenant"} {
+		if _, _, err := s.RecordDataset(ctx, domain.Dataset{TenantID: tenant, ContentDigest: digest, Name: "shared", Kind: "task_set", Records: 1, Manifest: json.RawMessage(`{"content_digest":"` + digest + `"}`), CreatedBy: "operator", ExpiresAt: &expires}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.RecordQualityEvalSet(ctx, tenant, "operator", body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newMigrationFixture(t, ctx, s)
+	run := func(tenant, key string) domain.OptimizationCampaign {
+		t.Helper()
+		campaign, _, err := s.CreateOptimizationCampaign(ctx, domain.OptimizationCampaign{TenantID: tenant, IdempotencyKey: key + "-" + f.suffix, InputDigest: strings.Repeat("4", 64), ModelIdentity: "Qwen/Qwen3-0.6B", Objective: "interactive", Source: "fixture", Intent: optimizationcampaign.IntentNewEndpoint, ProposalJSON: `{"schema_version":"infercrane.optimizer.proposal/v1","input":{"quality_eval_set":"` + digest + `"}}`},
+			[]domain.OptimizationCandidateRun{{ProposalCandidateID: strings.Repeat("3", 64), Rank: 1, EvidenceState: "unmeasured", DeploymentSpecJSON: `{"name":"qwen"}`, PredictedEvidenceJSON: `{}`, ActualEvidenceJSON: `{}`}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return campaign
+	}
+	run("global", "awaiting")
+	approved := run("global", "approved")
+	if _, err := s.ExecContext(ctx, `UPDATE optimization_campaigns SET state=? WHERE id=?`, optimizationcampaign.CampaignRunning, approved.ID); err != nil {
+		t.Fatal(err)
+	}
+	finished := run("global", "finished")
+	if _, err := s.ExecContext(ctx, `UPDATE optimization_campaigns SET state=? WHERE id=?`, optimizationcampaign.CampaignQualified, finished.ID); err != nil {
+		t.Fatal(err)
+	}
+	policy := continualoptimizer.DefaultPolicy()
+	policy.QualityEvalSet = digest
+	if _, err := s.SetContinualOptimizationPolicy(ctx, "global", f.deployment.Name, policy); err != nil {
+		t.Fatal(err)
+	}
+
+	references, err := s.DeleteDatasetWithUpload(ctx, "global", digest)
+	if err != nil || references != (domain.DatasetReferences{RunsAwaitingApproval: 1, RunsInProgress: 1, StayOptimizedPolicies: 1}) {
+		t.Fatalf("references %+v err=%v", references, err)
+	}
+	if registered, err := s.Dataset(ctx, "other-tenant", digest); err != nil || !registered.StoredByInferCrane {
+		t.Fatalf("the other tenant's registration or upload went: %+v %v", registered, err)
+	}
+	if _, err := s.QualityEvalSet(ctx, "other-tenant", digest); err != nil {
+		t.Fatalf("the other tenant's upload went: %v", err)
+	}
+	if _, err := s.DeleteDatasetWithUpload(ctx, "global", digest); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("deleting it again: %v", err)
 	}
 }

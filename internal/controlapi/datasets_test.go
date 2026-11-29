@@ -78,18 +78,18 @@ func (s *datasetFakeStore) DeleteDataset(_ context.Context, tenant, digest strin
 	return nil
 }
 
-func (s *datasetFakeStore) DeleteDatasetWithUpload(_ context.Context, tenant, digest string) error {
+func (s *datasetFakeStore) DeleteDatasetWithUpload(_ context.Context, tenant, digest string) (domain.DatasetReferences, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.items[tenant+"|"+digest]; !ok {
-		return domain.ErrNotFound
+		return domain.DatasetReferences{}, domain.ErrNotFound
 	}
 	if !s.uploads[tenant+"|"+digest] {
-		return domain.ErrDatasetNoUpload
+		return domain.DatasetReferences{}, domain.ErrDatasetNoUpload
 	}
 	delete(s.items, tenant+"|"+digest)
 	delete(s.uploads, tenant+"|"+digest)
-	return nil
+	return domain.DatasetReferences{RunsAwaitingApproval: 1, RunsInProgress: 2, StayOptimizedPolicies: 1}, nil
 }
 
 func datasetCall(t *testing.T, api API, method, path, body string) *httptest.ResponseRecorder {
@@ -261,11 +261,15 @@ func TestDeletingADatasetCanRemoveItsUploadedCopy(t *testing.T) {
 		uploadRemains bool
 		audits        []string
 	}{
-		"with the upload":         {"?with_upload=true", true, http.StatusOK, `{"removed":{"registration":true,"uploaded_copy":true}}`, false, false, []string{"dataset.delete", "quality_eval_set.delete"}},
+		"with the upload":         {"?with_upload=true", true, http.StatusOK, `{"removed":{"registration":true,"uploaded_copy":true},"still_referenced_by":{"runs_awaiting_approval":1,"runs_in_progress":2,"stay_optimized_policies":1}}`, false, false, []string{"dataset.delete", "quality_eval_set.delete"}},
 		"asked for a missing one": {"?with_upload=true", false, http.StatusConflict, "dataset_upload_not_found", true, false, nil},
 		"the default":             {"", true, http.StatusNoContent, "", false, true, []string{"dataset.delete"}},
 		"with_upload=false":       {"?with_upload=false", true, http.StatusNoContent, "", false, true, []string{"dataset.delete"}},
-		"an unreadable flag":      {"?with_upload=maybe", true, http.StatusBadRequest, "invalid_query", true, true, nil},
+		"an unreadable flag":      {"?with_upload=maybe", true, http.StatusUnprocessableEntity, "validation_failed", true, true, nil},
+		"one for true":            {"?with_upload=1", true, http.StatusUnprocessableEntity, "validation_failed", true, true, nil},
+		"t for true":              {"?with_upload=t", true, http.StatusUnprocessableEntity, "validation_failed", true, true, nil},
+		"an empty value":          {"?with_upload=", true, http.StatusUnprocessableEntity, "validation_failed", true, true, nil},
+		"twice":                   {"?with_upload=true&with_upload=false", true, http.StatusUnprocessableEntity, "validation_failed", true, true, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := &datasetFakeStore{fakeStore: &fakeStore{}, items: map[string]domain.Dataset{}, uploads: map[string]bool{"global|" + taskDigest: test.uploaded}}
@@ -296,6 +300,15 @@ func TestDeletingADatasetCanRemoveItsUploadedCopy(t *testing.T) {
 type registeredSetsCampaignStore struct {
 	*fakeOptimizationCampaignStore
 	sets map[string]domain.Dataset
+}
+
+// CreateOptimizationCampaign answers a key reused for another input with a
+// conflict, as the store does.
+func (s *registeredSetsCampaignStore) CreateOptimizationCampaign(ctx context.Context, campaign domain.OptimizationCampaign, candidates []domain.OptimizationCandidateRun) (domain.OptimizationCampaign, bool, error) {
+	if s.campaign.ID != "" && s.campaign.IdempotencyKey == campaign.IdempotencyKey && s.campaign.InputDigest != campaign.InputDigest {
+		return s.campaign, false, domain.ErrConflict
+	}
+	return s.fakeOptimizationCampaignStore.CreateOptimizationCampaign(ctx, campaign, candidates)
 }
 
 func (s *registeredSetsCampaignStore) OptimizationCampaignByIdempotencyKey(_ context.Context, tenant, key string) (domain.OptimizationCampaign, error) {
@@ -331,33 +344,47 @@ func TestARegisteredEvalSetMustBeKeptForEvaluationAndGradedWhereNeeded(t *testin
 		set(2, "pairs_set", `"training"`, &future),
 		set(3, "prompt_set", `"evaluation"`, &future),
 		set(4, "task_set", `"evaluation"`, nil),
+		set(5, "graded_eval_set", `"evaluation"`, &now),
 	} {
 		sets["global|"+digest(index)] = item
 	}
 	api := API{Store: &registeredSetsCampaignStore{fakeOptimizationCampaignStore: &fakeOptimizationCampaignStore{fakeStore: &fakeStore{}}, sets: sets}, Now: func() time.Time { return now }}
 	for name, test := range map[string]struct {
-		digest string
-		graded bool
-		code   string
+		digest, stored string
+		graded         bool
+		code           string
 	}{
-		"a kept graded set":                    {digest(0), true, ""},
-		"an expired set":                       {digest(1), false, "quality_eval_set_expired"},
-		"a training set":                       {digest(2), false, "quality_eval_set_training_only"},
-		"held-out prompts for a plain check":   {digest(3), false, ""},
-		"held-out prompts where graded needed": {digest(3), true, "quality_eval_set_not_graded"},
-		"a task set without an expiry":         {digest(4), true, ""},
-		"an upload that is not registered":     {digest(9), true, ""},
-		"no eval set":                          {"", true, ""},
+		"a kept graded set":                    {digest(0), digest(0), true, ""},
+		"an expired set":                       {digest(1), digest(1), false, "quality_eval_set_expired"},
+		"upper case, padded, expired":          {"  " + strings.ToUpper(digest(1)) + " ", digest(1), false, "quality_eval_set_expired"},
+		"expiring this instant":                {digest(5), digest(5), false, "quality_eval_set_expired"},
+		"a training set":                       {digest(2), digest(2), false, "quality_eval_set_training_only"},
+		"held-out prompts for a plain check":   {digest(3), digest(3), false, ""},
+		"held-out prompts where graded needed": {digest(3), digest(3), true, "quality_eval_set_not_graded"},
+		"a task set without an expiry":         {digest(4), digest(4), true, ""},
+		"an upload that is not registered":     {"sha256:" + strings.Repeat("0", 64), "sha256:" + strings.Repeat("0", 64), true, ""},
+		"not a digest":                         {"sha256:xyz", "sha256:xyz", false, "invalid_quality_eval_set"},
+		"no eval set":                          {"", "", true, ""},
 	} {
-		response := httptest.NewRecorder()
-		ok := api.writeRegisteredEvalSetRefusal(response, context.Background(), "global", test.digest, test.graded)
-		var body struct {
-			Error struct{ Code string } `json:"error"`
+		value := test.digest
+		refusal := api.checkEvalSet(context.Background(), "global", &value, test.graded)
+		code := ""
+		if refusal != nil {
+			code = refusal.Code
 		}
-		_ = json.Unmarshal(response.Body.Bytes(), &body)
-		if ok != (test.code == "") || body.Error.Code != test.code || (!ok && response.Code != http.StatusUnprocessableEntity) {
-			t.Errorf("%s: ok=%v status=%d code=%q, want %q", name, ok, response.Code, body.Error.Code, test.code)
+		if code != test.code || value != test.stored || (refusal != nil && refusal.Status != http.StatusUnprocessableEntity) {
+			t.Errorf("%s: code=%q stored=%q, want %q %q (%+v)", name, code, value, test.code, test.stored, refusal)
 		}
+	}
+	// A second before it expires, the set is kept.
+	justBefore := API{Store: api.Store, Now: func() time.Time { return now.Add(-time.Second) }}
+	if value := digest(5); justBefore.checkEvalSet(context.Background(), "global", &value, false) != nil {
+		t.Fatal("a set a second before its expiry was refused")
+	}
+	// The expired set's advice says what works: delete the registration first.
+	value := digest(1)
+	if refusal := api.checkEvalSet(context.Background(), "global", &value, false); refusal == nil || !strings.Contains(refusal.Message, "delete its registration (infercrane data delete "+digest(1)+"), then register it again") {
+		t.Fatalf("the expired advice: %+v", refusal)
 	}
 
 	// The plan and the run both refuse an expired registered set.
@@ -366,7 +393,7 @@ func TestARegisteredEvalSetMustBeKeptForEvaluationAndGradedWhereNeeded(t *testin
 		t.Fatal(err)
 	}
 	handler := (API{Store: api.Store, APIKey: "secret", OptimizationCosts: fakeOptimizationCosts{}, Integrations: registry.Snapshot(), Now: func() time.Time { return now }}).Handler()
-	plan := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/proposals", strings.NewReader(`{"model_identity":"llama-3.1-8b-instruct","provider":"aws","region":"eu-central-1","gpu":"L40S","objective":"interactive","max_candidates":2,"quality_eval_set":"`+digest(1)+`"}`))
+	plan := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/proposals", strings.NewReader(`{"model_identity":"llama-3.1-8b-instruct","provider":"aws","region":"eu-central-1","gpu":"L40S","objective":"interactive","max_candidates":2,"quality_eval_set":"`+strings.ToUpper(digest(1))+`"}`))
 	plan.Header.Set("Authorization", "Bearer secret")
 	planned := httptest.NewRecorder()
 	handler.ServeHTTP(planned, plan)
@@ -391,7 +418,11 @@ func TestARegisteredEvalSetMustBeKeptForEvaluationAndGradedWhereNeeded(t *testin
 	// it returns it: the set is checked once, when a run is made.
 	runs := api.Store.(*registeredSetsCampaignStore)
 	recorded, _ := json.Marshal(proposal)
-	runs.campaign = domain.OptimizationCampaign{ID: "campaign-1", TenantID: "global", IdempotencyKey: "made-before-it-expired", InputDigest: proposal.InputDigest, ModelIdentity: proposal.Input.ModelIdentity, Intent: "new_endpoint", State: "awaiting_approval", ProposalJSON: string(recorded), CreatedAt: now, UpdatedAt: now}
+	setups := make([]domain.OptimizationCandidateRun, 0, len(proposal.Candidates))
+	for _, candidate := range proposal.Candidates {
+		setups = append(setups, domain.OptimizationCandidateRun{ID: "run-" + candidate.ID[:8], CampaignID: "campaign-1", ProposalCandidateID: candidate.ID, Rank: candidate.Rank, State: "proposed", DeploymentSpecJSON: `{}`, PredictedEvidenceJSON: `{}`, ActualEvidenceJSON: `{}`})
+	}
+	runs.campaign = domain.OptimizationCampaign{ID: "campaign-1", TenantID: "global", IdempotencyKey: "made-before-it-expired", InputDigest: proposal.InputDigest, ModelIdentity: proposal.Input.ModelIdentity, Objective: proposal.Input.Objective, Source: proposal.AlgorithmVersion, Intent: "new_endpoint", State: "awaiting_approval", ProposalJSON: string(recorded), Candidates: setups, CreatedAt: now, UpdatedAt: now}
 	read := httptest.NewRequest(http.MethodGet, "/api/v1/optimization/campaigns/campaign-1", nil)
 	read.Header.Set("Authorization", "Bearer secret")
 	shown := httptest.NewRecorder()
@@ -406,5 +437,20 @@ func TestARegisteredEvalSetMustBeKeptForEvaluationAndGradedWhereNeeded(t *testin
 	handler.ServeHTTP(retried, retry)
 	if retried.Code != http.StatusOK || !strings.Contains(retried.Body.String(), `"id":"campaign-1"`) || !strings.Contains(retried.Body.String(), `"created":false`) {
 		t.Fatalf("a retried create of a run whose set expired since: %d %s", retried.Code, retried.Body.String())
+	}
+	// The same key with another input is not a retry: it never returns the
+	// old run.
+	other, otherErr := optimizer.NewCatalogSource(curatedrecipe.All(), registry.Snapshot()).Propose(context.Background(), optimizer.Request{ModelIdentity: "llama-3.1-8b-instruct", Provider: "aws", Region: "eu-central-1", GPU: "L40S", Objective: "interactive", MaxCandidates: 1, QualityEvalSet: digest(0)})
+	if otherErr != nil {
+		t.Fatal(otherErr)
+	}
+	otherBody, _ := json.Marshal(map[string]any{"proposal": other})
+	reuse := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/campaigns", strings.NewReader(string(otherBody)))
+	reuse.Header.Set("Authorization", "Bearer secret")
+	reuse.Header.Set("Idempotency-Key", "made-before-it-expired")
+	reused := httptest.NewRecorder()
+	handler.ServeHTTP(reused, reuse)
+	if reused.Code != http.StatusConflict || !strings.Contains(reused.Body.String(), "idempotency_conflict") || strings.Contains(reused.Body.String(), `"id":"campaign-1"`) {
+		t.Fatalf("the key reused for another input: %d %s", reused.Code, reused.Body.String())
 	}
 }

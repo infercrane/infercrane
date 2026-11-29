@@ -145,9 +145,12 @@ BLOCK, so read the verdict, not that flag. Release Guard reads such an older gra
 (`quality_graded_row_before_v3`), and a graded row that is not passed as unknown too
 (`quality_graded_verdict_not_pass`), never as a failed evaluation. An optimized artifact is
 qualified on a graded row only on the setup's PASS verdict. Each graded row in
-`GET /api/v1/deployments/{name}/quality-evidence` names its run (`campaign_id`, `candidate_run_id`),
-read from the signed verdict that names the row, and the verdict that decides that setup at the row's
-revision now (`migration_verdict_id`, `migration_verdict`), which can be a later BLOCK or UNKNOWN.
+`GET /api/v1/deployments/{name}/quality-evidence` names its run: `campaign_id` as signed in the
+verdict that names the row's digest, and `candidate_run_id` as recorded with that verdict, which does
+not sign it. It also names the verdict that decides that setup at the row's revision now
+(`migration_verdict_id`, `migration_verdict`), which can be a later BLOCK or UNKNOWN. Each graded row
+says whether its verdicts were read (`migration_verdict_read`); when they could not be, the other
+fields are absent because they are not known, not because there is no verdict.
 
 To use your own evaluator instead, create the run with `--quality-check customer_evidence`, then
 attach signed results for both sides from the same suite and evaluator: the setup's revision as

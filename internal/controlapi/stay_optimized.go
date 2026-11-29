@@ -471,6 +471,15 @@ func (a API) planStayOptimized(ctx context.Context, tenant string, evidence stay
 		// The run's answer check asks the policy's eval set, if it names one.
 		QualityEvalSet: policy.QualityEvalSet,
 	}
+	// The policy's set is checked as any plan's is: an expired or
+	// training-only set makes no run, and the decision records why.
+	if refusal := a.checkEvalSet(ctx, tenant, &request.QualityEvalSet, false); refusal != nil {
+		issue := "the policy's eval set is refused (" + refusal.Code + "): " + refusal.Message
+		if len(issue) > 512 {
+			issue = issue[:509] + "..."
+		}
+		return optimizer.Proposal{}, issue
+	}
 	if trace, found := a.workloadForRun(ctx, tenant, evidence); found {
 		request.WorkloadSource, request.WorkloadFingerprint = optimizer.WorkloadSourceCustomerObserved, "sha256:"+strings.TrimPrefix(trace.ShapeDigest, "sha256:")
 	} else if policy.RequireCustomerReplay {

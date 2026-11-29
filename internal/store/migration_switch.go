@@ -123,13 +123,24 @@ func checkMigrationVerdict(verdict domain.MigrationQualityVerdict, endpointID st
 // (optimizationcampaign.SupersedingVerdict): it returns the verdict that
 // supersedes the PASS, or nil when the PASS holds.
 func supersedingMigrationVerdict(ctx context.Context, q queryer, tenant string, pass domain.MigrationQualityVerdict) (*domain.MigrationQualityVerdict, error) {
+	scoped, err := migrationVerdictsForSetup(ctx, q, tenant, pass.CampaignID, pass.CandidateRunID, pass.RevisionID)
+	if err != nil {
+		return nil, err
+	}
+	return optimizationcampaign.SupersedingVerdict(pass, scoped), nil
+}
+
+// migrationVerdictsForSetup lists every verdict for one campaign's setup at
+// one revision, newest first. It is not cut: a setup has a verdict per check
+// of that revision, so the list stays short, and the rule needs all of them.
+func migrationVerdictsForSetup(ctx context.Context, q queryer, tenant, campaign, run, revision string) ([]domain.MigrationQualityVerdict, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND campaign_id=? AND candidate_run_id=? AND revision_id=? ORDER BY created_at DESC, id DESC`,
-		tenant, pass.CampaignID, pass.CandidateRunID, pass.RevisionID)
+		tenant, campaign, run, revision)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var scoped []domain.MigrationQualityVerdict
+	scoped := make([]domain.MigrationQualityVerdict, 0)
 	for rows.Next() {
 		row, scanErr := scanMigrationVerdict(rows)
 		if scanErr != nil {
@@ -137,10 +148,13 @@ func supersedingMigrationVerdict(ctx context.Context, q queryer, tenant string, 
 		}
 		scoped = append(scoped, row)
 	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	return optimizationcampaign.SupersedingVerdict(pass, scoped), nil
+	return scoped, rows.Err()
+}
+
+// MigrationVerdictsForSetup lists every verdict for one campaign's setup at
+// one revision, newest first: the rows the shared rule reads for it.
+func (s *Store) MigrationVerdictsForSetup(ctx context.Context, tenant, campaign, run, revision string) ([]domain.MigrationQualityVerdict, error) {
+	return migrationVerdictsForSetup(ctx, s, tenant, campaign, run, revision)
 }
 
 // supersededWords say which verdict replaced a PASS.

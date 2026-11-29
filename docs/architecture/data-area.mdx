@@ -137,9 +137,16 @@ A plan or run that names a registered set by its digest is refused once that set
 (`quality_eval_set_expired`), and when the set is registered for training only
 (`quality_eval_set_training_only`): a set that trains a model never proves it. A migration or a model
 change also needs graded answers, so a registered set of a kind without them (a capture, a prompt
-set, or a pairs set) is refused for those (`quality_eval_set_not_graded`). A digest that is not
+set, or a pairs set) is refused for those (`quality_eval_set_not_graded`). The plan API, the run API
+and Stay optimized's planner make the same check; a Stay optimized policy whose set is refused makes
+no run, and its decision says why. The digest is read trimmed and in lower case, and anything else
+than `sha256:` and 64 hex characters is refused (`invalid_quality_eval_set`). A digest that is not
 registered is checked by its upload alone, as before. The set is checked once, when the plan or run
 is made: a run made before its set expired still reads, and a retried create of it returns it.
+
+An expired registration keeps its first manifest and expiry, so registering the set again alone does
+not renew it: delete the registration (`infercrane data delete DIGEST`), then register it again with
+a new expiry.
 
 | What | Default | Limit |
 |---|---|---|
@@ -159,12 +166,14 @@ until it is made.
 
 Deleting a set's registration is built (`infercrane data delete`); the set's files are yours, and
 you delete them where they live. For a set whose text was uploaded to InferCrane
-(`stored_by_infercrane`), `DELETE /api/v1/datasets/{digest}?with_upload=true` removes the
-registration and the uploaded copy in one transaction and answers with what it removed. A set
-without an uploaded copy is refused (`dataset_upload_not_found`) and nothing is deleted. Without
-the option the copy stays until
-`infercrane evaluation set delete DIGEST`. A run that names the set then waits until it is uploaded
-again. The rest is planned:
+(`stored_by_infercrane`), `infercrane data delete --with-upload DIGEST`
+(`DELETE /api/v1/datasets/{digest}?with_upload=true`) removes the registration and the uploaded copy
+in one transaction. It answers with what it removed and how many runs awaiting approval, runs in
+progress, and Stay optimized policies still name the set; those wait until the set is uploaded again.
+A finished Proof keeps its verdict, but the set's text is gone from InferCrane. A set without an
+uploaded copy is refused (`dataset_upload_not_found`) and nothing is deleted. Only `true` and `false`
+are accepted for `with_upload`. Without the option the copy stays until
+`infercrane evaluation set delete DIGEST`. The rest is planned:
 
 - **A set, a capture, or every capture of an endpoint:** the agent deletes the files with its own
   identity and returns a receipt: counts, the digests of what was deleted, and the time. The

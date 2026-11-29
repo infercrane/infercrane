@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 )
 
 const datasetColumns = `d.id,d.tenant_id,d.content_digest,d.name,d.kind,d.records,d.manifest_json,d.manifest_digest,d.expires_at,d.created_by,d.created_at,
@@ -104,32 +105,41 @@ func (s *Store) DeleteDataset(ctx context.Context, tenant, digest string) error 
 // transaction, the copy of the set uploaded to InferCrane under the same
 // digest (quality_eval_sets). Both go or neither: a set that is not
 // registered is ErrNotFound, and one without an uploaded copy is
-// domain.ErrDatasetNoUpload. A run that names the set then waits until it is
-// uploaded again, as after DeleteQualityEvalSet.
-func (s *Store) DeleteDatasetWithUpload(ctx context.Context, tenant, digest string) error {
+// domain.ErrDatasetNoUpload. It returns what still names the set: those runs
+// and policies wait until it is uploaded again, as after
+// DeleteQualityEvalSet. A finished run keeps its verdicts.
+func (s *Store) DeleteDatasetWithUpload(ctx context.Context, tenant, digest string) (domain.DatasetReferences, error) {
+	var references domain.DatasetReferences
 	if tenant == "" {
 		tenant = "global"
 	}
 	tx, err := s.beginTx(ctx)
 	if err != nil {
-		return err
+		return references, err
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `DELETE FROM datasets WHERE tenant_id=? AND content_digest=?`, tenant, digest)
 	if err != nil {
-		return err
+		return references, err
 	}
 	if affected, _ := result.RowsAffected(); affected == 0 {
-		return domain.ErrNotFound
+		return references, domain.ErrNotFound
 	}
 	uploaded, err := tx.ExecContext(ctx, `DELETE FROM quality_eval_sets WHERE tenant_id=? AND digest=?`, tenant, digest)
 	if err != nil {
-		return err
+		return references, err
 	}
 	if removed, _ := uploaded.RowsAffected(); removed == 0 {
-		return domain.ErrDatasetNoUpload
+		return references, domain.ErrDatasetNoUpload
 	}
-	return tx.Commit()
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE state=?),COUNT(*) FILTER (WHERE state IN (?,?,?)) FROM optimization_campaigns WHERE tenant_id=? AND proposal_json->'input'->>'quality_eval_set'=?`,
+		optimizationcampaign.CampaignAwaitingApproval, optimizationcampaign.CampaignApproved, optimizationcampaign.CampaignRunning, optimizationcampaign.CampaignRanked, tenant, digest).Scan(&references.RunsAwaitingApproval, &references.RunsInProgress); err != nil {
+		return references, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM continual_optimization_policies WHERE tenant_id=? AND policy_json->>'quality_eval_set'=?`, tenant, digest).Scan(&references.StayOptimizedPolicies); err != nil {
+		return references, err
+	}
+	return references, tx.Commit()
 }
 
 func scanDataset(row interface{ Scan(...any) error }) (domain.Dataset, error) {

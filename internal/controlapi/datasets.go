@@ -14,6 +14,8 @@ import (
 
 	"github.com/infercrane/infercrane/internal/dataset"
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
+	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 )
 
@@ -23,7 +25,7 @@ type datasetStore interface {
 	Dataset(context.Context, string, string) (domain.Dataset, error)
 	DatasetsForTenant(context.Context, string, int) ([]domain.Dataset, error)
 	DeleteDataset(context.Context, string, string) error
-	DeleteDatasetWithUpload(context.Context, string, string) error
+	DeleteDatasetWithUpload(context.Context, string, string) (domain.DatasetReferences, error)
 }
 
 func datasetResponse(item domain.Dataset, now func() time.Time) map[string]any {
@@ -148,18 +150,18 @@ func (a API) deleteDataset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	withUpload := false
-	if value := r.URL.Query().Get("with_upload"); value != "" {
-		parsed, err := strconv.ParseBool(value)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_query", "with_upload must be true or false")
+	if values, present := r.URL.Query()["with_upload"]; present {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", "with_upload must be true or false")
 			return
 		}
-		withUpload = parsed
+		withUpload = values[0] == "true"
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
 	var err error
+	var references domain.DatasetReferences
 	if withUpload {
-		err = store.DeleteDatasetWithUpload(r.Context(), actor.TenantID, digest)
+		references, err = store.DeleteDatasetWithUpload(r.Context(), actor.TenantID, digest)
 	} else {
 		err = store.DeleteDataset(r.Context(), actor.TenantID, digest)
 	}
@@ -181,7 +183,7 @@ func (a API) deleteDataset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "quality_eval_set.delete", ResourceType: "quality_eval_set", ResourceName: digest, Outcome: "succeeded"})
-	writeJSON(w, http.StatusOK, map[string]any{"removed": map[string]any{"registration": true, "uploaded_copy": true}})
+	writeJSON(w, http.StatusOK, map[string]any{"removed": map[string]any{"registration": true, "uploaded_copy": true}, "still_referenced_by": references})
 }
 
 func (a API) datasetRequest(w http.ResponseWriter, r *http.Request) (datasetStore, string, bool) {
@@ -203,41 +205,64 @@ type registeredDatasetReader interface {
 	Dataset(context.Context, string, string) (domain.Dataset, error)
 }
 
-// writeRegisteredEvalSetRefusal checks a plan's or run's eval set against the
-// Data area when its digest is registered there, and writes the refusal: a
-// set past its expiry, a set registered for training only (a set that
-// trains a model never proves it), or, for a run that needs graded answers
-// (a migration or a model change), a set whose kind holds none. A digest
-// that is not registered is checked as before, by the upload alone. It
-// reports whether the request may go on.
-func (a API) writeRegisteredEvalSetRefusal(w http.ResponseWriter, ctx context.Context, tenant, digest string, needsGraded bool) bool {
-	reader, ok := a.Store.(registeredDatasetReader)
-	digest = strings.TrimSpace(digest)
-	if !ok || digest == "" {
-		return true
+// evalSetRefusal is why a plan or run may not name its eval set.
+type evalSetRefusal struct {
+	Status        int
+	Code, Message string
+}
+
+// checkEvalSet is the one check of the eval set a plan or run names, made
+// wherever one is built: the plan API, the run API, and Stay optimized's
+// planner (whose run is made from the checked plan). It normalises the
+// digest in place (trimmed, lower case), so what is checked is what is
+// stored and later looked up, and refuses an invalid one. When the digest is
+// registered in the Data area it refuses a set past its expiry, a set
+// registered for training only (a set that trains a model never proves it),
+// and, for a run that needs graded answers (a migration or a model change),
+// a set whose kind holds none. A digest that is not registered is checked by
+// its upload alone, when the run's quality step reads it.
+func (a API) checkEvalSet(ctx context.Context, tenant string, digest *string, needsGraded bool) *evalSetRefusal {
+	*digest = strings.ToLower(strings.TrimSpace(*digest))
+	if *digest == "" {
+		return nil
 	}
-	item, err := reader.Dataset(ctx, tenant, digest)
+	if !qualitycheck.ValidDigest(*digest) {
+		return &evalSetRefusal{http.StatusUnprocessableEntity, "invalid_quality_eval_set", "quality_eval_set must be sha256:<64 hex characters>"}
+	}
+	reader, ok := a.Store.(registeredDatasetReader)
+	if !ok {
+		return nil
+	}
+	item, err := reader.Dataset(ctx, tenant, *digest)
 	if errors.Is(err, domain.ErrNotFound) {
-		return true
+		return nil
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "the eval set's registration could not be read")
-		return false
+		return &evalSetRefusal{http.StatusInternalServerError, "internal", "the eval set's registration could not be read"}
 	}
 	if item.ExpiresAt != nil && !item.ExpiresAt.After(a.now()) {
-		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_expired", fmt.Sprintf("the registered set %s expired on %s: register it again with a new expiry, or name another set", item.Name, item.ExpiresAt.UTC().Format("2 January 2006")))
-		return false
+		// A registration keeps its first manifest and expiry, so registering
+		// again alone changes nothing: the registration goes first.
+		return &evalSetRefusal{http.StatusUnprocessableEntity, "quality_eval_set_expired", fmt.Sprintf("the registered set %s expired on %s: delete its registration (infercrane data delete %s), then register it again with a new expiry, or name another set", item.Name, item.ExpiresAt.UTC().Format("2 January 2006 15:04 UTC"), item.ContentDigest)}
 	}
 	var manifest dataset.Manifest
 	if json.Unmarshal(item.Manifest, &manifest) == nil && len(manifest.Uses) > 0 && !slices.Contains(manifest.Uses, dataset.UseEvaluation) {
-		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_training_only", fmt.Sprintf("the registered set %s is registered for training only; a set that trains a model never proves it: name an evaluation set", item.Name))
-		return false
+		return &evalSetRefusal{http.StatusUnprocessableEntity, "quality_eval_set_training_only", fmt.Sprintf("the registered set %s is registered for training only; a set that trains a model never proves it: name an evaluation set", item.Name)}
 	}
 	if needsGraded && item.Kind != string(dataset.KindGraded) && item.Kind != string(dataset.KindTask) {
-		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_not_graded", fmt.Sprintf("the registered set %s is a %s, which holds no graded answers; a migration or a model change needs a graded eval set or a task set", item.Name, item.Kind))
-		return false
+		return &evalSetRefusal{http.StatusUnprocessableEntity, "quality_eval_set_not_graded", fmt.Sprintf("the registered set %s is a %s, which holds no graded answers; a migration or a model change needs a graded eval set or a task set", item.Name, item.Kind)}
 	}
-	return true
+	return nil
+}
+
+// writeEvalSetRefusal writes a refusal; it reports whether the request may
+// go on.
+func writeEvalSetRefusal(w http.ResponseWriter, refusal *evalSetRefusal) bool {
+	if refusal == nil {
+		return true
+	}
+	writeError(w, refusal.Status, refusal.Code, refusal.Message)
+	return false
 }
 
 // idempotentCampaignReader finds the run an idempotency key already made.
@@ -245,13 +270,27 @@ type idempotentCampaignReader interface {
 	OptimizationCampaignByIdempotencyKey(context.Context, string, string) (domain.OptimizationCampaign, error)
 }
 
-// campaignExists reports whether the key already made this run, so a
-// retried create is answered with it rather than checked again.
-func (a API) campaignExists(ctx context.Context, tenant, key, inputDigest string) bool {
+// retriedCampaign is the run this idempotency key already made from the same
+// request: the same input, setups, intent and target, as the store compares
+// them. Any other request goes on, and the store answers a key reused for
+// another proposal with a conflict.
+func (a API) retriedCampaign(ctx context.Context, tenant, key string, proposal optimizer.Proposal, intent, targetDeployment, targetEndpoint string) (domain.OptimizationCampaign, bool) {
 	reader, ok := a.Store.(idempotentCampaignReader)
 	if !ok {
-		return false
+		return domain.OptimizationCampaign{}, false
 	}
 	existing, err := reader.OptimizationCampaignByIdempotencyKey(ctx, tenant, key)
-	return err == nil && existing.InputDigest == inputDigest
+	if err != nil {
+		return domain.OptimizationCampaign{}, false
+	}
+	if intent == "" {
+		intent = optimizationcampaign.IntentNewEndpoint
+	}
+	same := existing.InputDigest == proposal.InputDigest && existing.ModelIdentity == proposal.Input.ModelIdentity && existing.Objective == proposal.Input.Objective &&
+		existing.Source == proposal.AlgorithmVersion && existing.Intent == intent && existing.TargetDeployment == strings.TrimSpace(targetDeployment) &&
+		existing.TargetEndpoint == strings.TrimSpace(targetEndpoint) && len(existing.Candidates) == len(proposal.Candidates)
+	for index := 0; same && index < len(proposal.Candidates); index++ {
+		same = existing.Candidates[index].ProposalCandidateID == proposal.Candidates[index].ID
+	}
+	return existing, same
 }

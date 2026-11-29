@@ -286,13 +286,16 @@ func (s *Store) MigrationVerdict(ctx context.Context, tenant, id string) (domain
 
 // MigrationVerdictsNamingEvidence lists the verdicts whose signed payload
 // names one of these candidate evidence digests (candidate_evidence_digest),
-// newest first: the verdict a graded check recorded with each row.
+// newest first: the verdict a graded check recorded with each row. It reads
+// the expression index migration_quality_verdicts_candidate_evidence_idx and
+// is not cut: a graded check records one verdict with each row it writes, so
+// a page of evidence rows names a page of verdicts.
 func (s *Store) MigrationVerdictsNamingEvidence(ctx context.Context, tenant string, digests []string) ([]domain.MigrationQualityVerdict, error) {
 	out := make([]domain.MigrationQualityVerdict, 0)
 	if len(digests) == 0 {
 		return out, nil
 	}
-	rows, err := s.QueryContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND payload_json::jsonb->>'candidate_evidence_digest'=ANY(?) ORDER BY created_at DESC,id DESC LIMIT 500`, tenant, digests)
+	rows, err := s.QueryContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND (payload_json::jsonb->>'candidate_evidence_digest')=ANY(?) ORDER BY created_at DESC,id DESC`, tenant, digests)
 	if err != nil {
 		return nil, err
 	}

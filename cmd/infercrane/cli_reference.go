@@ -156,6 +156,7 @@ var commandActions = map[string][][2]string{
 		{"inspect DIGEST", "show one set's manifest"},
 		{"register MANIFEST", "register a set by its manifest; no text is sent"},
 		{"delete DIGEST", "delete a registration; the files stay yours"},
+		{"delete DIGEST --with-upload", "also delete the set's copy uploaded to InferCrane"},
 	},
 	"passport": {
 		{"keygen", "create a signing key"},

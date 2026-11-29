@@ -379,26 +379,31 @@ func TestTheGuardRouteAnswersAnUnreadableMigrationWith500(t *testing.T) {
 type gradedRowsStore struct {
 	*fakeQualityEvidenceStore
 	named     []domain.MigrationQualityVerdict
-	campaigns map[string][]domain.MigrationQualityVerdict
+	namingErr error
+	setups    map[string][]domain.MigrationQualityVerdict
 }
 
 func (s *gradedRowsStore) MigrationVerdictsNamingEvidence(_ context.Context, _ string, digests []string) ([]domain.MigrationQualityVerdict, error) {
-	return s.named, nil
+	return s.named, s.namingErr
 }
 
-func (s *gradedRowsStore) MigrationVerdictsForCampaign(_ context.Context, _, campaign string) ([]domain.MigrationQualityVerdict, error) {
-	rows, ok := s.campaigns[campaign]
+func (s *gradedRowsStore) MigrationVerdictsForSetup(_ context.Context, _, campaign, run, revision string) ([]domain.MigrationQualityVerdict, error) {
+	rows, ok := s.setups[campaign+"/"+run+"/"+revision]
 	if !ok {
 		return nil, errors.New("connection reset")
 	}
 	return rows, nil
 }
 
-// A graded check row names its migration run, read from the signed verdict
-// that names the row, and the verdict that decides that run's setup at the
-// row's revision, by the shared rule: a later BLOCK decides over the PASS
-// recorded with the row. A row no verdict names, a row of another evaluator,
-// and a run whose verdicts cannot be read carry no verdict.
+// A graded check row names its migration run, from the signed verdict that
+// names the row (the campaign it signs, the run recorded with it), and the
+// verdict that decides that setup at the row's revision, by the shared rule:
+// a later BLOCK decides over the PASS recorded with the row. Every graded row
+// says whether its verdicts were read: a row no verdict names reads true with
+// no verdict, a setup whose verdicts cannot be read reads false, and a failed
+// lookup reads false on every graded row. A verdict whose recorded campaign
+// is not the one it signs names no row. Another evaluator's row carries none
+// of this.
 func TestAGradedRowNamesItsRunAndTheDecidingVerdict(t *testing.T) {
 	_, key, err := passport.GenerateKey()
 	if err != nil {
@@ -420,32 +425,53 @@ func TestAGradedRowNamesItsRunAndTheDecidingVerdict(t *testing.T) {
 	pass := verdict("pass", "run-1", "candidate-1", "rev-1", "PASS", 0, 1)
 	block := verdict("later-block", "run-1", "candidate-1", "rev-1", "BLOCK", 1, 2)
 	unread := verdict("unread", "run-2", "candidate-2", "rev-1", "PASS", 3, 1)
-	store := &gradedRowsStore{
-		fakeQualityEvidenceStore: &fakeQualityEvidenceStore{fakeStore: &fakeStore{principal: domain.Principal{ID: "operator", TenantID: "tenant-a", Name: "operator", Role: string(authz.Operator), Scopes: authz.DefaultScopeNames(authz.Operator)}}, evidence: []domain.QualityEvidence{
-			row("graded", qualitycheck.GradedEvaluator, 0), row("unnamed", qualitycheck.GradedEvaluator, 2), row("customer", "offline", 0), row("run-unread", qualitycheck.GradedEvaluator, 3),
-		}},
-		named:     []domain.MigrationQualityVerdict{pass, unread},
-		campaigns: map[string][]domain.MigrationQualityVerdict{"run-1": {block, pass}},
+	forged := verdict("forged", "run-3", "candidate-3", "rev-1", "PASS", 4, 1)
+	forged.CampaignID = "another-run"
+	principal := domain.Principal{ID: "operator", TenantID: "tenant-a", Name: "operator", Role: string(authz.Operator), Scopes: authz.DefaultScopeNames(authz.Operator)}
+	evidence := []domain.QualityEvidence{row("graded", qualitycheck.GradedEvaluator, 0), row("unnamed", qualitycheck.GradedEvaluator, 2), row("customer", "offline", 0), row("run-unread", qualitycheck.GradedEvaluator, 3), row("forged-row", qualitycheck.GradedEvaluator, 4)}
+	list := func(namingErr error) map[string]map[string]any {
+		t.Helper()
+		store := &gradedRowsStore{
+			fakeQualityEvidenceStore: &fakeQualityEvidenceStore{fakeStore: &fakeStore{principal: principal}, evidence: evidence},
+			named:                    []domain.MigrationQualityVerdict{pass, unread, forged},
+			namingErr:                namingErr,
+			setups:                   map[string][]domain.MigrationQualityVerdict{"run-1/candidate-1/rev-1": {block, pass}},
+		}
+		response := serve((API{Store: store, Authenticator: store}).Handler(), http.MethodGet, "/api/v1/deployments/qwen-small/quality-evidence", "token", "")
+		var body struct {
+			Data []map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusOK || len(body.Data) != len(evidence) {
+			t.Fatalf("status=%d body=%s err=%v", response.Code, response.Body.String(), err)
+		}
+		views := map[string]map[string]any{}
+		for _, view := range body.Data {
+			views[view["id"].(string)] = view
+		}
+		return views
 	}
-	response := serve((API{Store: store, Authenticator: store}).Handler(), http.MethodGet, "/api/v1/deployments/qwen-small/quality-evidence", "token", "")
-	var body struct {
-		Data []map[string]any `json:"data"`
-	}
-	if err = json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusOK || len(body.Data) != 4 {
-		t.Fatalf("status=%d body=%s err=%v", response.Code, response.Body.String(), err)
-	}
-	want := map[string]map[string]any{
-		"graded":     {"campaign_id": "run-1", "candidate_run_id": "candidate-1", "migration_verdict_id": "later-block", "migration_verdict": "BLOCK"},
-		"unnamed":    {},
-		"customer":   {},
-		"run-unread": {"campaign_id": "run-2", "candidate_run_id": "candidate-2"},
-	}
-	for _, view := range body.Data {
-		expected := want[view["id"].(string)]
-		for _, field := range []string{"campaign_id", "candidate_run_id", "migration_verdict_id", "migration_verdict"} {
-			if view[field] != expected[field] {
-				t.Errorf("%s: %s = %v, want %v", view["id"], field, view[field], expected[field])
+	check := func(name string, views map[string]map[string]any, want map[string]map[string]any) {
+		t.Helper()
+		for id, expected := range want {
+			for _, field := range []string{"campaign_id", "candidate_run_id", "migration_verdict_id", "migration_verdict", "migration_verdict_read"} {
+				if views[id][field] != expected[field] {
+					t.Errorf("%s: %s: %s = %v, want %v", name, id, field, views[id][field], expected[field])
+				}
 			}
 		}
 	}
+	check("read", list(nil), map[string]map[string]any{
+		"graded":     {"campaign_id": "run-1", "candidate_run_id": "candidate-1", "migration_verdict_id": "later-block", "migration_verdict": "BLOCK", "migration_verdict_read": true},
+		"unnamed":    {"migration_verdict_read": true},
+		"customer":   {},
+		"run-unread": {"campaign_id": "run-2", "candidate_run_id": "candidate-2", "migration_verdict_read": false},
+		"forged-row": {"migration_verdict_read": true},
+	})
+	check("the lookup failed", list(errors.New("connection reset")), map[string]map[string]any{
+		"graded":     {"migration_verdict_read": false},
+		"unnamed":    {"migration_verdict_read": false},
+		"customer":   {},
+		"run-unread": {"migration_verdict_read": false},
+		"forged-row": {"migration_verdict_read": false},
+	})
 }

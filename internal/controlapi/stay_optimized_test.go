@@ -34,6 +34,16 @@ type stayOptimizedFake struct {
 	kernelMoves map[string]string
 	autoSpent   float64
 	trace       domain.ReplayTrace
+	// registered are the Data area's registrations, by digest.
+	registered map[string]domain.Dataset
+}
+
+func (f *stayOptimizedFake) Dataset(_ context.Context, _, digest string) (domain.Dataset, error) {
+	item, ok := f.registered[digest]
+	if !ok {
+		return domain.Dataset{}, domain.ErrNotFound
+	}
+	return item, nil
 }
 
 func newStayOptimizedFake(t *testing.T, policy continualoptimizer.Policy) *stayOptimizedFake {
@@ -317,6 +327,35 @@ func TestStayOptimizedRunsUseThePolicyEvalSet(t *testing.T) {
 	}
 	if got := optimizationcampaign.QualityEvalSetDigest(store.campaign); got != policy.QualityEvalSet {
 		t.Fatalf("proposed run eval set = %q, want %q", got, policy.QualityEvalSet)
+	}
+}
+
+// A policy whose eval set the Data area refuses makes no run: an expired or
+// training-only registration is refused as for any plan, and the recorded
+// decision says why.
+func TestStayOptimizedMakesNoRunOnARefusedEvalSet(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	expired := time.Now().UTC().Add(-time.Hour)
+	for name, test := range map[string]struct {
+		item domain.Dataset
+		code string
+	}{
+		"expired":       {domain.Dataset{ContentDigest: digest, Name: "support-cases", Kind: "graded_eval_set", ExpiresAt: &expired, Manifest: json.RawMessage(`{"uses":["evaluation"]}`)}, "quality_eval_set_expired"},
+		"training only": {domain.Dataset{ContentDigest: digest, Name: "support-pairs", Kind: "pairs_set", Manifest: json.RawMessage(`{"uses":["training"]}`)}, "quality_eval_set_training_only"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := continualoptimizer.DefaultPolicy()
+			policy.QualityEvalSet = digest
+			store := newStayOptimizedFake(t, policy)
+			store.registered = map[string]domain.Dataset{digest: test.item}
+			loop := StayOptimized{API: stayOptimizedAPI(t, store), Owner: "instance-a"}
+			if _, err := loop.RunOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if store.campaign.ID != "" || len(store.decisions) != 1 || store.decisions[0].Action == continualoptimizer.ActionStartExperiment || !strings.Contains(strings.Join(store.decisions[0].Reasons, " "), test.code) {
+				t.Fatalf("campaign=%q decisions=%+v", store.campaign.ID, store.decisions)
+			}
+		})
 	}
 }
 
