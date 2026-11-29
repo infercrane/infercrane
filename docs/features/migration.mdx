@@ -114,6 +114,11 @@ compares the two score lists with a paired bootstrap (10,000 resamples, 95% inte
 | BLOCK | The lower bound of the drop is above the margin: the setup is rejected |
 | UNKNOWN | Too few prompts, or the interval straddles the margin: the setup cannot be switched to |
 
+The check asks the closed API every prompt first and then the setup, 32 prompts at a time on each,
+as the answer check asks a [task set](/features/semantic-quality#task-sets), so batching treats both
+alike; the evidence records it (`items_at_once`). Your closed API's rate limit must allow 32 requests
+at once. A check on a task set may run 45 minutes, other checks 30.
+
 A failed request on either side stops the check instead of scoring zero, so a rate-limited closed
 API never makes a setup look better. An answer with no text scores zero. The verdict is signed with
 the control plane's key and binds both sides' evidence digests. Answers are compared in memory and

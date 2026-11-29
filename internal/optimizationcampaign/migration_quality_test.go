@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,17 +86,25 @@ func (sealedCredential) Unreadable(err error) bool { return errors.Is(err, errUn
 var errUnreadableFixture = errors.New("unreadable")
 
 // keyedCompleter answers by subject and records the API key and dialect each
-// subject was asked with.
+// subject was asked with, and the time the check had left when first asked.
+// The graded check asks many items at once.
 type keyedCompleter struct {
+	mu       sync.Mutex
 	answers  map[string]func(qualitycheck.Prompt) string
 	keys     map[string]string
 	dialects map[string]qualitycheck.Dialect
 	calls    int
 	fail     string
+	limit    time.Duration
 }
 
-func (c *keyedCompleter) Complete(_ context.Context, target qualitycheck.Target, _ qualitycheck.EvalSet, prompt qualitycheck.Prompt) (qualitycheck.Answer, error) {
+func (c *keyedCompleter) Complete(ctx context.Context, target qualitycheck.Target, _ qualitycheck.EvalSet, prompt qualitycheck.Prompt) (qualitycheck.Answer, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.calls++
+	if deadline, bounded := ctx.Deadline(); bounded && c.limit == 0 {
+		c.limit = time.Until(deadline)
+	}
 	c.keys[target.SubjectID], c.dialects[target.SubjectID] = target.APIKey, target.Dialect
 	if c.fail == target.SubjectID {
 		return qualitycheck.Answer{}, errors.New("429 rate limited")
@@ -110,13 +119,13 @@ type migrationCampaign struct {
 	set       qualitycheck.EvalSet
 }
 
-func gradedEvalSet(t *testing.T, prompts int) (qualitycheck.EvalSet, domain.QualityEvalSet) {
+func gradedEvalSet(t *testing.T, prompts int, grading string) (qualitycheck.EvalSet, domain.QualityEvalSet) {
 	t.Helper()
 	rows := make([]map[string]any, 0, prompts)
 	for i := range prompts {
 		rows = append(rows, map[string]any{"id": fmt.Sprintf("p%02d", i), "prompt": fmt.Sprintf("Say %d", i), "expected": []string{fmt.Sprint(i)}})
 	}
-	body, _ := json.Marshal(map[string]any{"schema": qualitycheck.EvalSetSchemaV1, "name": "support-graded", "version": "1", "grading": qualitycheck.GradingExactMatch, "prompts": rows})
+	body, _ := json.Marshal(map[string]any{"schema": qualitycheck.EvalSetSchemaV1, "name": "support-graded", "version": "1", "grading": grading, "prompts": rows})
 	set, err := qualitycheck.DecodeEvalSet(body)
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +135,12 @@ func gradedEvalSet(t *testing.T, prompts int) (qualitycheck.EvalSet, domain.Qual
 
 func newMigrationCampaign(t *testing.T, check string, candidateAnswer func(qualitycheck.Prompt) string) migrationCampaign {
 	t.Helper()
-	set, stored := gradedEvalSet(t, 40)
+	return newMigrationCampaignGraded(t, check, qualitycheck.GradingExactMatch, candidateAnswer)
+}
+
+func newMigrationCampaignGraded(t *testing.T, check, grading string, candidateAnswer func(qualitycheck.Prompt) string) migrationCampaign {
+	t.Helper()
+	set, stored := gradedEvalSet(t, 40, grading)
 	input := optimizer.Request{WorkloadSource: optimizer.WorkloadSourceCustomerObserved, WorkloadFingerprint: "sha256:" + strings.Repeat("a", 64), QualityCheck: check, Migration: &optimizer.MigrationBaseline{Endpoint: "support-bot", Binding: "primary", Dialect: optimizer.MigrationDialectOpenAI, MaxQualityRegressionPercent: 5}}
 	if check == "" {
 		input.QualityEvalSet = set.Digest
@@ -184,6 +198,34 @@ func TestMigrationCheckPassesACandidateThatAnswersLikeTheClosedAPI(t *testing.T)
 	again, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate)
 	if err != nil || again.QualityEvidenceID != validated.QualityEvidenceID || run.completer.calls != calls {
 		t.Fatalf("retry = %+v err=%v calls %d -> %d", again, err, calls, run.completer.calls)
+	}
+}
+
+// The graded check on a task set gets the built-in check's task-set limit:
+// worked answers to 500 items on each side need more than the 30 minutes a
+// set of short answers gets.
+func TestMigrationCheckOnATaskSetGetsTheTaskSetLimit(t *testing.T) {
+	for name, test := range map[string]struct {
+		grading     string
+		answer      func(qualitycheck.Prompt) string
+		above, upTo time.Duration
+	}{
+		"short answers": {grading: qualitycheck.GradingExactMatch, answer: func(p qualitycheck.Prompt) string { return p.Expected[0] }, upTo: maxQualityCheckDuration},
+		"a task set": {grading: qualitycheck.GradingAnswerLine, answer: func(p qualitycheck.Prompt) string { return "Some working.\nAnswer: " + p.Expected[0] },
+			above: maxQualityCheckDuration, upTo: maxTaskQualityCheckDuration},
+	} {
+		t.Run(name, func(t *testing.T) {
+			answer := test.answer
+			run := newMigrationCampaignGraded(t, "", test.grading, answer)
+			run.completer.answers[qualitycheck.BindingSubject("binding-1")] = answer
+			validated, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate)
+			if err != nil || !validated.Passed {
+				t.Fatalf("validation = %+v err=%v", validated, err)
+			}
+			if run.completer.limit <= test.above || run.completer.limit > test.upTo {
+				t.Fatalf("the check had %v, want more than %v and at most %v", run.completer.limit, test.above, test.upTo)
+			}
+		})
 	}
 }
 

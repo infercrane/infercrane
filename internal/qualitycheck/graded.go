@@ -34,42 +34,46 @@ type GradedComparison struct {
 	CandidateRevisionID string
 	ReferenceScores     []float64
 	CandidateScores     []float64
-	ResultDigest        string
-	EvaluatedAt         time.Time
+	// ItemsAtOnce is how many prompts each side was asked at once.
+	ItemsAtOnce  int
+	ResultDigest string
+	EvaluatedAt  time.Time
 }
 
-// CompareGraded asks the reference (the closed API) and the candidate every
-// prompt of a graded set and scores each answer against the expected
-// answers. A failed request on either side stops the check: a missing answer
-// must never be scored as a wrong one, or a candidate could win when the
-// closed API is merely rate limited. An answer with no text scores 0 on
-// either side.
+// CompareGraded asks the reference (the closed API, or the current model on
+// its own server) every prompt of a graded set, then the candidate, each
+// taskAtOnce at a time as the built-in check asks a task set, and scores each
+// answer against the expected answers. Asked one at a time, a set of 500
+// items with worked answers outlasts the check's limit on a small GPU. A
+// failed request on either side stops the check: a missing answer must never
+// be scored as a wrong one, or a candidate could win when the closed API is
+// merely rate limited. An answer with no text scores 0 on either side.
 func CompareGraded(ctx context.Context, completer Completer, set EvalSet, reference, candidate Target, now func() time.Time) (GradedComparison, error) {
 	if completer == nil || !set.Graded() || len(set.Prompts) == 0 || !ValidDigest(set.Digest) || reference.SubjectID == "" || candidate.SubjectID == "" || reference.SubjectID == candidate.SubjectID {
 		return GradedComparison{}, errors.New("graded check requires a completer, a graded eval set, and two different subjects")
 	}
-	comparison := GradedComparison{Set: set, ReferenceID: reference.SubjectID, CandidateRevisionID: candidate.SubjectID}
+	referenceAnswered, err := askAll(ctx, completer, reference, set)
+	if err != nil {
+		return GradedComparison{}, fmt.Errorf("current API: %w", err)
+	}
+	candidateAnswered, err := askAll(ctx, completer, candidate, set)
+	if err != nil {
+		return GradedComparison{}, fmt.Errorf("candidate revision: %w", err)
+	}
+	comparison := GradedComparison{Set: set, ReferenceID: reference.SubjectID, CandidateRevisionID: candidate.SubjectID, ItemsAtOnce: taskAtOnce}
 	referenceAnswers := make([]string, 0, len(set.Prompts))
 	candidateAnswers := make([]string, 0, len(set.Prompts))
-	for _, prompt := range set.Prompts {
-		referenceAnswer, err := completer.Complete(ctx, reference, set, prompt)
-		if err != nil {
-			return GradedComparison{}, fmt.Errorf("current API: %w", err)
-		}
-		candidateAnswer, err := completer.Complete(ctx, candidate, set, prompt)
-		if err != nil {
-			return GradedComparison{}, fmt.Errorf("candidate revision: %w", err)
-		}
-		comparison.ReferenceScores = append(comparison.ReferenceScores, Grade(set.Grading, prompt, referenceAnswer.Content))
-		comparison.CandidateScores = append(comparison.CandidateScores, Grade(set.Grading, prompt, candidateAnswer.Content))
-		referenceAnswers = append(referenceAnswers, referenceAnswer.digest())
-		candidateAnswers = append(candidateAnswers, candidateAnswer.digest())
+	for index, prompt := range set.Prompts {
+		comparison.ReferenceScores = append(comparison.ReferenceScores, Grade(set.Grading, prompt, referenceAnswered[index].Content))
+		comparison.CandidateScores = append(comparison.CandidateScores, Grade(set.Grading, prompt, candidateAnswered[index].Content))
+		referenceAnswers = append(referenceAnswers, referenceAnswered[index].digest())
+		candidateAnswers = append(candidateAnswers, candidateAnswered[index].digest())
 	}
 	bundle, _ := json.Marshal(map[string]any{
 		"evaluator": GradedEvaluator, "evaluator_version": GradedEvaluatorVersion, "eval_set": set.Digest, "grading": set.Grading,
 		"reference_id": reference.SubjectID, "candidate_revision_id": candidate.SubjectID,
 		"reference_answers": referenceAnswers, "candidate_answers": candidateAnswers,
-		"reference_scores": comparison.ReferenceScores, "candidate_scores": comparison.CandidateScores,
+		"reference_scores": comparison.ReferenceScores, "candidate_scores": comparison.CandidateScores, "items_at_once": taskAtOnce,
 	})
 	comparison.ResultDigest = Digest(bundle)
 	stamp := time.Now().UTC()
@@ -93,7 +97,7 @@ func (g GradedComparison) Payload(name string, reference, passed bool) qualityev
 		Schema: qualityevidence.Schema, Deployment: name, RevisionID: subject,
 		Suite: g.Set.Name, SuiteVersion: g.Set.SuiteVersion(), Evaluator: GradedEvaluator, EvaluatorVersion: GradedEvaluatorVersion,
 		Score: round(mean(scores)), Passed: passed, SampleCount: len(scores), ArtifactDigest: g.ResultDigest, EvaluatedAt: g.EvaluatedAt,
-		Distribution: &qualityevidence.Distribution{Schema: qualityevidence.DistributionSchema, Kind: "paired_scores", PairingDigest: g.Set.PairingDigest(), Scores: append([]float64(nil), scores...)},
+		Distribution: &qualityevidence.Distribution{Schema: qualityevidence.DistributionSchema, Kind: "paired_scores", PairingDigest: g.Set.PairingDigest(), Scores: append([]float64(nil), scores...), ItemsAtOnce: g.ItemsAtOnce},
 	}
 }
 

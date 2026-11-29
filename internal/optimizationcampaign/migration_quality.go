@@ -204,11 +204,8 @@ func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domai
 	if err != nil {
 		return MigrationResult{}, fmt.Errorf("candidate: %w", err)
 	}
-	deadline := c.now().Add(maxQualityCheckDuration)
-	if campaign.ApprovalExpiresAt != nil && campaign.ApprovalExpiresAt.Before(deadline) {
-		deadline = *campaign.ApprovalExpiresAt
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, time.Until(deadline))
+	// The built-in check's limits: a task set's worked answers get longer.
+	checkCtx, cancel := (BuiltinQualityCheck{Now: c.Now}).checkContext(ctx, campaign, set)
 	defer cancel()
 	comparison, err := qualitycheck.CompareGraded(checkCtx, c.Completer, set, reference, candidateArm.qualityTarget(), c.Now)
 	if err != nil {
