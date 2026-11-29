@@ -37,11 +37,14 @@ docker pull ghcr.io/infercrane/infercrane:v2.2.0
 - **The model you name is the model you get.** A model named only in the request's `intent` gets
   its own starting setups, or an answer that says it has none, never another model's setup.
 - **Every default is named.** The answer lists each default that shaped it as the flag that sets
-  it, with the value used, including the cloud whose listed price was used when you gave no
-  `--cloud` (`defaults_applied` lists `provider`). Money is written one way, such as `$1,500.00`.
+  it, with the value used, the cloud included: with no `--cloud`, each setup goes to the compatible
+  cloud with the lowest current listed hourly price for its GPU, so alternatives can sit on
+  different clouds and a price refresh can change the choice (`defaults_applied` lists `provider`).
+  Money is written one way, such as `$1,500.00`, in the CLI and the API alike.
 - **First commands.** `infercrane models` browses the built-in catalog before you sign in.
-  `infercrane deployments list` works like `infercrane endpoints list`. `start --help` names its
-  numeric flags as numbers. Read the [CLI reference](/cli).
+  `infercrane deployments list` works like `infercrane endpoints list`, before or after its flags.
+  `start --help` names its numeric flags as numbers, and `deploy --help` lists `--max-model-len`.
+  Read the [CLI reference](/cli).
 - **Context fitted to the GPU.** A reviewed model now carries the sizes the memory estimate needs,
   read from its `config.json` at the pinned commit, so a deploy on a smaller GPU gets a context
   length that fits (for example `--max-model-len 8192`) and the answer says so. The estimate uses
@@ -66,6 +69,9 @@ docker pull ghcr.io/infercrane/infercrane:v2.2.0
   setups were left out and why.
 - **Agent runs start what they name.** A run on an agent's endpoint refuses, before any GPU starts,
   a setup the agent cannot start as a plain server.
+- **A timeline capture needs its load.** The opt-in serving timeline capture fails when its load
+  ends before the capture window closes, instead of reporting a timeline captured under load with
+  no requests in flight.
 
 ### Prove: show a change holds before it ships
 
