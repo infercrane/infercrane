@@ -184,5 +184,9 @@ A sleeping laptop, a reboot or a killed client ends the run. Before running it a
   canary of at most 5%. The driver (step 6 above) checked that the plan was weighted and cited the
   verdict; it did not read the plan's weights, and no traffic went through the canary. The harness
   reads the weights since.
+- **29 Nov 2026, after the run: the cost table's rate was wrong.** "Cost" above says the L4 rate is
+  $1.25 an hour with 4 cores and 32 GiB. The broker priced each second at $0.00032768, $1.18 an
+  hour, for an L4 with 4 cores and 24 GiB, the memory each container requests. The receipt gives
+  that rate. The table's estimates set no limit; the run's cap was the broker's $8.00.
 
 Nothing else changed after launch.

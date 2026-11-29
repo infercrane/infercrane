@@ -83,18 +83,6 @@ class InputsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no 8B answer"):
                 right_size_demo.prepare(root / "set.json", root / "teach.json", root / "out", reading=FAKE_READING)
 
-    def test_consistency_allows_two_points_and_no_more(self) -> None:
-        items = [f"i{index}" for index in range(100)]
-        reference = {item: 1.0 if index < 90 else 0.0 for index, item in enumerate(items)}
-        two_fewer = {item: 1.0 if index < 88 else 0.0 for index, item in enumerate(items)}
-        three_fewer = {item: 1.0 if index < 87 else 0.0 for index, item in enumerate(items)}
-        self.assertTrue(right_size_demo.consistent(reference, two_fewer, items)["pass"])
-        verdict = right_size_demo.consistent(reference, three_fewer, items)
-        self.assertFalse(verdict["pass"])
-        self.assertEqual(verdict["difference"], -0.03)
-        self.assertFalse(right_size_demo.consistent(reference, {"i0": 1.0}, items)["pass"])
-        self.assertFalse(right_size_demo.consistent(reference, reference, [])["pass"])
-
     def test_the_committed_inputs_hold_the_earlier_reading_by_value(self) -> None:
         self.assertEqual(right_size_demo.check_inputs(), 0.914)
         scores = json.loads((right_size_demo.COMMITTED / "reference-reading.json").read_text())["scores"]

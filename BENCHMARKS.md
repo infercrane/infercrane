@@ -96,6 +96,22 @@ against 85.77% (interval −1.03 to +1.03), which InferCrane's 1-point rule read
 within 1 point. Its speed is not part of that run. See the
 [checkpoints' receipt](docs/testing/qwen3-8b-fp8-checkpoints-l4-2026-11-26.md).
 
+## Qwen3-8B to Qwen3-4B on one L4: migration Proof on answers
+
+| Field | Value |
+|---|---|
+| Date | 2026-11-29 |
+| Models | `Qwen/Qwen3-8B@b968826d9c46dd6066d109eabc6255188de91218` (current) and `Qwen/Qwen3-4B@1cfa9a7208912126459214e8b04321603b3df60c` (candidate), BF16 |
+| Runtime | vLLM 0.34.0 |
+| Accelerator | 1× NVIDIA L4 per model server |
+| Workload | 500 GSM8K test items through the product's graded check |
+| Evidence level | The product's migration Proof, rules committed before any server |
+
+Qwen3-4B passed the migration Proof against Qwen3-8B on 500 GSM8K items. On those items the 4B
+answered 456 right and the 8B 461; the drop's 95% interval on them, −1.53% to +3.65%, is inside the
+product's default 5% margin. The run compared answer quality only: speed and cost were not
+compared. See the [run's receipt](docs/testing/qwen3-8b-to-4b-migration-l4-2026-11-29.md).
+
 ## Reading InferCrane evidence
 
 InferCrane distinguishes modeled proposals, screening measurements, qualification evidence, and
