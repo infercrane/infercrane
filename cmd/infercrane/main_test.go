@@ -1827,6 +1827,10 @@ func TestStartHelpNamesNumericFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	deployHelp, err := captureStdout(t, func() error { return run(context.Background(), []string{"deploy", "--help"}) })
+	if err != nil || !strings.Contains(deployHelp, "--max-model-len int") {
+		t.Fatalf("deploy help is missing --max-model-len: %v\n%s", err, deployHelp)
+	}
 	for _, expected := range []string{"--peak int", "--input-tokens int", "--output-tokens int", "--ttft-p95-ms int", "--tpot-p95-ms int", "--budget float"} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("help is missing %q:\n%s", expected, output)

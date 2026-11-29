@@ -592,6 +592,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("provider-adapter", "", "exact provider adapter profile")
 		stringFlag("gpu", "", "GPU type")
 		intFlag("gpu-count", 1, "GPUs allocated to each runtime replica")
+		intFlag("max-model-len", 0, "context length in tokens; by default InferCrane bounds it when the model's own maximum does not fit the GPU")
 		stringFlag("region", "", "provider region")
 		stringFlag("runtime", "vllm", "runtime engine")
 		stringFlag("compute", "elastic", "compute mode: elastic or serverless")
