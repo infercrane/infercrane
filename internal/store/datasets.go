@@ -100,6 +100,38 @@ func (s *Store) DeleteDataset(ctx context.Context, tenant, digest string) error 
 	return nil
 }
 
+// DeleteDatasetWithUpload removes a registration and, in the same
+// transaction, the copy of the set uploaded to InferCrane under the same
+// digest (quality_eval_sets). Both go or neither: a set that is not
+// registered is ErrNotFound, and one without an uploaded copy is
+// domain.ErrDatasetNoUpload. A run that names the set then waits until it is
+// uploaded again, as after DeleteQualityEvalSet.
+func (s *Store) DeleteDatasetWithUpload(ctx context.Context, tenant, digest string) error {
+	if tenant == "" {
+		tenant = "global"
+	}
+	tx, err := s.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `DELETE FROM datasets WHERE tenant_id=? AND content_digest=?`, tenant, digest)
+	if err != nil {
+		return err
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return domain.ErrNotFound
+	}
+	uploaded, err := tx.ExecContext(ctx, `DELETE FROM quality_eval_sets WHERE tenant_id=? AND digest=?`, tenant, digest)
+	if err != nil {
+		return err
+	}
+	if removed, _ := uploaded.RowsAffected(); removed == 0 {
+		return domain.ErrDatasetNoUpload
+	}
+	return tx.Commit()
+}
+
 func scanDataset(row interface{ Scan(...any) error }) (domain.Dataset, error) {
 	var item domain.Dataset
 	var manifest, created string

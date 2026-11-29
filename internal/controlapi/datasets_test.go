@@ -13,13 +13,18 @@ import (
 	"time"
 
 	"github.com/infercrane/infercrane/internal/authz"
+	"github.com/infercrane/infercrane/internal/curatedrecipe"
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/integration"
+	"github.com/infercrane/infercrane/internal/optimizer"
 )
 
 type datasetFakeStore struct {
 	*fakeStore
 	mu    sync.Mutex
 	items map[string]domain.Dataset
+	// uploads are the copies uploaded to InferCrane, by tenant and digest.
+	uploads map[string]bool
 }
 
 func (s *datasetFakeStore) RecordDataset(_ context.Context, item domain.Dataset) (domain.Dataset, bool, error) {
@@ -70,6 +75,20 @@ func (s *datasetFakeStore) DeleteDataset(_ context.Context, tenant, digest strin
 		return domain.ErrNotFound
 	}
 	delete(s.items, tenant+"|"+digest)
+	return nil
+}
+
+func (s *datasetFakeStore) DeleteDatasetWithUpload(_ context.Context, tenant, digest string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.items[tenant+"|"+digest]; !ok {
+		return domain.ErrNotFound
+	}
+	if !s.uploads[tenant+"|"+digest] {
+		return domain.ErrDatasetNoUpload
+	}
+	delete(s.items, tenant+"|"+digest)
+	delete(s.uploads, tenant+"|"+digest)
 	return nil
 }
 
@@ -224,5 +243,168 @@ func TestAViewerReadsOnlyItsTenantsDatasetsAndChangesNone(t *testing.T) {
 	}
 	if len(store.items) != 1 {
 		t.Fatalf("items = %d", len(store.items))
+	}
+}
+
+// Deleting a registration with with_upload=true also removes the copy
+// uploaded to InferCrane under the same digest, audits both, and says what
+// was removed. Asked for a copy that does not exist, it deletes nothing and
+// says why. Without the flag the copy stays and the answer is empty. Any
+// other value is refused before anything is deleted.
+func TestDeletingADatasetCanRemoveItsUploadedCopy(t *testing.T) {
+	for name, test := range map[string]struct {
+		query         string
+		uploaded      bool
+		status        int
+		body          string
+		registered    bool
+		uploadRemains bool
+		audits        []string
+	}{
+		"with the upload":         {"?with_upload=true", true, http.StatusOK, `{"removed":{"registration":true,"uploaded_copy":true}}`, false, false, []string{"dataset.delete", "quality_eval_set.delete"}},
+		"asked for a missing one": {"?with_upload=true", false, http.StatusConflict, "dataset_upload_not_found", true, false, nil},
+		"the default":             {"", true, http.StatusNoContent, "", false, true, []string{"dataset.delete"}},
+		"with_upload=false":       {"?with_upload=false", true, http.StatusNoContent, "", false, true, []string{"dataset.delete"}},
+		"an unreadable flag":      {"?with_upload=maybe", true, http.StatusBadRequest, "invalid_query", true, true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &datasetFakeStore{fakeStore: &fakeStore{}, items: map[string]domain.Dataset{}, uploads: map[string]bool{"global|" + taskDigest: test.uploaded}}
+			now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+			api := API{Store: store, APIKey: "secret", Now: func() time.Time { return now }}
+			if created := datasetCall(t, api, http.MethodPost, "/api/v1/datasets", taskSetManifest("2027-02-26T09:00:00Z")); created.Code != http.StatusCreated {
+				t.Fatalf("register: %d %s", created.Code, created.Body.String())
+			}
+			before := len(store.audited)
+			response := datasetCall(t, api, http.MethodDelete, "/api/v1/datasets/"+taskDigest+test.query, "")
+			_, registered := store.items["global|"+taskDigest]
+			if response.Code != test.status || !strings.Contains(response.Body.String(), test.body) || registered != test.registered || store.uploads["global|"+taskDigest] != test.uploadRemains {
+				t.Fatalf("status %d (%s), registered %v, upload %v", response.Code, response.Body.String(), registered, store.uploads["global|"+taskDigest])
+			}
+			var actions []string
+			for _, event := range store.audited[before:] {
+				actions = append(actions, event.Action)
+			}
+			if strings.Join(actions, ",") != strings.Join(test.audits, ",") {
+				t.Fatalf("audited %v, want %v", actions, test.audits)
+			}
+		})
+	}
+}
+
+// registeredSetsCampaignStore is a run store that also reads Data
+// registrations.
+type registeredSetsCampaignStore struct {
+	*fakeOptimizationCampaignStore
+	sets map[string]domain.Dataset
+}
+
+func (s *registeredSetsCampaignStore) OptimizationCampaignByIdempotencyKey(_ context.Context, tenant, key string) (domain.OptimizationCampaign, error) {
+	if s.campaign.ID == "" || s.campaign.TenantID != tenant || s.campaign.IdempotencyKey != key {
+		return domain.OptimizationCampaign{}, domain.ErrNotFound
+	}
+	return s.campaign, nil
+}
+
+func (s *registeredSetsCampaignStore) Dataset(_ context.Context, tenant, digest string) (domain.Dataset, error) {
+	item, ok := s.sets[tenant+"|"+digest]
+	if !ok {
+		return domain.Dataset{}, domain.ErrNotFound
+	}
+	return item, nil
+}
+
+// A registered eval set is checked when a plan or a run names it: past its
+// expiry, registered for training only, or, for a run that needs graded
+// answers, of a kind that holds none, it is refused with its own code. A
+// digest that is not registered is not checked here.
+func TestARegisteredEvalSetMustBeKeptForEvaluationAndGradedWhereNeeded(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	past, future := now.Add(-time.Hour), now.Add(30*24*time.Hour)
+	digest := func(n int) string { return "sha256:" + strings.Repeat(string(rune('a'+n)), 64) }
+	set := func(n int, kind string, uses string, expires *time.Time) domain.Dataset {
+		return domain.Dataset{TenantID: "global", ContentDigest: digest(n), Name: "set-" + kind, Kind: kind, Records: 40, ExpiresAt: expires, Manifest: json.RawMessage(`{"kind":"` + kind + `","uses":[` + uses + `]}`)}
+	}
+	sets := map[string]domain.Dataset{}
+	for index, item := range []domain.Dataset{
+		set(0, "graded_eval_set", `"evaluation"`, &future),
+		set(1, "graded_eval_set", `"evaluation"`, &past),
+		set(2, "pairs_set", `"training"`, &future),
+		set(3, "prompt_set", `"evaluation"`, &future),
+		set(4, "task_set", `"evaluation"`, nil),
+	} {
+		sets["global|"+digest(index)] = item
+	}
+	api := API{Store: &registeredSetsCampaignStore{fakeOptimizationCampaignStore: &fakeOptimizationCampaignStore{fakeStore: &fakeStore{}}, sets: sets}, Now: func() time.Time { return now }}
+	for name, test := range map[string]struct {
+		digest string
+		graded bool
+		code   string
+	}{
+		"a kept graded set":                    {digest(0), true, ""},
+		"an expired set":                       {digest(1), false, "quality_eval_set_expired"},
+		"a training set":                       {digest(2), false, "quality_eval_set_training_only"},
+		"held-out prompts for a plain check":   {digest(3), false, ""},
+		"held-out prompts where graded needed": {digest(3), true, "quality_eval_set_not_graded"},
+		"a task set without an expiry":         {digest(4), true, ""},
+		"an upload that is not registered":     {digest(9), true, ""},
+		"no eval set":                          {"", true, ""},
+	} {
+		response := httptest.NewRecorder()
+		ok := api.writeRegisteredEvalSetRefusal(response, context.Background(), "global", test.digest, test.graded)
+		var body struct {
+			Error struct{ Code string } `json:"error"`
+		}
+		_ = json.Unmarshal(response.Body.Bytes(), &body)
+		if ok != (test.code == "") || body.Error.Code != test.code || (!ok && response.Code != http.StatusUnprocessableEntity) {
+			t.Errorf("%s: ok=%v status=%d code=%q, want %q", name, ok, response.Code, body.Error.Code, test.code)
+		}
+	}
+
+	// The plan and the run both refuse an expired registered set.
+	registry, err := integration.V1Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := (API{Store: api.Store, APIKey: "secret", OptimizationCosts: fakeOptimizationCosts{}, Integrations: registry.Snapshot(), Now: func() time.Time { return now }}).Handler()
+	plan := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/proposals", strings.NewReader(`{"model_identity":"llama-3.1-8b-instruct","provider":"aws","region":"eu-central-1","gpu":"L40S","objective":"interactive","max_candidates":2,"quality_eval_set":"`+digest(1)+`"}`))
+	plan.Header.Set("Authorization", "Bearer secret")
+	planned := httptest.NewRecorder()
+	handler.ServeHTTP(planned, plan)
+	if planned.Code != http.StatusUnprocessableEntity || !strings.Contains(planned.Body.String(), "quality_eval_set_expired") {
+		t.Fatalf("a plan naming an expired set: %d %s", planned.Code, planned.Body.String())
+	}
+	proposal, proposeErr := optimizer.NewCatalogSource(curatedrecipe.All(), registry.Snapshot()).Propose(context.Background(), optimizer.Request{ModelIdentity: "llama-3.1-8b-instruct", Provider: "aws", Region: "eu-central-1", GPU: "L40S", Objective: "interactive", MaxCandidates: 2, QualityEvalSet: digest(1)})
+	if proposeErr != nil {
+		t.Fatal(proposeErr)
+	}
+	encoded, _ := json.Marshal(map[string]any{"proposal": proposal})
+	run := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/campaigns", strings.NewReader(string(encoded)))
+	run.Header.Set("Authorization", "Bearer secret")
+	run.Header.Set("Idempotency-Key", "expired-set-run")
+	created := httptest.NewRecorder()
+	handler.ServeHTTP(created, run)
+	if created.Code != http.StatusUnprocessableEntity || !strings.Contains(created.Body.String(), "quality_eval_set_expired") {
+		t.Fatalf("a run naming an expired set: %d %s", created.Code, created.Body.String())
+	}
+
+	// A run made before its set expired still reads, and a retried create of
+	// it returns it: the set is checked once, when a run is made.
+	runs := api.Store.(*registeredSetsCampaignStore)
+	recorded, _ := json.Marshal(proposal)
+	runs.campaign = domain.OptimizationCampaign{ID: "campaign-1", TenantID: "global", IdempotencyKey: "made-before-it-expired", InputDigest: proposal.InputDigest, ModelIdentity: proposal.Input.ModelIdentity, Intent: "new_endpoint", State: "awaiting_approval", ProposalJSON: string(recorded), CreatedAt: now, UpdatedAt: now}
+	read := httptest.NewRequest(http.MethodGet, "/api/v1/optimization/campaigns/campaign-1", nil)
+	read.Header.Set("Authorization", "Bearer secret")
+	shown := httptest.NewRecorder()
+	handler.ServeHTTP(shown, read)
+	if shown.Code != http.StatusOK || !strings.Contains(shown.Body.String(), `"id":"campaign-1"`) {
+		t.Fatalf("reading a run whose set expired since: %d %s", shown.Code, shown.Body.String())
+	}
+	retry := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/campaigns", strings.NewReader(string(encoded)))
+	retry.Header.Set("Authorization", "Bearer secret")
+	retry.Header.Set("Idempotency-Key", "made-before-it-expired")
+	retried := httptest.NewRecorder()
+	handler.ServeHTTP(retried, retry)
+	if retried.Code != http.StatusOK || !strings.Contains(retried.Body.String(), `"id":"campaign-1"`) || !strings.Contains(retried.Body.String(), `"created":false`) {
+		t.Fatalf("a retried create of a run whose set expired since: %d %s", retried.Code, retried.Body.String())
 	}
 }

@@ -4083,6 +4083,32 @@
         ],
         "type": "object"
       },
+      "DatasetDeletion": {
+        "additionalProperties": false,
+        "description": "What a delete with with_upload=true removed. A set without an uploaded copy is refused with dataset_upload_not_found (HTTP 409) and nothing is removed.",
+        "properties": {
+          "removed": {
+            "additionalProperties": false,
+            "properties": {
+              "registration": {
+                "type": "boolean"
+              },
+              "uploaded_copy": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "registration",
+              "uploaded_copy"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "type": "object"
+      },
       "DatasetEnvelope": {
         "additionalProperties": false,
         "properties": {
@@ -14337,7 +14363,7 @@
             "type": "string"
           },
           "quality_eval_set": {
-            "description": "Digest of an uploaded customer eval set that replaces the built-in prompts. Only with quality_check builtin. A migration needs a graded set (grading and expected answers, at least 30 prompts).",
+            "description": "Digest of an uploaded customer eval set that replaces the built-in prompts. Only with quality_check builtin. A migration needs a graded set (grading and expected answers, at least 30 prompts). A set registered in Data is refused past its expiry (quality_eval_set_expired), when it is registered for training only (quality_eval_set_training_only), and, for a migration or a model change, when its kind holds no graded answers (quality_eval_set_not_graded).",
             "pattern": "^sha256:[a-f0-9]{64}$",
             "type": "string"
           },
@@ -16148,6 +16174,29 @@
           "data": {
             "items": {
               "additionalProperties": true,
+              "properties": {
+                "campaign_id": {
+                  "description": "A graded check row only: the migration run that recorded it, read from the signed verdict that names the row. Absent when no verdict names it.",
+                  "type": "string"
+                },
+                "candidate_run_id": {
+                  "description": "A graded check row only: the run's setup the row judged.",
+                  "type": "string"
+                },
+                "migration_verdict": {
+                  "description": "That verdict's word. A graded row's passed flag never decides it.",
+                  "enum": [
+                    "PASS",
+                    "BLOCK",
+                    "UNKNOWN"
+                  ],
+                  "type": "string"
+                },
+                "migration_verdict_id": {
+                  "description": "A graded check row only: the verdict that decides that setup at the row's revision now, by the migration rule; a later BLOCK or UNKNOWN can decide over the PASS recorded with the row. Absent when the run's verdicts cannot be read.",
+                  "type": "string"
+                }
+              },
               "type": "object"
             },
             "type": "array"
@@ -22349,9 +22398,29 @@
               "minLength": 1,
               "type": "string"
             }
+          },
+          {
+            "description": "Also delete the copy of the set uploaded to InferCrane under the same digest (stored_by_infercrane), in the same transaction: the answer is 200 with what was removed. A set without an uploaded copy is refused with dataset_upload_not_found (HTTP 409) and nothing is deleted. Runs that name the set then wait until it is uploaded again.",
+            "in": "query",
+            "name": "with_upload",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetDeletion"
+                }
+              }
+            },
+            "description": "with_upload=true: the registration and the uploaded copy were both removed"
+          },
           "204": {
             "description": "No content"
           },
@@ -22371,7 +22440,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Delete a set's registration; its files are deleted where they live",
+        "summary": "Delete a set's registration; its files are deleted where they live, and with with_upload=true the copy uploaded to InferCrane goes too",
         "tags": [
           "Data"
         ]

@@ -1096,6 +1096,10 @@ type RouterGeneration struct {
 // transient; the canary can be taken once the baseline serves.
 var ErrMigrationBaselineNotRouted = errors.New("the migration's baseline is not routed and ready on the endpoint yet")
 
+// ErrDatasetNoUpload: a registration was to be deleted with its uploaded
+// copy, and the set has none. Nothing is deleted.
+var ErrDatasetNoUpload = errors.New("the set has no copy uploaded to InferCrane")
+
 // ErrMigrationVerdictSuperseded: a migration step cited a PASS verdict that a
 // newer verdict for the same campaign, setup and revision (an UNKNOWN or a
 // BLOCK from later evidence) replaced. The newest verdict decides, so the

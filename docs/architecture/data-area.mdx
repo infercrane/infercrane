@@ -133,6 +133,14 @@ creation time more than 5 minutes after its own clock and an expiry already past
 dated in the future cannot extend the limit; one dated in the past only shortens it. Deleting a registration and registering the set again starts a new window from the new
 registration. Deleting expired files is planned for the agent; until then they are yours to delete.
 
+A plan or run that names a registered set by its digest is refused once that set has expired
+(`quality_eval_set_expired`), and when the set is registered for training only
+(`quality_eval_set_training_only`): a set that trains a model never proves it. A migration or a model
+change also needs graded answers, so a registered set of a kind without them (a capture, a prompt
+set, or a pairs set) is refused for those (`quality_eval_set_not_graded`). A digest that is not
+registered is checked by its upload alone, as before. The set is checked once, when the plan or run
+is made: a run made before its set expired still reads, and a retried create of it returns it.
+
 | What | Default | Limit |
 |---|---|---|
 | A capture | 14 days | 30 days; the agent deletes expired records every hour |
@@ -150,7 +158,13 @@ until it is made.
 ## Deletion
 
 Deleting a set's registration is built (`infercrane data delete`); the set's files are yours, and
-you delete them where they live. The rest is planned:
+you delete them where they live. For a set whose text was uploaded to InferCrane
+(`stored_by_infercrane`), `DELETE /api/v1/datasets/{digest}?with_upload=true` removes the
+registration and the uploaded copy in one transaction and answers with what it removed. A set
+without an uploaded copy is refused (`dataset_upload_not_found`) and nothing is deleted. Without
+the option the copy stays until
+`infercrane evaluation set delete DIGEST`. A run that names the set then waits until it is uploaded
+again. The rest is planned:
 
 - **A set, a capture, or every capture of an endpoint:** the agent deletes the files with its own
   identity and returns a receipt: counts, the digests of what was deleted, and the time. The

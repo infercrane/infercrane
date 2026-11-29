@@ -101,3 +101,63 @@ func containsDataset(items []domain.Dataset, digest string) bool {
 	}
 	return false
 }
+
+// Deleting a registration with its upload removes both rows in one
+// transaction, or neither: a registration without a copy is refused and
+// stays, and a digest that is not registered deletes nothing, not even its
+// upload.
+func TestDeletingADatasetWithItsUploadRemovesBoth(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	set := func() (string, []byte) {
+		body := []byte(fmt.Sprintf(`{"schema":"infercrane.dev/quality-eval-set/v1","name":"own-tasks-%d","version":"1","grading":"answer_line","prompts":[{"id":"a","prompt":"6 x 7? Answer:","expected":["42"]}]}`, time.Now().UnixNano()))
+		return qualitycheck.Digest(body), body
+	}
+	register := func(digest string) {
+		t.Helper()
+		expires := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
+		if _, _, err := s.RecordDataset(ctx, domain.Dataset{TenantID: "global", ContentDigest: digest, Name: "own-tasks", Kind: "task_set", Records: 1, Manifest: json.RawMessage(`{"content_digest":"` + digest + `"}`), CreatedBy: "operator", ExpiresAt: &expires}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload := func(body []byte) {
+		t.Helper()
+		if _, _, err := s.RecordQualityEvalSet(ctx, "global", "operator", body); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stored, body := set()
+	register(stored)
+	upload(body)
+	if registered, err := s.Dataset(ctx, "global", stored); err != nil || !registered.StoredByInferCrane {
+		t.Fatalf("before: %+v %v", registered, err)
+	}
+	if err := s.DeleteDatasetWithUpload(ctx, "global", stored); err != nil {
+		t.Fatalf("delete with the upload: %v", err)
+	}
+	if _, err := s.Dataset(ctx, "global", stored); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("the registration stayed: %v", err)
+	}
+	if _, err := s.QualityEvalSet(ctx, "global", stored); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("the upload stayed: %v", err)
+	}
+
+	alone, _ := set()
+	register(alone)
+	if err := s.DeleteDatasetWithUpload(ctx, "global", alone); !errors.Is(err, domain.ErrDatasetNoUpload) {
+		t.Fatalf("a registration without a copy: %v", err)
+	}
+	if _, err := s.Dataset(ctx, "global", alone); err != nil {
+		t.Fatalf("a refused delete removed the registration: %v", err)
+	}
+
+	unregistered, unregisteredBody := set()
+	upload(unregisteredBody)
+	if err := s.DeleteDatasetWithUpload(ctx, "global", unregistered); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("an unregistered digest: %v", err)
+	}
+	if _, err := s.QualityEvalSet(ctx, "global", unregistered); err != nil {
+		t.Fatalf("an upload without a registration was deleted: %v", err)
+	}
+}

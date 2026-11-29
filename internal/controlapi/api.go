@@ -852,6 +852,7 @@ func (a API) qualityEvidence(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		data = append(data, qualityEvidenceResponse(item))
 	}
+	a.withGradedRowVerdicts(r.Context(), actor.TenantID, items, data)
 	verdicts, err := qualityVerdictsResponse(r.Context(), store, actor.TenantID, r.PathValue("name"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "quality verdicts could not be computed")
@@ -883,6 +884,68 @@ func qualityVerdictsResponse(ctx context.Context, store qualityEvidenceStore, te
 	}
 	view.State, view.QualityReport = state, report
 	return view, nil
+}
+
+// gradedRowVerdictStore reads the migration verdicts behind graded rows.
+type gradedRowVerdictStore interface {
+	MigrationVerdictsNamingEvidence(context.Context, string, []string) ([]domain.MigrationQualityVerdict, error)
+	MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error)
+}
+
+// withGradedRowVerdicts adds, to each graded check row, the migration run it
+// belongs to and the verdict that decides that run's setup at the row's
+// revision. The run is read from the signed verdict that names the row's
+// payload digest; the deciding verdict by the shared rule
+// (optimizationcampaign.ReadMigrationVerdict), since a later verdict can
+// supersede the one recorded with the row. A row no verdict names, or whose
+// verdicts cannot be read, carries none of these fields.
+func (a API) withGradedRowVerdicts(ctx context.Context, tenant string, items []domain.QualityEvidence, data []map[string]any) {
+	store, ok := a.Store.(gradedRowVerdictStore)
+	if !ok {
+		return
+	}
+	var digests []string
+	for _, item := range items {
+		if item.Evaluator == qualitycheck.GradedEvaluator && item.PayloadDigest != "" {
+			digests = append(digests, item.PayloadDigest)
+		}
+	}
+	if len(digests) == 0 {
+		return
+	}
+	named, err := store.MigrationVerdictsNamingEvidence(ctx, tenant, digests)
+	if err != nil {
+		return
+	}
+	byDigest := map[string]domain.MigrationQualityVerdict{}
+	for _, verdict := range named {
+		payload, decodeErr := qualityevidence.DecodeMigrationVerdict(passport.Envelope{PayloadJSON: verdict.PayloadJSON, Digest: verdict.PayloadDigest, Signature: verdict.Signature, PublicKey: verdict.PublicKey, Algorithm: verdict.Algorithm, KeyID: verdict.KeyID})
+		if decodeErr != nil {
+			continue
+		}
+		// Rows come newest first: the newest verdict naming a row is its own.
+		if _, seen := byDigest[payload.CandidateEvidenceDigest]; !seen {
+			byDigest[payload.CandidateEvidenceDigest] = verdict
+		}
+	}
+	campaigns := map[string]optimizationcampaign.MigrationVerdicts{}
+	for index, item := range items {
+		own, found := byDigest[item.PayloadDigest]
+		if item.Evaluator != qualitycheck.GradedEvaluator || !found || own.RevisionID != item.RevisionID {
+			continue
+		}
+		verdicts, loaded := campaigns[own.CampaignID]
+		if !loaded {
+			rows, readErr := store.MigrationVerdictsForCampaign(ctx, tenant, own.CampaignID)
+			verdicts = optimizationcampaign.MigrationVerdicts{Rows: rows, Read: readErr == nil}
+			campaigns[own.CampaignID] = verdicts
+		}
+		data[index]["campaign_id"], data[index]["candidate_run_id"] = own.CampaignID, own.CandidateRunID
+		reading := optimizationcampaign.ReadMigrationVerdict(domain.OptimizationCandidateRun{ID: own.CandidateRunID, TenantID: tenant, CampaignID: own.CampaignID, RevisionID: own.RevisionID}, verdicts)
+		if reading.Known {
+			data[index]["migration_verdict_id"], data[index]["migration_verdict"] = reading.Row.ID, reading.Verdict
+		}
+	}
 }
 
 func qualityEvidenceResponse(item domain.QualityEvidence) map[string]any {
@@ -1258,6 +1321,9 @@ func (a API) proposeOptimization(w http.ResponseWriter, r *http.Request) {
 		writeError(w, failure.Status, failure.Code, failure.Message)
 		return
 	}
+	if !a.writeRegisteredEvalSetRefusal(w, r.Context(), r.Context().Value(identityKey{}).(domain.Principal).TenantID, request.QualityEvalSet, request.Migration != nil) {
+		return
+	}
 	// The results store's prior orders the diagnosis's choices from the
 	// caller's measured cells and other organizations' shared numbers.
 	if results, ok := a.Store.(resultstore.Store); ok {
@@ -1556,6 +1622,14 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusUnprocessableEntity, "invalid_declared_setup", refused)
 			return
 		}
+	}
+	// A registered eval set must still be kept, be for evaluation, and, for
+	// a migration or a model change, hold graded answers. A retried create of
+	// a run that already exists returns that run, as before, even when its
+	// set has expired since: the check is made once, when the run is made.
+	upgradesModel := request.Proposal.Upgrade != nil && request.Proposal.Upgrade.Kind == optimizer.UpgradeModel
+	if !a.campaignExists(r.Context(), actor.TenantID, key, request.Proposal.InputDigest) && !a.writeRegisteredEvalSetRefusal(w, r.Context(), actor.TenantID, request.Proposal.Input.QualityEvalSet, request.Proposal.Input.Migration != nil || upgradesModel) {
+		return
 	}
 	// A model change is judged on a task set. An agent keeps its eval sets
 	// beside it, so its answers say which kind it used; the control plane

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +23,7 @@ type datasetStore interface {
 	Dataset(context.Context, string, string) (domain.Dataset, error)
 	DatasetsForTenant(context.Context, string, int) ([]domain.Dataset, error)
 	DeleteDataset(context.Context, string, string) error
+	DeleteDatasetWithUpload(context.Context, string, string) error
 }
 
 func datasetResponse(item domain.Dataset, now func() time.Time) map[string]any {
@@ -135,16 +138,37 @@ func (a API) dataset(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteDataset removes a registration. The set's files are deleted where
-// they live, by the customer.
+// they live, by the customer. With with_upload=true the copy uploaded to
+// InferCrane under the same digest goes too, in the same transaction, and the
+// response says what was removed; a set without an uploaded copy is refused
+// and nothing is deleted.
 func (a API) deleteDataset(w http.ResponseWriter, r *http.Request) {
 	store, digest, ok := a.datasetRequest(w, r)
 	if !ok {
 		return
 	}
+	withUpload := false
+	if value := r.URL.Query().Get("with_upload"); value != "" {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_query", "with_upload must be true or false")
+			return
+		}
+		withUpload = parsed
+	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	err := store.DeleteDataset(r.Context(), actor.TenantID, digest)
+	var err error
+	if withUpload {
+		err = store.DeleteDatasetWithUpload(r.Context(), actor.TenantID, digest)
+	} else {
+		err = store.DeleteDataset(r.Context(), actor.TenantID, digest)
+	}
 	if errors.Is(err, domain.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "dataset was not found")
+		return
+	}
+	if errors.Is(err, domain.ErrDatasetNoUpload) {
+		writeError(w, http.StatusConflict, "dataset_upload_not_found", "this set has no copy uploaded to InferCrane, so nothing was deleted; delete the registration without with_upload")
 		return
 	}
 	if err != nil {
@@ -152,7 +176,12 @@ func (a API) deleteDataset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "dataset.delete", ResourceType: "dataset", ResourceName: digest, Outcome: "succeeded"})
-	w.WriteHeader(http.StatusNoContent)
+	if !withUpload {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "quality_eval_set.delete", ResourceType: "quality_eval_set", ResourceName: digest, Outcome: "succeeded"})
+	writeJSON(w, http.StatusOK, map[string]any{"removed": map[string]any{"registration": true, "uploaded_copy": true}})
 }
 
 func (a API) datasetRequest(w http.ResponseWriter, r *http.Request) (datasetStore, string, bool) {
@@ -167,4 +196,62 @@ func (a API) datasetRequest(w http.ResponseWriter, r *http.Request) (datasetStor
 		return nil, "", false
 	}
 	return store, digest, true
+}
+
+// registeredDatasetReader reads one registration from the Data area.
+type registeredDatasetReader interface {
+	Dataset(context.Context, string, string) (domain.Dataset, error)
+}
+
+// writeRegisteredEvalSetRefusal checks a plan's or run's eval set against the
+// Data area when its digest is registered there, and writes the refusal: a
+// set past its expiry, a set registered for training only (a set that
+// trains a model never proves it), or, for a run that needs graded answers
+// (a migration or a model change), a set whose kind holds none. A digest
+// that is not registered is checked as before, by the upload alone. It
+// reports whether the request may go on.
+func (a API) writeRegisteredEvalSetRefusal(w http.ResponseWriter, ctx context.Context, tenant, digest string, needsGraded bool) bool {
+	reader, ok := a.Store.(registeredDatasetReader)
+	digest = strings.TrimSpace(digest)
+	if !ok || digest == "" {
+		return true
+	}
+	item, err := reader.Dataset(ctx, tenant, digest)
+	if errors.Is(err, domain.ErrNotFound) {
+		return true
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "the eval set's registration could not be read")
+		return false
+	}
+	if item.ExpiresAt != nil && !item.ExpiresAt.After(a.now()) {
+		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_expired", fmt.Sprintf("the registered set %s expired on %s: register it again with a new expiry, or name another set", item.Name, item.ExpiresAt.UTC().Format("2 January 2006")))
+		return false
+	}
+	var manifest dataset.Manifest
+	if json.Unmarshal(item.Manifest, &manifest) == nil && len(manifest.Uses) > 0 && !slices.Contains(manifest.Uses, dataset.UseEvaluation) {
+		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_training_only", fmt.Sprintf("the registered set %s is registered for training only; a set that trains a model never proves it: name an evaluation set", item.Name))
+		return false
+	}
+	if needsGraded && item.Kind != string(dataset.KindGraded) && item.Kind != string(dataset.KindTask) {
+		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_not_graded", fmt.Sprintf("the registered set %s is a %s, which holds no graded answers; a migration or a model change needs a graded eval set or a task set", item.Name, item.Kind))
+		return false
+	}
+	return true
+}
+
+// idempotentCampaignReader finds the run an idempotency key already made.
+type idempotentCampaignReader interface {
+	OptimizationCampaignByIdempotencyKey(context.Context, string, string) (domain.OptimizationCampaign, error)
+}
+
+// campaignExists reports whether the key already made this run, so a
+// retried create is answered with it rather than checked again.
+func (a API) campaignExists(ctx context.Context, tenant, key, inputDigest string) bool {
+	reader, ok := a.Store.(idempotentCampaignReader)
+	if !ok {
+		return false
+	}
+	existing, err := reader.OptimizationCampaignByIdempotencyKey(ctx, tenant, key)
+	return err == nil && existing.InputDigest == inputDigest
 }

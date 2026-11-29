@@ -374,3 +374,78 @@ func TestTheGuardRouteAnswersAnUnreadableMigrationWith500(t *testing.T) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 }
+
+// gradedRowsStore lists evidence rows and the migration verdicts behind them.
+type gradedRowsStore struct {
+	*fakeQualityEvidenceStore
+	named     []domain.MigrationQualityVerdict
+	campaigns map[string][]domain.MigrationQualityVerdict
+}
+
+func (s *gradedRowsStore) MigrationVerdictsNamingEvidence(_ context.Context, _ string, digests []string) ([]domain.MigrationQualityVerdict, error) {
+	return s.named, nil
+}
+
+func (s *gradedRowsStore) MigrationVerdictsForCampaign(_ context.Context, _, campaign string) ([]domain.MigrationQualityVerdict, error) {
+	rows, ok := s.campaigns[campaign]
+	if !ok {
+		return nil, errors.New("connection reset")
+	}
+	return rows, nil
+}
+
+// A graded check row names its migration run, read from the signed verdict
+// that names the row, and the verdict that decides that run's setup at the
+// row's revision, by the shared rule: a later BLOCK decides over the PASS
+// recorded with the row. A row no verdict names, a row of another evaluator,
+// and a run whose verdicts cannot be read carry no verdict.
+func TestAGradedRowNamesItsRunAndTheDecidingVerdict(t *testing.T) {
+	_, key, err := passport.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	digest := func(n int) string { return "sha256:" + strings.Repeat(string(rune('a'+n)), 64) }
+	verdict := func(id, campaign, run, revision, outcome string, evidence int, minutes int) domain.MigrationQualityVerdict {
+		payload := qualityevidence.MigrationVerdict{Schema: qualityevidence.MigrationVerdictSchema, CampaignID: campaign, Endpoint: "support-bot", BindingID: "binding-1", CandidateDeployment: "qwen-small", CandidateRevisionID: revision, ReferenceEvidenceDigest: digest(5), CandidateEvidenceDigest: digest(evidence), Suite: "support", SuiteVersion: "1", Evaluator: qualitycheck.GradedEvaluator, EvaluatorVersion: qualitycheck.GradedEvaluatorVersion, MarginPercent: 5, Verdict: outcome, Code: "fixture", EvaluatedAt: at}
+		envelope, signErr := passport.Sign(payload, key)
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		return domain.MigrationQualityVerdict{ID: id, TenantID: "tenant-a", CampaignID: campaign, CandidateRunID: run, RevisionID: revision, Verdict: outcome, Code: "fixture", PayloadJSON: envelope.PayloadJSON, PayloadDigest: envelope.Digest, Signature: envelope.Signature, PublicKey: envelope.PublicKey, Algorithm: envelope.Algorithm, KeyID: envelope.KeyID, CreatedAt: at.Add(time.Duration(minutes) * time.Minute)}
+	}
+	row := func(id, evaluator string, evidence int) domain.QualityEvidence {
+		return domain.QualityEvidence{ID: id, RevisionID: "rev-1", Suite: "support", Evaluator: evaluator, EvaluatorVersion: "3", PayloadDigest: digest(evidence)}
+	}
+	pass := verdict("pass", "run-1", "candidate-1", "rev-1", "PASS", 0, 1)
+	block := verdict("later-block", "run-1", "candidate-1", "rev-1", "BLOCK", 1, 2)
+	unread := verdict("unread", "run-2", "candidate-2", "rev-1", "PASS", 3, 1)
+	store := &gradedRowsStore{
+		fakeQualityEvidenceStore: &fakeQualityEvidenceStore{fakeStore: &fakeStore{principal: domain.Principal{ID: "operator", TenantID: "tenant-a", Name: "operator", Role: string(authz.Operator), Scopes: authz.DefaultScopeNames(authz.Operator)}}, evidence: []domain.QualityEvidence{
+			row("graded", qualitycheck.GradedEvaluator, 0), row("unnamed", qualitycheck.GradedEvaluator, 2), row("customer", "offline", 0), row("run-unread", qualitycheck.GradedEvaluator, 3),
+		}},
+		named:     []domain.MigrationQualityVerdict{pass, unread},
+		campaigns: map[string][]domain.MigrationQualityVerdict{"run-1": {block, pass}},
+	}
+	response := serve((API{Store: store, Authenticator: store}).Handler(), http.MethodGet, "/api/v1/deployments/qwen-small/quality-evidence", "token", "")
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err = json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusOK || len(body.Data) != 4 {
+		t.Fatalf("status=%d body=%s err=%v", response.Code, response.Body.String(), err)
+	}
+	want := map[string]map[string]any{
+		"graded":     {"campaign_id": "run-1", "candidate_run_id": "candidate-1", "migration_verdict_id": "later-block", "migration_verdict": "BLOCK"},
+		"unnamed":    {},
+		"customer":   {},
+		"run-unread": {"campaign_id": "run-2", "candidate_run_id": "candidate-2"},
+	}
+	for _, view := range body.Data {
+		expected := want[view["id"].(string)]
+		for _, field := range []string{"campaign_id", "candidate_run_id", "migration_verdict_id", "migration_verdict"} {
+			if view[field] != expected[field] {
+				t.Errorf("%s: %s = %v, want %v", view["id"], field, view[field], expected[field])
+			}
+		}
+	}
+}
