@@ -122,9 +122,9 @@ are skipped), and imported `s3://` or `gs://` weights are pinned by their manife
 commit proceeds as before when the check cannot run. This is how a run started from the dashboard
 works for any model it deployed.
 
-### Find the best setup for a pinned model
+### Propose setups for a pinned model
 
-To find the best setup for any model pinned to a commit, let InferCrane read the model's pinned
+To propose setups for any model pinned to a commit, let InferCrane read the model's pinned
 `config.json` with `--allow-model-metadata-network`. It then adds setups to measure and uses the
 config to decide which apply, so this does not depend on the model name:
 
@@ -222,7 +222,7 @@ with `--source aiconfigurator`, because the estimator does not read a diagnosis.
 The proposal holds the starting setup, which every other setup is measured against, and only setups
 a diagnosis rule chose, in order of expected benefit. Each added setup is the starting setup with
 one change, or an existing setup that already makes that change, such as a setup on a
-[pinned image](#find-the-best-setup-for-a-pinned-model). Generic alternatives are left out.
+[pinned image](#propose-setups-for-a-pinned-model). Generic alternatives are left out.
 `--max-candidates` cuts the list after ranking, so the changes most likely to help are the ones
 measured. When no rule applies, the proposal holds the starting setup alone, and its diagnosis says
 what to collect, such as serving-engine metrics, before planning again.

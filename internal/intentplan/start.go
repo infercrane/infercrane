@@ -84,6 +84,10 @@ type StartAnswer struct {
 }
 
 // StartWorkload is the request's workload with defaults applied, and which.
+// DefaultsApplied names the workload fields left out and, when no cloud was
+// named and a setup is suggested, "provider": the suggested setup's cloud is
+// the planner's choice (the lowest current listed hourly price for its GPU,
+// or a fixed order without one), which may have no price or connection.
 type StartWorkload struct {
 	Kind                   string         `json:"kind"`
 	PeakConcurrentRequests int            `json:"peak_concurrent_requests"`
@@ -427,6 +431,11 @@ func (p Planner) planStart(result Plan, request Request) (Plan, error) {
 		if !chosenID(chosen, candidate.setup.ID()) {
 			answer.NotSuggested = append(answer.NotSuggested, Exclusion{ID: candidate.setup.ID(), Reason: notListedReason(candidate, chosen, model == "")})
 		}
+	}
+	// A cloud the request did not name is a default too: the suggested
+	// setup's cloud is the one the planner chose, priced or not.
+	if answer.Suggested.Provider != "" && canonicalProvider(request.Provider) == "" && providerFromIntent(request.Intent) == "" {
+		answer.Workload.DefaultsApplied = append(answer.Workload.DefaultsApplied, "provider")
 	}
 	planned.Start = &answer
 	return planned, nil
@@ -979,7 +988,7 @@ func (p Planner) priceSetup(sized *Setup, planned Plan, workload StartWorkload) 
 		hourly := *price.HourlyUSDPerReplica
 		monthly := math.Round(hourly*HoursPerMonth*float64(sized.Replicas)*100) / 100
 		sized.Cost.PerMonth = MonthlyCost{State: CostCurrent, USD: &monthly, HourlyUSD: &hourly, Hours: HoursPerMonth, Replicas: sized.Replicas, Provider: sized.Provider, Region: price.regionOr(sized.Region), Source: price.Source, ObservedAt: price.ObservedAt, ValidUntil: price.ValidUntil,
-			Reason: fmt.Sprintf("%s's listed price of $%.2f an hour for %s, for %s over %d hours. Stock, quota, discounts, and your invoice are separate.", sized.Provider, hourly, gpuCountLabel(sized.GPUCount, sized.GPU), replicasLabel(sized.Replicas), HoursPerMonth)}
+			Reason: fmt.Sprintf("%s's listed price of %s an hour for %s, for %s over %d hours. Stock, quota, discounts, and your invoice are separate.", sized.Provider, USD(hourly), gpuCountLabel(sized.GPUCount, sized.GPU), replicasLabel(sized.Replicas), HoursPerMonth)}
 	}
 	sized.Fit.Budget = budgetFit(sized.Cost.PerMonth, workload.MonthlyBudgetUSD)
 }
@@ -1059,9 +1068,9 @@ func budgetFit(cost MonthlyCost, budget *float64) BudgetFit {
 	case cost.State != CostCurrent || cost.USD == nil:
 		return BudgetFit{State: FitUnknown, Reason: "The monthly cost is unknown, so the budget fit is too."}
 	case *cost.USD <= *budget:
-		return BudgetFit{State: FitFits, Reason: fmt.Sprintf("$%.2f a month at the listed price, within your $%.2f.", *cost.USD, *budget)}
+		return BudgetFit{State: FitFits, Reason: fmt.Sprintf("%s a month at the listed price, within your %s.", USD(*cost.USD), USD(*budget))}
 	default:
-		return BudgetFit{State: FitOver, Reason: fmt.Sprintf("$%.2f a month at the listed price, over your $%.2f.", *cost.USD, *budget)}
+		return BudgetFit{State: FitOver, Reason: fmt.Sprintf("%s a month at the listed price, over your %s.", USD(*cost.USD), USD(*budget))}
 	}
 }
 
@@ -1141,7 +1150,7 @@ func notListedReason(candidate startCandidate, chosen []startCandidate, distinct
 	case last.Source.Kind == curatedrecipe.SourceMeasuredByInferCrane && setup.Source.Kind != curatedrecipe.SourceMeasuredByInferCrane:
 		return "It holds your workload too. The listed setups were measured by InferCrane; this one runs the publisher's command, unmeasured."
 	case last.Cost.PerMonth.USD != nil && setup.Cost.PerMonth.USD != nil && *last.Cost.PerMonth.USD < *setup.Cost.PerMonth.USD:
-		return fmt.Sprintf("It holds your workload too, but it costs more a month at listed prices ($%.2f).", *setup.Cost.PerMonth.USD)
+		return fmt.Sprintf("It holds your workload too, but it costs more a month at listed prices (%s).", USD(*setup.Cost.PerMonth.USD))
 	default:
 		return "It holds your workload too. Up to three setups are listed, and the listed ones are of more popular models."
 	}
@@ -1159,6 +1168,18 @@ func replicasLabel(count int) string {
 		return "1 replica"
 	}
 	return fmt.Sprintf("%d replicas", count)
+}
+
+// USD writes US dollars with thousands separators and cents, rounding half
+// away from zero, such as $1,500.00: the one money format of a Start answer,
+// which the CLI uses too.
+func USD(value float64) string {
+	cents := int64(math.Round(math.Abs(value) * 100))
+	sign := ""
+	if value < 0 && cents != 0 {
+		sign = "-"
+	}
+	return fmt.Sprintf("%s$%s.%02d", sign, count(int(cents/100)), cents%100)
 }
 
 // count writes a whole number with thousands separators.
