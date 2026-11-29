@@ -16,11 +16,13 @@ const (
 	// GradedEvaluator names InferCrane's graded check in evidence: both the
 	// closed API and the candidate answer a graded eval set and each answer
 	// is scored against the expected answers.
-	GradedEvaluator = "infercrane-graded"
-	// GradedEvaluatorVersion 2 asks each side in batches (CompareGraded) and
-	// commits each side's concurrency to the result digest; version 1 asked
-	// one prompt at a time.
-	GradedEvaluatorVersion = "2"
+	GradedEvaluator = releaseguard.GradedEvaluator
+	// GradedEvaluatorVersion 3 records the candidate's row as passed only for
+	// a PASS migration verdict (releaseguard.GradedPassedIsVerdictSince);
+	// version 2 and earlier recorded passed for anything but BLOCK. Version 2
+	// asks each side in batches (CompareGraded) and commits each side's
+	// concurrency to the result digest; version 1 asked one prompt at a time.
+	GradedEvaluatorVersion = "3"
 	// ClosedAPIAtOnce is how many prompts the graded check sends a closed
 	// API at once, so a burst stays inside common rate limits. Servers
 	// InferCrane runs are asked 32 at a time.

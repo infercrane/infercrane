@@ -230,6 +230,13 @@ func scanMigrationVerdict(row interface{ Scan(...any) error }) (domain.Migration
 // deployment is resolved by name within the tenant; the baseline binding is
 // an external binding of the endpoint, or a deployment binding of another
 // deployment. The same signed payload recorded twice returns the first row.
+//
+// The write holds the endpoint row's lock, as a migration step's activation
+// does when it reads the verdicts again (setEndpointPlan), and created_at is
+// the database's clock read inside that locked insert: either the step sees
+// this verdict, or this verdict is recorded after the step landed and its
+// created_at says so, whatever the writer's own clock reads. Nothing signs
+// created_at; the signed payload carries evaluated_at.
 func (s *Store) RecordMigrationVerdict(ctx context.Context, tenant, deploymentName string, verdict domain.MigrationQualityVerdict) (domain.MigrationQualityVerdict, error) {
 	resolved, err := s.ResolveForTenant(ctx, tenant, deploymentName)
 	if err != nil {
@@ -239,13 +246,28 @@ func (s *Store) RecordMigrationVerdict(ctx context.Context, tenant, deploymentNa
 		return verdict, err
 	}
 	verdict.TenantID, verdict.DeploymentID = tenant, resolved.Deployment.ID
-	verdict.CreatedAt = time.Now().UTC().Truncate(time.Microsecond)
-	result, err := s.ExecContext(ctx, `INSERT INTO migration_quality_verdicts(id,tenant_id,campaign_id,candidate_run_id,endpoint_id,binding_id,deployment_id,revision_id,verdict,code,margin_percent,payload_json,payload_digest,signature,public_key,algorithm,key_id,evaluated_at,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM backend_bindings WHERE id=? AND tenant_id=? AND endpoint_id=? AND (kind='external' OR (kind='deployment' AND deployment_id<>?))) AND EXISTS(SELECT 1 FROM optimization_campaigns WHERE id=? AND tenant_id=?) ON CONFLICT(tenant_id,payload_digest) DO NOTHING`, verdict.ID, tenant, verdict.CampaignID, verdict.CandidateRunID, verdict.EndpointID, verdict.BindingID, verdict.DeploymentID, verdict.RevisionID, verdict.Verdict, verdict.Code, verdict.MarginPercent, verdict.PayloadJSON, verdict.PayloadDigest, verdict.Signature, verdict.PublicKey, verdict.Algorithm, verdict.KeyID, verdict.EvaluatedAt.UTC(), verdict.CreatedAt, verdict.BindingID, tenant, verdict.EndpointID, verdict.DeploymentID, verdict.CampaignID, tenant)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return verdict, err
 	}
-	if count, _ := result.RowsAffected(); count == 1 {
-		return verdict, nil
+	defer tx.Rollback()
+	var locked string
+	if err = tx.QueryRowContext(ctx, `SELECT id FROM endpoints WHERE id=? AND tenant_id=? FOR UPDATE`, verdict.EndpointID, tenant).Scan(&locked); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Without the endpoint the insert below finds no binding of it and
+		// records nothing.
+		return verdict, err
+	}
+	var created time.Time
+	err = tx.QueryRowContext(ctx, `INSERT INTO migration_quality_verdicts(id,tenant_id,campaign_id,candidate_run_id,endpoint_id,binding_id,deployment_id,revision_id,verdict,code,margin_percent,payload_json,payload_digest,signature,public_key,algorithm,key_id,evaluated_at,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,clock_timestamp() WHERE EXISTS(SELECT 1 FROM backend_bindings WHERE id=? AND tenant_id=? AND endpoint_id=? AND (kind='external' OR (kind='deployment' AND deployment_id<>?))) AND EXISTS(SELECT 1 FROM optimization_campaigns WHERE id=? AND tenant_id=?) ON CONFLICT(tenant_id,payload_digest) DO NOTHING RETURNING created_at`, verdict.ID, tenant, verdict.CampaignID, verdict.CandidateRunID, verdict.EndpointID, verdict.BindingID, verdict.DeploymentID, verdict.RevisionID, verdict.Verdict, verdict.Code, verdict.MarginPercent, verdict.PayloadJSON, verdict.PayloadDigest, verdict.Signature, verdict.PublicKey, verdict.Algorithm, verdict.KeyID, verdict.EvaluatedAt.UTC(), verdict.BindingID, tenant, verdict.EndpointID, verdict.DeploymentID, verdict.CampaignID, tenant).Scan(&created)
+	if err == nil {
+		verdict.CreatedAt = created.UTC()
+		return verdict, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return verdict, err
+	}
+	if err = tx.Commit(); err != nil {
+		return verdict, err
 	}
 	existing, err := scanMigrationVerdict(s.QueryRowContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND payload_digest=?`, tenant, verdict.PayloadDigest))
 	if errors.Is(err, domain.ErrNotFound) {

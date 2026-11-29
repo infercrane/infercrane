@@ -156,8 +156,12 @@ func (s *Store) recordEndpointGuardEvaluation(ctx context.Context, tenant string
 		return domain.EndpointReleaseGuardEvaluation{}, err
 	}
 	evaluation := domain.EndpointReleaseGuardEvaluation{ID: id, TenantID: tenant, EndpointID: resolved.Endpoint.ID, ActiveServingPlanID: resolved.ActivePlan.ID, CandidateServingPlanID: resolved.CandidatePlan.ID, Decision: decision, ReasonCodesJSON: string(reasonJSON), MetricsJSON: string(metricJSON), PolicyJSON: string(policyJSON), CreatedAt: time.Now().UTC()}
-	_, err = s.ExecContext(ctx, `INSERT INTO endpoint_release_guard_evaluations(id,tenant_id,endpoint_id,active_serving_plan_id,candidate_serving_plan_id,decision,reason_codes_json,metrics_json,policy_json,created_at) VALUES(?,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?)`, evaluation.ID, evaluation.TenantID, evaluation.EndpointID, evaluation.ActiveServingPlanID, evaluation.CandidateServingPlanID, evaluation.Decision, evaluation.ReasonCodesJSON, evaluation.MetricsJSON, evaluation.PolicyJSON, evaluation.CreatedAt.Format(time.RFC3339Nano))
-	return evaluation, err
+	return evaluation, s.insertEndpointGuardEvaluation(ctx, evaluation)
+}
+
+func (s *Store) insertEndpointGuardEvaluation(ctx context.Context, evaluation domain.EndpointReleaseGuardEvaluation) error {
+	_, err := s.ExecContext(ctx, `INSERT INTO endpoint_release_guard_evaluations(id,tenant_id,endpoint_id,active_serving_plan_id,candidate_serving_plan_id,decision,reason_codes_json,metrics_json,policy_json,created_at) VALUES(?,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?)`, evaluation.ID, evaluation.TenantID, evaluation.EndpointID, evaluation.ActiveServingPlanID, evaluation.CandidateServingPlanID, evaluation.Decision, evaluation.ReasonCodesJSON, evaluation.MetricsJSON, evaluation.PolicyJSON, evaluation.CreatedAt.Format(time.RFC3339Nano))
+	return err
 }
 
 func (s *Store) EvaluateEndpointReleaseGuard(ctx context.Context, tenant, name string, window time.Duration) (domain.EndpointReleaseGuardEvaluation, error) {

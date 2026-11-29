@@ -11,6 +11,7 @@ import (
 
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/operations"
+	"github.com/infercrane/infercrane/internal/releaseguard"
 	"github.com/infercrane/infercrane/internal/workflows"
 )
 
@@ -84,7 +85,7 @@ func ActivationHandlersWith(store ActivationStore, refresh func(context.Context)
 			return "", operations.Permanent("optimization_candidate_not_found", domain.ErrNotFound)
 		}
 		if candidate.State == CandidatePromoted || candidate.State == CandidateObserved {
-			return activationResult(campaign, candidate, activationEndpoint(campaign, candidate)), nil
+			return activationResult(campaign, candidate, activationEndpoint(campaign, candidate), nil), nil
 		}
 		if AgentRun(campaign) {
 			// The rollout checks the approval itself: it stops a rollout
@@ -111,6 +112,9 @@ func ActivationHandlersWith(store ActivationStore, refresh func(context.Context)
 		if candidate.State != expected {
 			return "", operations.Permanent("optimization_candidate_not_qualified", fmt.Errorf("candidate state %s requires %s", candidate.State, expected))
 		}
+		// supersededBy is set when a migration canary already serves on a PASS
+		// a BLOCK or UNKNOWN superseded since: the activation says so.
+		var supersededBy *domain.MigrationQualityVerdict
 		if campaign.Intent == IntentEvolveEndpoint {
 			payload, _ := json.Marshal(workflows.RolloutRequest{Name: campaign.TargetDeployment, CandidateID: candidate.RevisionID, TenantID: request.TenantID, Actor: request.Actor})
 			child, _, enqueueErr := store.EnqueueOperation(ctx, domain.Operation{TenantID: request.TenantID, Kind: workflows.RolloutPromoteKind, ResourceType: "deployment", ResourceName: campaign.TargetDeployment, IdempotencyKey: childKey(candidate.ID, "activate"), RequestJSON: string(payload), MaxAttempts: 120})
@@ -125,7 +129,8 @@ func ActivationHandlersWith(store ActivationStore, refresh func(context.Context)
 			if started.IsZero() {
 				started = stamp
 			}
-			if canaryErr := startMigrationCanary(ctx, store, campaign, candidate, migration.Endpoint, started.Add(MigrationBaselineWait), now); canaryErr != nil {
+			var canaryErr error
+			if supersededBy, canaryErr = startMigrationCanary(ctx, store, campaign, candidate, migration.Endpoint, started.Add(MigrationBaselineWait), now); canaryErr != nil {
 				return "", canaryErr
 			}
 		} else {
@@ -155,14 +160,14 @@ func ActivationHandlersWith(store ActivationStore, refresh func(context.Context)
 			reloaded, reloadErr := store.OptimizationCampaign(ctx, request.TenantID, campaign.ID)
 			if reloadErr == nil {
 				if current, found := candidateByID(reloaded.Candidates, candidate.ID); found && (current.State == CandidatePromoted || current.State == CandidateObserved) {
-					return activationResult(reloaded, current, activationEndpoint(reloaded, current)), nil
+					return activationResult(reloaded, current, activationEndpoint(reloaded, current), supersededBy), nil
 				}
 			}
 		}
 		if err != nil {
 			return "", executionFailure(err)
 		}
-		return activationResult(campaign, promoted, activationEndpoint(campaign, promoted)), nil
+		return activationResult(campaign, promoted, activationEndpoint(campaign, promoted), supersededBy), nil
 	}}
 }
 
@@ -183,47 +188,65 @@ const MigrationBaselineWait = 30 * time.Minute
 // API keeps the rest; later steps are taken on the endpoint. A canary refused
 // because an open-model baseline is not routed yet is tried again until
 // waitUntil, then fails saying how to take it by hand.
-func startMigrationCanary(ctx context.Context, store ActivationStore, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, endpoint string, waitUntil time.Time, now func() time.Time) error {
+//
+// The canary cites the candidate's newest PASS. The store finds a canary that
+// already serves on it before it reads the verdicts again, so a retried
+// activation whose canary landed is done even when a BLOCK or UNKNOWN has
+// superseded that PASS since; the verdict that did is returned, for the
+// activation to say so. Otherwise a superseded PASS starts nothing.
+func startMigrationCanary(ctx context.Context, store ActivationStore, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, endpoint string, waitUntil time.Time, now func() time.Time) (*domain.MigrationQualityVerdict, error) {
 	switcher, ok := store.(MigrationSwitcher)
 	if !ok {
-		return operations.Permanent("optimization_migration_switch_unavailable", errors.New("the staged migration switch is not configured"))
+		return nil, operations.Permanent("optimization_migration_switch_unavailable", errors.New("the staged migration switch is not configured"))
 	}
 	verdicts, err := switcher.MigrationVerdictsForCampaign(ctx, campaign.TenantID, campaign.ID)
 	if err != nil {
-		return operations.Retryable("optimization_migration_verdict_lookup_failed", err)
+		return nil, operations.Retryable("optimization_migration_verdict_lookup_failed", err)
 	}
-	verdictID := ""
-	for _, verdict := range verdicts {
-		if verdict.CandidateRunID == candidate.ID && verdict.RevisionID == candidate.RevisionID && verdict.Verdict == "PASS" {
-			verdictID = verdict.ID
-			break
+	reading := ReadMigrationVerdict(candidate, MigrationVerdicts{Rows: verdicts, Read: true})
+	var pass *domain.MigrationQualityVerdict
+	for index := range verdicts {
+		verdict := &verdicts[index]
+		if verdict.CandidateRunID == candidate.ID && verdict.RevisionID == candidate.RevisionID && verdict.Verdict == releaseguard.QualityPass && (pass == nil || verdict.CreatedAt.After(pass.CreatedAt)) {
+			pass = verdict
 		}
 	}
-	if verdictID == "" {
-		return operations.Permanent("optimization_migration_verdict_missing", errors.New("the candidate has no PASS migration verdict against the closed API"))
+	if pass == nil {
+		return nil, operations.Permanent("optimization_migration_verdict_missing", errors.New("the candidate has no PASS migration verdict against its baseline"))
 	}
-	activated, decision, err := switcher.StartMigrationCanary(ctx, campaign.TenantID, endpoint, verdictID)
+	activated, decision, err := switcher.StartMigrationCanary(ctx, campaign.TenantID, endpoint, pass.ID)
 	if errors.Is(err, domain.ErrMigrationBaselineNotRouted) {
-		hint := fmt.Errorf("%w; when the endpoint serves on its baseline, take the canary step with: infercrane migrate canary %s --verdict %s", err, endpoint, verdictID)
+		hint := fmt.Errorf("%w; when the endpoint serves on its baseline, take the canary step with: infercrane migrate canary %s --verdict %s", err, endpoint, pass.ID)
 		current := time.Now()
 		if now != nil {
 			current = now()
 		}
 		if current.Before(waitUntil) {
-			return operations.Retryable("optimization_migration_baseline_not_routed", hint)
+			return nil, operations.Retryable("optimization_migration_baseline_not_routed", hint)
 		}
-		return operations.Permanent("optimization_migration_baseline_not_routed", hint)
+		return nil, operations.Permanent("optimization_migration_baseline_not_routed", hint)
+	}
+	if errors.Is(err, domain.ErrMigrationVerdictSuperseded) {
+		superseded := err
+		if !reading.Passed() {
+			superseded = fmt.Errorf("%w: %s %s (%s) supersedes PASS %s", err, reading.Row.Verdict, reading.Row.ID, reading.Row.Code, pass.ID)
+		}
+		return nil, operations.Permanent("optimization_migration_verdict_superseded", superseded)
 	}
 	if errors.Is(err, domain.ErrConflict) {
-		return operations.Permanent("optimization_migration_canary_refused", err)
+		return nil, operations.Permanent("optimization_migration_canary_refused", err)
 	}
 	if err != nil {
-		return operations.Retryable("optimization_migration_canary_failed", err)
+		return nil, operations.Retryable("optimization_migration_canary_failed", err)
 	}
 	if !activated {
-		return operations.Permanent("optimization_migration_canary_refused", fmt.Errorf("endpoint Release Guard decided %s for the canary", decision))
+		return nil, operations.Permanent("optimization_migration_canary_refused", fmt.Errorf("endpoint Release Guard decided %s for the canary", decision))
 	}
-	return nil
+	if !reading.Passed() && reading.Known {
+		// The canary serves on a PASS superseded since it landed.
+		return &reading.Row, nil
+	}
+	return nil, nil
 }
 
 func activationEndpoint(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun) string {
@@ -240,8 +263,16 @@ func activationEndpoint(campaign domain.OptimizationCampaign, candidate domain.O
 	return draft.Name
 }
 
-func activationResult(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, endpoint string) string {
-	encoded, _ := json.Marshal(map[string]any{"campaign_id": campaign.ID, "candidate_id": candidate.ID, "endpoint": endpoint, "deployment": candidate.DeploymentName, "revision_id": candidate.RevisionID, "state": candidate.State, "automatic_promotion": false})
+// activationResult is what an activation reports. supersededBy, for a
+// migration whose canary serves on a PASS superseded since it landed, is the
+// verdict that superseded it: no further step moves traffic on that PASS.
+func activationResult(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, endpoint string, supersededBy *domain.MigrationQualityVerdict) string {
+	result := map[string]any{"campaign_id": campaign.ID, "candidate_id": candidate.ID, "endpoint": endpoint, "deployment": candidate.DeploymentName, "revision_id": candidate.RevisionID, "state": candidate.State, "automatic_promotion": false}
+	if supersededBy != nil {
+		result["migration_verdict_superseded_by"] = supersededBy.ID
+		result["migration_verdict_superseded"] = fmt.Sprintf("the canary serves on a PASS that %s %s (%s) has superseded since it landed: no step moves more traffic to the new model on it; roll back, or run a new Proof", supersededBy.Verdict, supersededBy.ID, supersededBy.Code)
+	}
+	encoded, _ := json.Marshal(result)
 	return string(encoded)
 }
 

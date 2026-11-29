@@ -246,6 +246,42 @@ func TestMigrationCheckOnATaskSetGetsTheTaskSetLimit(t *testing.T) {
 	}
 }
 
+// The candidate's graded row reads passed only for a PASS verdict, so the raw
+// evidence never reads like a PASS for an UNKNOWN or a BLOCK.
+func TestMigrationGradedRowReadsPassedOnlyForAPass(t *testing.T) {
+	for name, test := range map[string]struct {
+		answer  func(qualitycheck.Prompt) string
+		verdict string
+	}{
+		"PASS": {func(p qualitycheck.Prompt) string { return p.Expected[0] }, releaseguard.QualityPass},
+		"BLOCK": {func(p qualitycheck.Prompt) string {
+			if strings.HasSuffix(p.ID, "0") || strings.HasSuffix(p.ID, "5") || strings.HasSuffix(p.ID, "7") {
+				return "I don't know"
+			}
+			return p.Expected[0]
+		}, releaseguard.QualityBlock},
+		"UNKNOWN": {func(p qualitycheck.Prompt) string {
+			if strings.HasSuffix(p.ID, "3") {
+				return "I don't know"
+			}
+			return p.Expected[0]
+		}, releaseguard.QualityUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := newMigrationCampaign(t, "", test.answer)
+			if _, err := run.driver.Validate(t.Context(), run.candidate.ID, run.candidate); err != nil {
+				t.Fatal(err)
+			}
+			if verdict := run.store.verdicts[0].Verdict; verdict != test.verdict {
+				t.Fatalf("verdict %s, want %s", verdict, test.verdict)
+			}
+			if row := run.store.evidence["qwen-opt-fast"][0]; row.Passed != (test.verdict == releaseguard.QualityPass) {
+				t.Fatalf("%s verdict: the candidate's row reads passed=%v", test.verdict, row.Passed)
+			}
+		})
+	}
+}
+
 func TestMigrationCheckBlocksWorseAnswersAndLeavesCloseCallsInconclusive(t *testing.T) {
 	worse := newMigrationCampaign(t, "", func(p qualitycheck.Prompt) string {
 		if strings.HasSuffix(p.ID, "0") || strings.HasSuffix(p.ID, "5") || strings.HasSuffix(p.ID, "7") {

@@ -272,6 +272,10 @@ func currentAPILatency(latency *CurrentAPILatency, trace *domain.ReplayTrace, re
 func currentAPIQuality(quality *CurrentAPIQuality, e Evidence, winnerID, subject string) {
 	if winnerID == "" {
 		quality.Reason = "no setup was chosen, so no verdict compares one with " + subject
+		if !e.CurrentAPI.migrationVerdicts().Read {
+			// Without the verdicts, whether a setup was chosen is not known.
+			quality.Reason = "not known: the verdicts against " + subject + " could not be read"
+		}
 		return
 	}
 	var winner domain.OptimizationCandidateRun
