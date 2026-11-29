@@ -110,6 +110,13 @@ docker pull ghcr.io/infercrane/infercrane:v2.2.0
   revision supersedes no longer lets a migration step to the new model: canary, primary, finish
   and abandon to the new model are refused with `migration_verdict_superseded`, naming the verdict,
   and the refusal is recorded. Rolling back is never refused. Read [migration](/features/migration).
+- **A migration step names the stage it was decided from.** `POST /api/v1/endpoints/{name}/migration`
+  takes an optional `expected_plan_id`, the serving plan the caller saw. If the endpoint serves
+  another plan, the step is refused with 409 `migration_plan_changed`; the same stage reached again
+  keeps its plan id. An abandon from primary that would commit to the new model is refused with
+  409 `migration_abandon_would_commit` and changes nothing. A run's `migration` says its baseline
+  kind (`baseline_kind`: `closed_api`, `deployment`, or `unknown` for a run that an earlier control
+  plane created). Read [migration](/features/migration).
 - **The agent says why it skips a server.** A server that fails the agent's health probe is logged
   once per change, with the probe path and the reason, never a header value.
 - **Commands are handed back at once.** When an agent's long poll disconnects, its leased commands
@@ -131,6 +138,14 @@ docker pull ghcr.io/infercrane/infercrane:v2.2.0
 - **Quality follows the verdict.** A migration setup's quality step reads its recorded verdict:
   `passed` for PASS, `blocked` for BLOCK, and `inconclusive` for UNKNOWN.
 
+### Contributing
+
+- **`make dev-check-full` cleans up after itself.** Each run removes the containers, volumes,
+  networks and images it created when it ends, on success, failure or interrupt, keeps pulled images
+  and the build cache, and fails if anything named after the run is left. `make test-store-local`
+  runs the store tests on a throwaway PostgreSQL that it removes with its volume. See
+  `CONTRIBUTING.md`.
+
 ### Documentation
 
 - The README and the docs landing open with the five jobs, and each result links to its receipt.
@@ -142,8 +157,9 @@ docker pull ghcr.io/infercrane/infercrane:v2.2.0
 
 ## Upgrade
 
-The control plane runs a new forward-only database migration on start (`099_datasets`, the Data
-registry). Back up the database before you upgrade, as for every release.
+The control plane runs two new forward-only database migrations on start: `099_datasets` (the Data
+registry) and `100_campaign_migration_baseline_kind` (one nullable column on optimization runs).
+Back up the database before you upgrade, as for every release.
 
 ## Qualification
 
