@@ -45,7 +45,7 @@ export INFERCRANE_KIND_RUN_ID="${project#infercrane-}"
 export INFERCRANE_DOCKER_VOLUME_LEDGER="$evidence/docker-volumes.txt"
 
 case "$mode" in
-full|ci-container|ci-stack) uses_docker=true ;;
+full|ci-core|ci-container|ci-stack) uses_docker=true ;;
 *) uses_docker=false ;;
 esac
 

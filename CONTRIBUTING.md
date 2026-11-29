@@ -31,6 +31,8 @@ run `make dev-check-full` to exercise the isolated Docker stack, failure recover
 configuration, and documentation. Logs are retained under `.infercrane/dev-check/`. Each run removes
 the containers, volumes, networks and images it created when it ends, on success, failure or
 interrupt, keeps pulled images and the build cache, and fails if anything named after the run is left.
+Further signals are ignored while it cleans up, so a Docker daemon that hangs then can be stopped
+only with Ctrl-\ or `kill -9`.
 
 Provider adapters must pass `make test-provider-contracts`. Real-cloud tests are explicit paid
 qualification, not part of ordinary development. Use `make dev-check` for the normal contributor

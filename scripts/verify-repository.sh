@@ -32,5 +32,6 @@ grep -Fq 'INFERCRANE_VERSION=${{ github.ref_name }}' .github/workflows/release.y
 docker compose config --quiet
 ./scripts/test-runtime-image-contract.sh
 ./scripts/test-docker-leftovers-check.sh
+./scripts/test-store-local-guard.sh
 ./scripts/test-fly-config.sh
 ./scripts/test-control-plane-host-contract.sh

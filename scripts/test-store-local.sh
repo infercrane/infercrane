@@ -10,26 +10,34 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 name=${INFERCRANE_STORE_TEST_CONTAINER:-"infercrane-store-$(date -u +%Y%m%d%H%M%S)-$$"}
 image=postgres:17-alpine
+# Only the container this script started is removed, by the id `docker run`
+# printed; a container that already has the name is never reused or removed.
+container=
 cleanup() {
   trap '' HUP INT TERM
-  "$root/scripts/record-docker-volumes.sh" "$name" "$name"
-  docker rm -f --volumes "$name" >/dev/null 2>&1 || true
+  [ -n "$container" ] || return 0
+  "$root/scripts/record-docker-volumes.sh" "$name" "$container"
+  docker rm -f --volumes "$container" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-docker run -d --name "$name" -p 127.0.0.1::5432 \
+if [ -n "$(docker ps -aq --filter "name=^${name}\$")" ]; then
+  echo "a container named $name already exists; this script starts its own PostgreSQL and removes only that one. Unset INFERCRANE_STORE_TEST_CONTAINER, or name one that does not exist." >&2
+  exit 1
+fi
+container=$(docker run -d --name "$name" -p 127.0.0.1::5432 \
   -e POSTGRES_DB=infercrane_test -e POSTGRES_USER=infercrane -e POSTGRES_PASSWORD=infercrane \
-  "$image" >/dev/null
+  "$image")
 attempt=0
-until docker exec "$name" pg_isready -h 127.0.0.1 -U infercrane -d infercrane_test >/dev/null 2>&1; do
+until docker exec "$container" pg_isready -h 127.0.0.1 -U infercrane -d infercrane_test >/dev/null 2>&1; do
   attempt=$((attempt + 1))
-  [ "$attempt" -lt 60 ] || { docker logs "$name" >&2; exit 1; }
+  [ "$attempt" -lt 60 ] || { docker logs "$container" >&2; exit 1; }
   sleep 1
 done
-port=$(docker port "$name" 5432/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)
+port=$(docker port "$container" 5432/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)
 [ -n "$port" ] || { echo "could not read the published PostgreSQL port" >&2; exit 1; }
 export INFERCRANE_TEST_DATABASE_URL="postgres://infercrane:infercrane@127.0.0.1:$port/infercrane_test?sslmode=disable"
 cd "$root"
