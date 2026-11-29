@@ -28,7 +28,11 @@ make dev-check
 
 Use `make dev-check` for the normal seconds-scale loop. Before opening or updating a pull request,
 run `make dev-check-full` to exercise the isolated Docker stack, failure recovery, production
-configuration, and documentation. Logs are retained under `.infercrane/dev-check/`.
+configuration, and documentation. Logs are retained under `.infercrane/dev-check/`. Each run removes
+the containers, volumes, networks and images it created when it ends, on success, failure or
+interrupt, keeps pulled images and the build cache, and fails if anything named after the run is left.
+Further signals are ignored while it cleans up, so a Docker daemon that hangs then can be stopped
+only with Ctrl-\ or `kill -9`.
 
 Provider adapters must pass `make test-provider-contracts`. Real-cloud tests are explicit paid
 qualification, not part of ordinary development. Use `make dev-check` for the normal contributor
@@ -38,7 +42,10 @@ qualify-rc` only on a clean frozen commit with explicit paid-resource authorizat
 
 PostgreSQL-backed tests run when `INFERCRANE_TEST_DATABASE_URL` is set. `docker compose up -d
 postgres` starts development PostgreSQL, but it is intentionally not exposed on a host port; CI
-provides an isolated test service.
+provides an isolated test service. Locally, `make test-store-local` runs the store tests against a
+throwaway PostgreSQL that it removes with its volume afterwards; pass `STORE_TEST_ARGS='-race
+-count=1 -run TestName ./internal/store'` to run some of them. Remove a PostgreSQL container you
+start by hand with `docker rm -f -v`: without `-v` its data stays behind as an anonymous volume.
 
 ## Release maintainers
 
