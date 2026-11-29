@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -385,8 +386,9 @@ func (a API) stageEndpointMigration(w http.ResponseWriter, r *http.Request) {
 		// ExpectedPlanID is the active plan the caller decided from. When
 		// the endpoint serves another, the step is refused and nothing
 		// changes. Optional: without it the step is taken against the plan
-		// the endpoint serves when the step reads it.
-		ExpectedPlanID string `json:"expected_plan_id,omitempty"`
+		// the endpoint serves when the step reads it. Sent, it names a plan:
+		// an empty value is refused rather than read as absent.
+		ExpectedPlanID *string `json:"expected_plan_id,omitempty"`
 	}
 	if !decodeMutationBody(w, r, &request) {
 		return
@@ -398,12 +400,20 @@ func (a API) stageEndpointMigration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "window_seconds must be 60..2592000")
 		return
 	}
+	expectedPlan := ""
+	if request.ExpectedPlanID != nil {
+		expectedPlan = strings.TrimSpace(*request.ExpectedPlanID)
+		if expectedPlan == "" || len(expectedPlan) > maxExpectedPlanID {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", fmt.Sprintf("expected_plan_id names the endpoint's active serving plan (1 to %d characters); leave it out to take the step against the plan the endpoint serves", maxExpectedPlanID))
+			return
+		}
+	}
 	if request.Step == store.MigrationStepCanary && request.VerdictID == "" {
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "a canary needs the PASS migration verdict it rests on")
 		return
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	stage, err := proofStore.StageMigration(r.Context(), actor.TenantID, r.PathValue("name"), request.Step, strings.TrimSpace(request.VerdictID), request.CanaryBasisPoints, time.Duration(request.WindowSeconds)*time.Second, strings.TrimSpace(request.ExpectedPlanID))
+	stage, err := proofStore.StageMigration(r.Context(), actor.TenantID, r.PathValue("name"), request.Step, strings.TrimSpace(request.VerdictID), request.CanaryBasisPoints, time.Duration(request.WindowSeconds)*time.Second, expectedPlan)
 	if errors.Is(err, store.ErrMigrationRead) {
 		writeError(w, http.StatusInternalServerError, "internal", "the migration's state could not be read")
 		return
@@ -430,6 +440,9 @@ func (a API) stageEndpointMigration(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, status, map[string]any{"migration": map[string]any{"step": stage.Step, "activated": stage.Activated, "routing": routing, "plan": servingPlanResponse(stage.Plan), "evaluation": endpointGuardEvaluationResponse(stage.Evaluation)}})
 }
+
+// maxExpectedPlanID bounds expected_plan_id, as the contract does.
+const maxExpectedPlanID = 255
 
 // migrationStepRefusal is the error code of a step refused before it changed
 // anything, for a client to act on without reading the message: the endpoint

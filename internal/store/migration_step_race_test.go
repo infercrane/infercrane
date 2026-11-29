@@ -26,6 +26,12 @@ type raceStepResult struct {
 
 // raceMigrationSteps takes two steps on the endpoint at once.
 func raceMigrationSteps(ctx context.Context, s *Store, endpoint, verdictID string, steps [2]string) [2]raceStepResult {
+	return raceMigrationStepsFrom(ctx, s, endpoint, verdictID, "", steps)
+}
+
+// raceMigrationStepsFrom takes two steps on the endpoint at once, both
+// citing expected as the plan they were taken from.
+func raceMigrationStepsFrom(ctx context.Context, s *Store, endpoint, verdictID, expected string, steps [2]string) [2]raceStepResult {
 	var results [2]raceStepResult
 	var wg sync.WaitGroup
 	start := make(chan struct{})
@@ -38,7 +44,7 @@ func raceMigrationSteps(ctx context.Context, s *Store, endpoint, verdictID strin
 			if step == MigrationStepCanary {
 				id = verdictID
 			}
-			stage, err := s.StageMigration(ctx, "global", endpoint, step, id, 0, time.Hour, "")
+			stage, err := s.StageMigration(ctx, "global", endpoint, step, id, 0, time.Hour, expected)
 			results[index] = raceStepResult{activated: stage.Activated, reasons: stage.Evaluation.ReasonCodesJSON, err: err}
 		}()
 	}

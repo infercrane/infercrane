@@ -439,3 +439,22 @@ func TestMigrationCampaignStatesItsRecordedBaselineKind(t *testing.T) {
 		t.Fatalf("a campaign without a migration: %s %v", plain, err)
 	}
 }
+
+// expected_plan_id, when sent, names a plan: an empty or blank value is
+// refused rather than read as absent, and so is one over 255 characters,
+// without echoing it. Nothing reaches the store.
+func TestAStepsExpectedPlanMustNameAPlan(t *testing.T) {
+	proofStore, handler := migrationAPI(t)
+	long := strings.Repeat("p", 256)
+	for name, value := range map[string]string{"empty": `""`, "blank": `"   "`, "too long": `"` + long + `"`} {
+		before := len(proofStore.stagedWith)
+		response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"rollback","expected_plan_id":`+value+`}`)
+		if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), "validation_failed") || strings.Contains(response.Body.String(), long) || len(proofStore.stagedWith) != before {
+			t.Errorf("%s: status=%d body=%s staged=%v", name, response.Code, response.Body.String(), proofStore.stagedWith[before:])
+		}
+	}
+	proofStore.stage = store.MigrationStage{Step: "rollback", Activated: true}
+	if response := serve(handler, http.MethodPost, "/api/v1/endpoints/support-bot/migration", "token", `{"step":"rollback"}`); response.Code != http.StatusOK || proofStore.stagedWith[len(proofStore.stagedWith)-1] != "tenant-a/support-bot/rollback//0/1h0m0s/" {
+		t.Fatalf("without the field: status=%d staged=%v", response.Code, proofStore.stagedWith)
+	}
+}

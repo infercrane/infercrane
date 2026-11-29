@@ -75,3 +75,73 @@ func TestMigrationStepRefusesAnotherPlanThanTheCallerSaw(t *testing.T) {
 		t.Fatal("a step that lost a race is not ErrMigrationPlanChanged")
 	}
 }
+
+// Plans are reused by their content, so a stage reached again has the same
+// plan id: a page rendered on a canary still acts after a rollback and the
+// same canary again, since it described the same step. A page rendered at
+// another stage cannot act: a primary's id against a canary is refused with
+// ErrMigrationPlanChanged, as with an abandon the page promised would change
+// nothing, and the endpoint stays on the canary.
+func TestAStepFromAnotherStageIsRefusedAndTheSameStageIsNot(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	m := newOpenModelMigration(t, ctx, s)
+	pass := m.toCanaryWithTraffic(t, ctx, s)
+	canary := activePlan(t, ctx, s, m.endpoint.Name)
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour, canary.ID); err != nil || !stage.Activated {
+		t.Fatalf("primary: %+v %v", stage.Evaluation, err)
+	}
+	primary := activePlan(t, ctx, s, m.endpoint.Name)
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, primary.ID); err != nil || !stage.Activated {
+		t.Fatalf("rollback: %+v %v", stage.Evaluation, err)
+	}
+	if err := s.SetEndpointState(ctx, "global", m.endpoint.ID, "serving"); err != nil {
+		t.Fatal(err)
+	}
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepCanary, pass.ID, 0, time.Hour, ""); err != nil || !stage.Activated {
+		t.Fatalf("the canary again: %+v %v", stage.Evaluation, err)
+	}
+	if again := activePlan(t, ctx, s, m.endpoint.Name); again.ID != canary.ID {
+		t.Fatalf("the same canary again is plan %s, not %s", again.ID, canary.ID)
+	}
+	for _, step := range []string{MigrationStepAbandon, MigrationStepRollback, MigrationStepPrimary} {
+		if _, err := s.StageMigration(ctx, "global", m.endpoint.Name, step, "", 0, time.Hour, primary.ID); !errors.Is(err, domain.ErrMigrationPlanChanged) {
+			t.Fatalf("%s from the primary stage, on a canary: %v", step, err)
+		}
+		if now := activePlan(t, ctx, s, m.endpoint.Name); now.ID != canary.ID {
+			t.Fatalf("a refused %s moved the endpoint to %+v", step, now)
+		}
+	}
+	if stage, err := s.StageMigration(ctx, "global", m.endpoint.Name, MigrationStepRollback, "", 0, time.Hour, canary.ID); err != nil || !stage.Activated {
+		t.Fatalf("rollback from a page rendered on the same canary: %+v %v", stage.Evaluation, err)
+	}
+}
+
+// Two steps taken at once from the same page, both citing the canary they
+// were taken from: exactly one lands, and the other is refused with
+// ErrMigrationPlanChanged.
+func TestTwoStepsFromTheSamePlanLandOnce(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	for round := range 6 {
+		m := newOpenModelMigration(t, ctx, s)
+		pass := m.toCanaryWithTraffic(t, ctx, s)
+		canary := activePlan(t, ctx, s, m.endpoint.Name)
+		steps := [2]string{MigrationStepPrimary, MigrationStepRollback}
+		results := raceMigrationStepsFrom(ctx, s, m.endpoint.Name, pass.ID, canary.ID, steps)
+		plan := settledRace(t, ctx, s, m.endpoint.Name, steps, results)
+		landed := 0
+		for index, result := range results {
+			switch {
+			case result.activated:
+				landed++
+			case !errors.Is(result.err, domain.ErrMigrationPlanChanged):
+				t.Fatalf("round %d: %s was refused for another reason: %v %s", round, steps[index], result.err, result.reasons)
+			}
+		}
+		onPrimary := plan.RoutingPolicy == "primary-fallback" && plan.MigrationVerdictID == pass.ID
+		if landed != 1 || (results[0].activated && !onPrimary) || (results[1].activated && !servesAlone(plan, m.big.ID)) {
+			t.Fatalf("round %d: %d steps landed, plan %+v, results %+v", round, landed, plan, results)
+		}
+	}
+}
