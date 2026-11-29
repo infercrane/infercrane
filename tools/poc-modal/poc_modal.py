@@ -62,6 +62,7 @@ sys.path.insert(0, str(HERE))
 import corpus as prompt_corpus  # noqa: E402
 import models  # noqa: E402
 import poc  # noqa: E402
+import right_size_demo  # noqa: E402
 
 ROOT = poc.ROOT
 MODAL_CLIENT = "modal==1.6.4"
@@ -362,7 +363,10 @@ def up(corpus: Path | None = None) -> None:
 
 def broker_command(budget: float, dry: bool, max_starts: int) -> list[str]:
     command = ["uv", "run", "--quiet", "--no-project", "--with", MODAL_CLIENT, "python", str(HERE / "broker.py"), "--token-file", str(poc.STATE_FILE),
-               "--budget-usd", str(budget), "--listen", f"127.0.0.1:{BROKER_PORT}", "--ledger", str(LEDGER), "--max-starts", str(max_starts)]
+               "--budget-usd", str(budget), "--listen", f"127.0.0.1:{BROKER_PORT}", "--ledger", str(LEDGER), "--max-starts", str(max_starts),
+               # The broker runs in its own session, so a signal to this process does not reach
+               # it: it watches this process instead and stops every container when it is gone.
+               "--harness-pid", str(os.getpid())]
     if RUN["stand_in"] == "local":
         return command + ["--local", "--local-host", BROKER_HOST]
     if dry:
@@ -1203,13 +1207,13 @@ def plan(proposal: dict) -> list[dict]:
     return record
 
 
-def proposal(digest: str, eval_set: str = "") -> dict:
+def proposal(digest: str, eval_set: str = "", migrate_from: str = "") -> dict:
     # Kubernetes + this GPU + vLLM has no live qualification row, so the planner only offers it
     # as a simulated path (as the laptop PoC's SIMULATED-CPU). The harness replaces the
     # runtime with the proxy workload anyway; the template supplies the campaign's shape.
     base = json.loads(poc.cli("optimize", "propose", MODEL_ID, "--model-revision", MODEL_REVISION, "--provider", "kubernetes", "--gpu", poc.ACCELERATOR, "--objective", OBJECTIVE,
                               *load_flags(), "--workload-fingerprint", f"sha256:{digest}", "--max-candidates", str(len(CANDIDATES)), "--source", "catalog",
-                              "--include-simulated", *(("--eval-set", eval_set) if eval_set else ()), "--output", "json"))
+                              "--include-simulated", *(("--eval-set", eval_set) if eval_set else ()), *(("--migrate-from", migrate_from) if migrate_from else ()), "--output", "json"))
     template = next((c for c in base.get("candidates", []) if c["deployment"]["provider"]["adapter"] == "kubernetes"), None)
     if template is None:
         fail(f"the planner returned no Kubernetes template candidate: {json.dumps(base)[:600]}")
@@ -1564,6 +1568,237 @@ def watch(campaign: str, labels: dict) -> dict:
         sampler.join(timeout=60)
 
 
+# ---------------------------------------------------------------- right-size demonstration
+
+# The demonstration's rules (tools/poc-modal/rules-right-size-demo-2026-11-28.md): the endpoint
+# serves one model, the migration Proof judges a smaller one of its family against it on one task
+# set, and the switch goes ahead only on a PASS. Its inputs come from right_size_demo.py prepare.
+DEMO_SET_NAME, DEMO_SET_VERSION = "gsm8k-500", "seed-20261126"
+DEMO_CONSISTENCY_POINTS = 0.02
+DEMO_MAX_INPUT, DEMO_MAX_OUTPUT = 6000, 1024
+MIGRATION_PASS = "PASS"
+ACTIVATION_DONE = {"succeeded", "failed", "cancelled"}
+# The product's cap on a migration canary's share of the endpoint's traffic, in basis points
+# (store.MaxMigrationCanaryBasisPoints).
+CANARY_MAX_BASIS_POINTS = 500
+
+
+def canary_share(plan: dict, baseline_id: str) -> float | None:
+    """The share of the plan's traffic, in basis points, that goes to bindings other than the
+    baseline, from the plan's weights. None when the weights cannot be read or the plan does
+    not keep the baseline. It is the routing share the plan sets, not traffic that was sent."""
+    try:
+        weights = [(binding.get("binding_id"), int(binding["weight"])) for binding in plan.get("bindings") or []]
+    except (KeyError, TypeError, ValueError):
+        return None
+    total = sum(weight for _, weight in weights)
+    if total <= 0 or baseline_id not in {binding for binding, _ in weights}:
+        return None
+    return sum(weight for binding, weight in weights if binding != baseline_id) * 10000 / total
+
+
+def deployment_binding(endpoint: str) -> tuple[str, str]:
+    """The endpoint's one deployment binding, its name and ID: the current model, the
+    migration's baseline."""
+    detail = poc.api("GET", f"/api/v1/endpoints/{urllib.parse.quote(endpoint, safe='')}")
+    found = [(binding.get("name"), binding.get("id")) for binding in detail.get("bindings") or [] if binding.get("kind") == "deployment"]
+    if len(found) != 1:
+        fail(f"{endpoint} should route to one deployment, the current model; it has {len(found)} deployment bindings")
+    return found[0]
+
+
+def migration_capture(endpoint: str, binding: str, expected: int, max_requests: int = 200) -> str:
+    """The endpoint's traffic shape through the baseline's binding, as a migration names it.
+    Repeated for up to a minute, until it holds every replayed request."""
+    deadline, output = time.monotonic() + 60, {}
+    while True:
+        try:
+            output = json.loads(poc.cli("migrate", "capture", endpoint, "--binding", binding, "--window", "1h", "--max-requests", str(max_requests), "--output", "json"))
+        except SystemExit:
+            output = {}
+        recorded = int((output.get("summary") or {}).get("requests") or output.get("request_count") or 0)
+        if recorded >= expected or time.monotonic() > deadline:
+            break
+        time.sleep(5)
+    digest = str(output.get("shape_digest") or "").removeprefix("sha256:")
+    if len(digest) != 64:
+        fail(f"the migration capture of {endpoint}/{binding} returned no shape digest: {json.dumps(output)[:300]}")
+    log("capture", f"{endpoint}/{binding}: {recorded} requests' shape recorded without content, sha256:{digest[:12]}…")
+    return digest
+
+
+def build_demo_task_set(inputs: Path) -> Path:
+    """Builds the task set with the product's own builder, on this machine, and registers its
+    manifest (no text). The set itself is then uploaded: a migration's graded check runs in the
+    control plane."""
+    out = STATE_DIR / "right-size-demo"
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    poc.cli("evaluation", "set", "build", "--traffic", str(inputs / "requests.jsonl"), "--grades", str(inputs / "grades.jsonl"), "--name", DEMO_SET_NAME,
+            "--version", DEMO_SET_VERSION, "--no-instruction", "--out", str(out), "--register", "--output", "json")
+    return out / f"{DEMO_SET_NAME}.task-set.json"
+
+
+def demo_gates(verdicts: list[dict], candidates: list[dict], baseline_binding: str, eval_set: str, campaign_eval_set: str,
+               reference_share: float, switch: dict) -> dict:
+    """The four gates of the rules, from what the control plane recorded. A gate that cannot be
+    read is not passed."""
+    revisions = {candidate.get("id"): candidate.get("revision_id") for candidate in candidates}
+    judged = {verdict.get("candidate_id") for verdict in verdicts}
+    completed = bool(candidates) and all(candidate.get("id") in judged for candidate in candidates)
+    bound = completed and campaign_eval_set == eval_set and all(
+        verdict.get("binding_id") == baseline_binding and verdict.get("revision_id") == revisions.get(verdict.get("candidate_id")) for verdict in verdicts)
+    measured = [float(verdict["reference_score"]) for verdict in verdicts if verdict.get("reference_score") is not None]
+    consistent = bool(measured) and all(abs(score - reference_share) <= DEMO_CONSISTENCY_POINTS + 1e-12 for score in measured)
+    return {
+        "completed": {"pass": completed, "why": f"{len(judged & set(revisions))} of {len(revisions)} measured setups have a signed verdict"},
+        "bound": {"pass": bound, "why": f"verdicts name baseline binding {baseline_binding} and each setup's revision; run eval set {campaign_eval_set or 'unknown'} against uploaded {eval_set}"},
+        "consistent": {"pass": consistent, "why": f"the current model's share right {', '.join(f'{score:g}' for score in measured) or 'not read'} against the earlier reading's "
+                                                  f"{reference_share:g} (at most {DEMO_CONSISTENCY_POINTS:g} apart)"},
+        "switch_behaves": {"pass": bool(switch.get("behaved")), "why": switch.get("why", "the switch was not tried")},
+    }
+
+
+def activate(campaign: str, candidate: str, wait_minutes: int = 15) -> str:
+    """Activates a setup and waits for its activation operation to end; returns its status.
+    Only the activation call names the operation (the campaign read does not), so its ID is
+    taken from that answer and the operation is read by it. An answer that names no operation
+    (a setup already active, for one) returns "unread" at once, without waiting."""
+    output = poc.cli("optimize", "activate", campaign, "--candidate", candidate, "--yes", "--output", "json")
+    try:
+        answer = json.loads(output or "{}")
+    except json.JSONDecodeError:
+        answer = {}
+    operation = str((answer.get("activation_operation") or {}).get("id") or "")
+    if not operation:
+        return "unread"
+    deadline, status = time.monotonic() + wait_minutes * 60, ""
+    while True:
+        status = str(poc.api("GET", f"/api/v1/operations/{urllib.parse.quote(operation, safe='')}").get("status") or "")
+        if status in ACTIVATION_DONE or time.monotonic() >= deadline:
+            return status or "unread"
+        time.sleep(10)
+
+
+def try_switch(campaign: str, endpoint: str, baseline_id: str, verdicts: list[dict]) -> dict:
+    """On a PASS, activates the passing setup (its canary of at most 5%) and rolls back to the
+    baseline alone. On a BLOCK or UNKNOWN, the canary must be refused with the verdict named and
+    the endpoint must stay on the baseline."""
+    def active() -> dict:
+        return poc.api("GET", f"/api/v1/endpoints/{urllib.parse.quote(endpoint, safe='')}").get("active_plan") or {}
+
+    def on_baseline_alone(plan: dict) -> bool:
+        bindings = plan.get("bindings") or []
+        return len(bindings) == 1 and bindings[0].get("binding_id") == baseline_id
+
+    passing = [verdict for verdict in verdicts if verdict.get("verdict") == MIGRATION_PASS]
+    if passing:
+        status = activate(campaign, passing[0]["candidate_id"])
+        canary = active()
+        weighted = canary.get("routing_policy") == "weighted" and canary.get("migration_verdict_id") == passing[0]["id"]
+        share = canary_share(canary, baseline_id) if weighted else None
+        within = share is not None and 0 < share <= CANARY_MAX_BASIS_POINTS
+        poc.cli("migrate", "rollback", endpoint, "--output", "json")
+        back = on_baseline_alone(active())
+        weight = "its share unread" if share is None else f"{share / 100:g}% of the traffic by its weights{'' if within else ', NOT within 0 to 5%'}"
+        return {"behaved": weighted and within and back, "canary_basis_points": share,
+                "why": f"PASS: activation {status}, canary {'admitted' if weighted else 'NOT admitted'} on verdict {passing[0]['id']}"
+                       f"{f' at {weight}' if weighted else ''} (no traffic was sent through it); rollback {'returned to' if back else 'did NOT return to'} the baseline alone"}
+    refused = []
+    for verdict in verdicts:
+        output = poc.cli("migrate", "canary", endpoint, "--verdict", verdict["id"], "--output", "json", check=False)
+        try:
+            step = json.loads(output or "{}")
+        except json.JSONDecodeError:
+            step = {}
+        refused.append(step.get("activated") is not True)
+    stayed = on_baseline_alone(active())
+    return {"behaved": bool(verdicts) and all(refused) and stayed,
+            "why": f"{', '.join(sorted({verdict.get('verdict', '?') for verdict in verdicts})) or 'no verdict'}: canary refused for {sum(refused)} of {len(verdicts)} verdicts; endpoint {'stayed on' if stayed else 'LEFT'} the baseline alone"}
+
+
+def migration_labels(labels: dict, candidate_model: str) -> dict:
+    """In a migration the setups serve the candidate model, and "your current setup" is the
+    endpoint's current model, so the candidate's starting point is named by its model."""
+    return {key: value.replace("A copy of your current setup", f"A copy of {candidate_model}'s first setup").replace("Your current setup", candidate_model)
+            for key, value in labels.items()}
+
+
+def run_migration(budget: float, requests_total: int | None, current_model: str, inputs: Path) -> None:
+    """The right-size demonstration: the endpoint serves current_model; the migration Proof
+    judges the run's model (--model) against it on the demonstration's task set."""
+    try:
+        reference_share = right_size_demo.check_inputs(inputs)
+    except (OSError, KeyError, ValueError) as error:
+        fail(f"the demonstration's inputs in {inputs} do not match their record: {error}")
+    prepared = json.loads((inputs / "inputs.json").read_text())
+    require_tools(RUN_TOOLS)
+    if not state().get("model_image"):
+        fail("run `poc_modal.py up` first")
+    candidate_model = MODEL_ID
+    if current_model == candidate_model:
+        fail("the candidate is a smaller model than the one the endpoint serves; name another with --model")
+    requests_total = requests_total or 200
+    poc.port_forward()
+    poc.reset_previous()
+    remove_leftover_baseline()
+    save({"network": {}, "run_started_at": time.time(), "run_id": __import__("secrets").token_hex(8), "harness": harness_version(), "laptop_at_start": laptop_load(),
+          "run": {"kind": "right-size-demo", "current_model": current_model, "candidate_model": candidate_model, "stand_in": RUN["stand_in"], "engine": ENGINE_VERSION,
+                  "gpu": models.ACCELERATOR.key, "inputs": prepared["files"]}})
+    broker = BrokerProcess(budget, dry=RUN["stand_in"], max_starts=6)
+    result: dict = {"rules": "tools/poc-modal/rules-right-size-demo-2026-11-28.md", "current_model": current_model, "candidate_model": candidate_model}
+    try:
+        check_broker_reachable()
+        # The endpoint serves the current model: deploy it, send it traffic, record the shape.
+        select_model(current_model)
+        configure(models.ENGINE.key, models.ACCELERATOR.key, RUN["current_setup"])
+        deploy_baseline()
+        endpoint = poc.BASELINE
+        binding, baseline_id = deployment_binding(endpoint)
+        scales = shape_scales(RUN["shape"], poc.mooncake_rows()[:requests_total])
+        # Both models get 8,192 tokens of context on one L4: prompts and answers stay inside it.
+        traffic = replay_mooncake(requests_total, workers=32, input_scale=scales["input_scale"], max_output=min(scales["max_output_tokens"], DEMO_MAX_OUTPUT),
+                                  max_input=DEMO_MAX_INPUT, text=None, output_scale=scales["output_scale"])
+        digest = migration_capture(endpoint, binding, traffic["requests"] - traffic["failed"])
+        save({"traffic": traffic, "capture_digest": digest})
+        task_set = build_demo_task_set(inputs)
+        eval_set = upload_task_set(task_set)
+        # The candidate's setups, planned as for any run of that model; the current model stays
+        # up, since the graded check asks it every item.
+        select_model(candidate_model)
+        configure(models.ENGINE.key, models.ACCELERATOR.key, RUN["current_setup"])
+        doc = proposal(digest, eval_set, f"{endpoint}/{binding}")
+        labels = migration_labels({candidate["id"]: CANDIDATES[index][0] for index, candidate in enumerate(doc["candidates"])}, candidate_model)
+        (STATE_DIR / "proposal.json").write_text(json.dumps(doc, indent=2))
+        campaign = campaign_create(doc)
+        save({"campaign": campaign, "labels": labels})
+        replacements = len(doc["candidates"]) - 1 + 2
+        approval = round(GPU_HOURLY_USD * (APPROVAL_HOURS + replacements) * len(doc["candidates"]) * 1.05, 2)
+        approved = lambda: poc.campaign_record(campaign).get("state") != "awaiting_approval"  # noqa: E731
+        poc.cli("optimize", "approve", campaign, "--max-cost-usd", str(approval), "--expires-in", f"{APPROVAL_HOURS}h", repeatable=False, landed=approved)
+        watch(campaign, labels)
+        record = poc.campaign_record(campaign)
+        verdicts = json.loads(poc.cli("migrate", "verdicts", campaign, "--output", "json") or "[]")
+        candidates = record.get("candidates") or []
+        campaign_eval_set = next((str((candidate.get("quality") or {}).get("eval_set") or "") for candidate in candidates if (candidate.get("quality") or {}).get("eval_set")), "")
+        switch = try_switch(campaign, endpoint, baseline_id, verdicts)
+        gates = demo_gates(verdicts, candidates, baseline_id, eval_set, campaign_eval_set, reference_share, switch)
+        result |= {"campaign": campaign, "state": record.get("state"), "eval_set": eval_set, "capture": f"sha256:{digest}", "baseline_binding": binding,
+                   "verdicts": verdicts, "candidates": candidates, "gates": gates, "holds": all(gate["pass"] for gate in gates.values()),
+                   "consistency_note": "stand-in servers answer no item right, so the consistency gate is read only on GPUs" if RUN["stand_in"] else ""}
+    finally:
+        try:
+            poc.cli("delete", poc.BASELINE, "--yes", "--wait", check=False)
+            poc.cli("delete", poc.OPTIMIZED, "--yes", "--wait", check=False)
+        finally:
+            ledger = broker.stop()
+            result["broker"] = {"estimated_usd": ledger.get("estimated_usd", 0), "leases": len(ledger.get("leases", []))}
+            (OUTPUT / "right-size-demo-result.json").parent.mkdir(parents=True, exist_ok=True)
+            (OUTPUT / "right-size-demo-result.json").write_text(json.dumps(result, indent=2))
+            log("result", f"{OUTPUT / 'right-size-demo-result.json'}: holds={result.get('holds')}; estimated remote spend ${result['broker']['estimated_usd']:.2f} "
+                          "(Modal billing is the authority)")
+
+
 # ---------------------------------------------------------------- report
 
 
@@ -1888,9 +2123,27 @@ def bands(campaigns: list[str]) -> None:
     log("bands", f"{verdict.get('summary')}: " + "; ".join(f"{band.get('key')} {band.get('decision')}" for band in verdict.get("bands") or []) + f"; wrote {path}")
 
 
+def stop_on_signals() -> list[int]:
+    """TERM, HUP and INT unwind the run like Ctrl-C, so its `finally` deletes the endpoints and
+    stops the broker and every server. Without this, TERM and HUP end the process at once, and
+    the broker (in its own session) keeps the servers up until it sees this process gone.
+    A signal this process was started ignoring stays ignored: under `nohup` HUP is, so closing
+    the terminal does not end a run. A second signal while the run unwinds is ignored: the
+    teardown finishes. Returns the signals it handles."""
+    handled = [signum for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if signal.getsignal(signum) is not signal.SIG_IGN]
+
+    def stopped(signum: int, _frame: object) -> None:
+        for each in handled:
+            signal.signal(each, lambda *_: log("stop", "already stopping: the servers are being stopped"))
+        raise KeyboardInterrupt(f"stopped by {signal.Signals(signum).name}")
+    for signum in handled:
+        signal.signal(signum, stopped)
+    return handled
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("choose-model", "up", "download", "dry", "run", "ask-planner", "bands", "stop-gpus", "down"))
+    parser.add_argument("command", choices=("choose-model", "up", "download", "dry", "run", "ask-planner", "migrate", "bands", "stop-gpus", "down"))
     parser.add_argument("--budget-usd", type=float, default=9.0, help="hard cap on the run's remote GPU spend (estimate from Modal list prices)")
     parser.add_argument("--requests", type=int, help="Mooncake rows to replay through the gateway (default 200, or 40 with --smoke)")
     parser.add_argument("--reuse-capture", action="store_true", help="skip the baseline and replay; campaign on the traffic shape the last run recorded")
@@ -1924,10 +2177,14 @@ def main() -> int:
     parser.add_argument("--keep-endpoint", type=int, default=0, metavar="MINUTES",
                         help="with run: after the campaign, serve the current setup again as an endpoint for this many minutes (at most 60) with the run's traffic "
                              "replayed through the gateway, so the dashboard shows a live endpoint; within the broker's cap")
+    parser.add_argument("--current-model", choices=sorted(models.MODELS), default="Qwen/Qwen3-8B", help="with migrate: the model the endpoint serves, the migration's baseline")
+    parser.add_argument("--demo-inputs", type=Path, default=right_size_demo.COMMITTED,
+                        help="with migrate: the inputs right_size_demo.py prepare wrote (requests, grades, the 8B's earlier reading); default the ones committed with the rules")
     parser.add_argument("--stand-in", nargs="?", const="modal", choices=("modal", "local"),
                         help="stand-in servers instead of GPUs, and no measurement. `--stand-in` runs them as CPU containers on Modal, the same path for cents; "
                              "`--stand-in local` runs them on this machine, with no Modal at all (everything but the path through Modal)")
     args = parser.parse_args()
+    stop_on_signals()
     if args.gpu_usd_per_second is not None:
         if not 0 < args.gpu_usd_per_second < 0.01:
             fail("--gpu-usd-per-second is Modal's list price for the GPU alone in dollars a second, for example 0.000542")
@@ -1983,9 +2240,18 @@ def main() -> int:
     if args.command == "ask-planner":
         run_campaign(args.budget_usd, args.requests, reuse_capture=False, planner_only=True)
         return 0
+    if args.command == "migrate":
+        if not (args.demo_inputs / "inputs.json").is_file():
+            fail(f"{args.demo_inputs} holds no inputs.json from `right_size_demo.py prepare`")
+        run_migration(args.budget_usd, args.requests, args.current_model, args.demo_inputs.resolve())
+        return 0
     {"choose-model": choose_model, "download": download, "dry": dry, "stop-gpus": stop_gpus, "down": down}.get(args.command, lambda: run_campaign(args.budget_usd, args.requests, args.reuse_capture))()
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt as stop:
+        log("stop", f"{stop or 'interrupted'}: the run's teardown has run")
+        raise SystemExit(130) from None

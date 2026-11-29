@@ -9,7 +9,10 @@ spend cap:
   - the estimated spend (container seconds x the stated rate, counted from the
     moment a container is requested) never passes --budget-usd: new leases are
     refused near the cap and every container is stopped at it,
-  - a lease whose pod stops renewing it is stopped.
+  - a lease whose pod stops renewing it is stopped,
+  - when the harness that started it is gone (--harness-pid), every container is
+    stopped and the broker exits, and after any stop of every container no new
+    lease is granted: pods that restart while a run ends get no GPU.
 
 The Modal app is ephemeral and lives exactly as long as this process, so
 stopping the broker stops every container it started. The ledger it writes is
@@ -152,8 +155,16 @@ def rate_per_second(dry: bool, local: bool = False) -> float:
 
 
 class Broker:
-    def __init__(self, token: str, budget: float, max_gpus: int, max_starts: int, ledger: Path, dry: bool, driver: str | None = None, local_host: str | None = None) -> None:
+    def __init__(self, token: str, budget: float, max_gpus: int, max_starts: int, ledger: Path, dry: bool, driver: str | None = None, local_host: str | None = None,
+                 harness_pid: int | None = None) -> None:
         self.token, self.budget, self.max_gpus, self.max_starts = token, budget, max_gpus, max_starts
+        # The harness process that started this broker. It runs in its own session, so a
+        # harness killed outright leaves it running; the watchdog stops everything then.
+        self.harness_pid, self.harness_gone_at, self.exiting = harness_pid, 0.0, False
+        self.harness_alive = process_alive
+        # Ends this process once a run is over without its harness (SIGTERM to itself, which
+        # main turns into the same stop as the harness's own).
+        self.exit = lambda: os.kill(os.getpid(), signal.SIGTERM)
         # Set when the stand-in servers run on this machine: the name the pods reach it by.
         self.local_host = local_host
         # Every setup of a run must serve on the same NVIDIA driver; set from --driver or
@@ -166,6 +177,8 @@ class Broker:
         self.lock = threading.RLock()
         self.modal_lock = threading.Lock()  # one Modal call at a time
         self.exhausted = False
+        # Set by stop_all: the run is ending, so no lease is granted or started again after it.
+        self.closing = False
         self.started = time.time()
 
     # ---------------------------------------------------------- accounting
@@ -200,6 +213,8 @@ class Broker:
         with self.lock:
             spent = self.spend()
             reserve = 10 * 60 * self.rate  # a new server needs minutes before it can do useful work
+            if self.closing:
+                return 410, {"error": "the run is stopping: no new GPU"}
             if self.exhausted or spent + reserve > self.budget:
                 return 402, {"error": f"budget: ${spent:.2f} of ${self.budget:.2f} estimated; no new GPU"}
             if len(self.live()) >= self.max_gpus:
@@ -241,7 +256,7 @@ class Broker:
         now = time.time()
         with self.lock:
             retries = int(lease.get("driver_retries", 0))
-            if retries >= MAX_DRIVER_RETRIES or self.exhausted or self.spend(now) + 10 * 60 * self.rate > self.budget:
+            if retries >= MAX_DRIVER_RETRIES or self.exhausted or self.closing or self.spend(now) + 10 * 60 * self.rate > self.budget:
                 return False
             lease["prior_seconds"] = self.lease_seconds(lease, now)
             for key in ("container_started_at", "ready_at", "url", "error", "reason", "log_tail", "startup_seconds", "stopped_at", "engine_answers"):
@@ -346,6 +361,8 @@ class Broker:
                 lease.setdefault("reason", "cancelled")
 
     def stop_all(self, reason: str) -> None:
+        with self.lock:
+            self.closing = True
         for lease in list(self.leases.values()):
             self.stop(lease["lease_id"], reason)
 
@@ -361,6 +378,10 @@ class Broker:
 
     def tick(self) -> None:
         now = time.time()
+        if self.harness_pid and not self.harness_gone_at and not self.harness_alive(self.harness_pid):
+            self.harness_gone_at = now
+            log(f"the harness (pid {self.harness_pid}) is gone; stopping every remote GPU and then this broker")
+            self.stop_all("harness gone")
         for lease in list(self.leases.values()):
             self.refresh(lease)
             if lease["state"] in ("starting", "ready") and now - lease["last_heartbeat"] > POD_SILENCE_SECONDS:
@@ -390,6 +411,11 @@ class Broker:
             log(f"budget reached: ${self.spend(now):.2f} of ${self.budget:.2f}; stopping every remote GPU")
             self.stop_all("budget reached")
         self.save()
+        # Without its harness the broker ends once its containers have stopped, or were
+        # cancelled after the grace; ending it stops the ephemeral app and anything left.
+        if self.harness_gone_at and not self.exiting and (not self.live() or now - self.harness_gone_at > STOP_GRACE_SECONDS + 10):
+            self.exiting = True
+            self.exit()
 
     # ---------------------------------------------------------- views
 
@@ -418,6 +444,19 @@ class Broker:
         temporary = self.ledger_path.with_suffix(".tmp")
         temporary.write_text(json.dumps(self.ledger(), indent=2))
         temporary.replace(self.ledger_path)
+
+
+def process_alive(pid: int) -> bool:
+    """Whether the process runs. A process that has ended but is not yet reaped (a zombie)
+    counts as gone."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
+    return not stat.startswith("Z")
 
 
 def log(message: str) -> None:
@@ -498,12 +537,13 @@ def main() -> int:
     parser.add_argument("--driver", help="NVIDIA driver every setup must serve on (default: the first GPU host's)")
     parser.add_argument("--local", action="store_true", help="stand-in servers on this machine: no Modal app, no container, no spend")
     parser.add_argument("--local-host", default="host.docker.internal", help="the name the pods reach this machine by (with --local)")
+    parser.add_argument("--harness-pid", type=int, help="the harness process that started this broker: when it is gone, stop every container and exit")
     args = parser.parse_args()
     args.dry = args.dry or args.local
     token = json.loads(Path(args.token_file).read_text())["api_key"]
     if args.max_gpus > modal_gpu.MAX_GPUS:
         raise SystemExit(f"--max-gpus may not exceed {modal_gpu.MAX_GPUS}")
-    broker = Broker(token, args.budget_usd, args.max_gpus, args.max_starts, Path(args.ledger), args.dry, args.driver, args.local_host if args.local else None)
+    broker = Broker(token, args.budget_usd, args.max_gpus, args.max_starts, Path(args.ledger), args.dry, args.driver, args.local_host if args.local else None, args.harness_pid)
     host, port = args.listen.rsplit(":", 1)
     server = ThreadingHTTPServer((host, int(port)), handler(broker))
     kind = "stand-in servers on this machine" if args.local else "CPU stand-in servers" if args.dry else f"{modal_gpu.ACCELERATOR.key} with {modal_gpu.ENGINE.key}"
@@ -514,7 +554,10 @@ def main() -> int:
     def interrupt(*_: object) -> None:
         raise KeyboardInterrupt
 
-    signal.signal(signal.SIGTERM, interrupt)
+    # A signal the broker was started ignoring stays ignored (HUP under `nohup`).
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        if signal.getsignal(signum) is not signal.SIG_IGN:
+            signal.signal(signum, interrupt)
 
     def serve() -> None:
         threading.Thread(target=broker.watch, daemon=True).start()

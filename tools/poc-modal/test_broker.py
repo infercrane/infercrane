@@ -305,5 +305,134 @@ class EngineAnswersTest(unittest.TestCase):
             log.write_text("(APIServer pid=7) INFO 11-26 00:01:12 [server.rs:88] listening on 0.0.0.0:8000\nan access line in a format this parser does not know\n")
             self.assertEqual(modal_gpu.engine_answers(log), {"read": True, "access_lines": 0, "answers": {}})
 
+
+class _RunningCall:
+    """A container call that has not finished: the watchdog keeps its lease counted."""
+
+    def __init__(self) -> None:
+        self.object_id, self.cancelled = "running-call", False
+
+    def get(self, timeout: float = 0) -> None:
+        raise TimeoutError
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class StopTest(unittest.TestCase):
+    """Every way a run's containers are stopped: the cap, a silent pod, the harness gone, and
+    no lease granted once the run is stopping."""
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.saved = (modal_gpu.leases, modal_gpu.serve_gpu)
+        modal_gpu.leases, modal_gpu.serve_gpu = _Store(), types.SimpleNamespace(spawn=lambda *a: _RunningCall())
+        self.broker = broker.Broker("token", 10.0, 3, 6, Path(self.dir.name) / "ledger.json", dry=False, driver="620.70.06")
+
+    def tearDown(self) -> None:
+        modal_gpu.leases, modal_gpu.serve_gpu = self.saved
+        self.dir.cleanup()
+
+    def lease(self) -> dict:
+        code, body = self.broker.create("pod", modal_gpu.QWEN3_8B.id, ["--served-model-name", modal_gpu.QWEN3_8B.id])
+        self.assertEqual(code, 201, body)
+        lease = self.broker.leases[body["lease_id"]]
+        modal_gpu.leases.put(f"st:{lease['lease_id']}", {"state": "ready"})
+        lease["state"] = "ready"
+        return lease
+
+    def stopped(self, lease: dict) -> bool:
+        return bool(modal_gpu.leases[f"ctl:{lease['lease_id']}"].get("stop"))
+
+    def test_every_container_is_stopped_at_the_cap_and_no_lease_follows(self) -> None:
+        lease = self.lease()
+        lease["requested_at"] -= 10.0 / self.broker.rate + 1  # its seconds alone pass the cap
+        self.broker.tick()
+        self.assertTrue(self.broker.exhausted)
+        self.assertEqual((lease["state"], lease["stop_reason"]), ("stopping", "budget reached"))
+        self.assertTrue(self.stopped(lease))
+        code, _ = self.broker.create("pod-2", modal_gpu.QWEN3_8B.id, ["--served-model-name", modal_gpu.QWEN3_8B.id])
+        self.assertIn(code, (402, 410))
+
+    def test_a_lease_whose_pod_falls_silent_is_stopped_then_cancelled(self) -> None:
+        lease, other = self.lease(), self.lease()
+        lease["last_heartbeat"] -= broker.POD_SILENCE_SECONDS + 1
+        self.broker.tick()
+        self.assertEqual((lease["state"], lease["stop_reason"]), ("stopping", f"pod silent for {broker.POD_SILENCE_SECONDS} s"))
+        self.assertEqual(other["state"], "ready")  # its pod still renews it
+        lease["stop_requested_at"] -= broker.STOP_GRACE_SECONDS + 1
+        self.broker.tick()
+        self.assertTrue(self.broker.calls[lease["lease_id"]].cancelled)
+        self.assertEqual(lease["state"], "stopped")
+
+    def test_a_container_reads_why_it_must_stop(self) -> None:
+        started = time.time()
+        modal_gpu.leases.put("ctl:a", {"expires_at": started + 60, "deadline": started + 600})
+        self.assertEqual(modal_gpu._stop_reason("a", started), "")
+        modal_gpu.leases.put("ctl:a", {"expires_at": started + 60, "deadline": started + 600, "stop": True})
+        self.assertEqual(modal_gpu._stop_reason("a", started), "released")
+        modal_gpu.leases.put("ctl:a", {"expires_at": started - 1, "deadline": started + 600})
+        self.assertEqual(modal_gpu._stop_reason("a", started), "lease_expired")
+        modal_gpu.leases.put("ctl:a", {"expires_at": started + 60, "deadline": started - 1})
+        self.assertEqual(modal_gpu._stop_reason("a", started), "budget_deadline")
+        # A lease without a record yet runs out on the defaults counted from its start.
+        self.assertEqual(modal_gpu._stop_reason("unknown", started - modal_gpu.LEASE_SECONDS - 1), "lease_expired")
+
+    def test_no_lease_is_granted_or_started_again_once_the_run_is_stopping(self) -> None:
+        # At teardown a pod whose server was stopped restarts and asks again.
+        lease = self.lease()
+        self.broker.stop_all("stopped by the harness")
+        self.assertTrue(self.stopped(lease))
+        code, body = self.broker.create("pod", modal_gpu.QWEN3_8B.id, ["--served-model-name", modal_gpu.QWEN3_8B.id])
+        self.assertEqual(code, 410, body)
+        self.assertEqual(len(self.broker.leases), 1)
+        self.assertFalse(self.broker.respawn(lease, "driver mismatch"))
+
+    def test_the_broker_stops_everything_and_exits_when_its_harness_is_gone(self) -> None:
+        exits, alive = [], {"harness": True}
+        self.broker.harness_pid, self.broker.harness_alive, self.broker.exit = 4242, lambda pid: alive["harness"], lambda: exits.append(time.time())
+        lease = self.lease()
+        self.broker.tick()
+        self.assertEqual((lease["state"], exits), ("ready", []))
+        alive["harness"] = False
+        self.broker.tick()
+        self.assertEqual((lease["state"], lease["stop_reason"]), ("stopping", "harness gone"))
+        self.assertTrue(self.stopped(lease))
+        self.assertEqual(exits, [])  # the container is given its grace to stop
+        self.assertEqual(self.broker.create("pod", modal_gpu.QWEN3_8B.id, ["--served-model-name", modal_gpu.QWEN3_8B.id])[0], 410)
+        modal_gpu.leases.put(f"st:{lease['lease_id']}", {"state": "stopped", "reason": "released"})
+        lease["refreshed_at"] = 0
+        self.broker.tick()
+        self.assertEqual(len(exits), 1)
+        self.broker.tick()
+        self.assertEqual(len(exits), 1)  # once
+
+    def test_a_container_that_does_not_stop_is_cancelled_and_the_broker_still_exits(self) -> None:
+        exits = []
+        self.broker.harness_pid, self.broker.harness_alive, self.broker.exit = 4242, lambda pid: False, lambda: exits.append(1)
+        lease = self.lease()
+        self.broker.tick()
+        self.broker.harness_gone_at -= broker.STOP_GRACE_SECONDS + 11
+        lease["stop_requested_at"] -= broker.STOP_GRACE_SECONDS + 1
+        self.broker.tick()
+        self.assertTrue(self.broker.calls[lease["lease_id"]].cancelled)
+        self.assertEqual(exits, [1])
+
+    def test_a_process_is_gone_once_it_has_ended_even_unreaped(self) -> None:
+        import os
+        import subprocess
+        self.assertTrue(broker.process_alive(os.getpid()))
+        child = subprocess.Popen(["true"])
+        try:
+            for _ in range(50):
+                if not broker.process_alive(child.pid):
+                    break
+                time.sleep(0.05)
+            self.assertFalse(broker.process_alive(child.pid))  # ended, not yet reaped
+        finally:
+            child.wait()
+        self.assertFalse(broker.process_alive(child.pid))
+
+
 if __name__ == "__main__":
     unittest.main()
