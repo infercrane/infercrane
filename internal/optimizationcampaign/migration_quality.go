@@ -234,9 +234,10 @@ func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domai
 	candidatePayload := comparison.Payload(candidate.DeploymentName, false, true)
 	verdict := qualitycheck.MigrationVerdict(referencePayload, candidatePayload, migration.MaxQualityRegressionPercent)
 	// The candidate's row reads passed only for a PASS, so the raw evidence
-	// never reads like a PASS for an UNKNOWN. Rows signed before 29 Nov 2026
-	// read passed for anything but BLOCK; every reader decides a migration
-	// setup by its verdict, not this flag (ReadMigrationVerdict).
+	// never reads like a PASS for an UNKNOWN. Rows from evaluator version 2
+	// and earlier read passed for anything but BLOCK; every reader decides a
+	// migration setup by its verdict, not this flag (ReadMigrationVerdict,
+	// and Release Guard reads an older graded row as unknown).
 	candidatePayload.Passed = verdict.Verdict == releaseguard.QualityPass
 	referenceEnvelope, err := c.sign(referencePayload)
 	if err != nil {

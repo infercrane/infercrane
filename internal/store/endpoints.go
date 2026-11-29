@@ -423,8 +423,8 @@ func (s *Store) setEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 	if expectedActive != nil && activePlanID != *expectedActive {
 		return errEndpointPlanChanged
 	}
-	var planEndpoint, migrationVerdictID string
-	if err = tx.QueryRowContext(ctx, `SELECT endpoint_id,COALESCE(spec_json::jsonb->>'migration_verdict_id','') FROM serving_plans WHERE id=? AND tenant_id=?`, planID, tenant).Scan(&planEndpoint, &migrationVerdictID); errors.Is(err, sql.ErrNoRows) {
+	var planEndpoint, migrationVerdictID, planSpec string
+	if err = tx.QueryRowContext(ctx, `SELECT endpoint_id,COALESCE(spec_json::jsonb->>'migration_verdict_id',''),spec_json::text FROM serving_plans WHERE id=? AND tenant_id=?`, planID, tenant).Scan(&planEndpoint, &migrationVerdictID, &planSpec); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return err
@@ -451,22 +451,23 @@ func (s *Store) setEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 			return fmt.Errorf("%w: current endpoint candidate lacks a PASS decision against the current active plan", ErrConflict)
 		}
 	}
-	if slot == "active" && migrationVerdictID != "" {
-		// Under the endpoint's lock, the newest verdict for the setup's
-		// revision decides: one recorded after the guard read the verdicts
-		// still supersedes the PASS this plan cites. Only the canary and
-		// primary plans cite a verdict; rollback never does.
-		verdict, verdictErr := migrationVerdictRow(ctx, tx, tenant, migrationVerdictID)
-		if verdictErr != nil && !errors.Is(verdictErr, domain.ErrNotFound) {
-			return verdictErr
+	if slot == "active" {
+		// Under the endpoint's lock, the PASS a step rests on is read again: a
+		// verdict recorded after the guard read them still supersedes it.
+		// Verdict writes take this lock too (RecordMigrationVerdict), so either
+		// this read sees the verdict, or the verdict is recorded after the step
+		// landed. Rollback and abandon to the baseline rest on no PASS.
+		restsOn, restErr := migrationPassRestedOn(ctx, tx, tenant, activePlanID, migrationVerdictID, planSpec)
+		if restErr != nil {
+			return restErr
 		}
-		if verdictErr == nil {
-			newer, newerErr := newerMigrationVerdict(ctx, tx, tenant, verdict)
+		if restsOn != nil {
+			newer, newerErr := supersedingMigrationVerdict(ctx, tx, tenant, *restsOn)
 			if newerErr != nil {
 				return newerErr
 			}
 			if newer != nil {
-				return fmt.Errorf("%w: %w: %s", ErrConflict, domain.ErrMigrationVerdictSuperseded, supersededWords(*newer))
+				return &migrationSupersededError{by: *newer}
 			}
 		}
 	}
@@ -486,6 +487,44 @@ func (s *Store) setEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 		return err
 	}
 	return tx.Commit()
+}
+
+// migrationPassRestedOn is the migration PASS an activation rests on: the
+// verdict the new plan cites (canary, primary), or, for a plan that cites
+// none, the active plan's verdict when the new plan leaves that verdict's
+// baseline out (finish, abandon to the new model). It is nil for every other
+// plan, rollback and abandon to the baseline included, and when the verdict
+// is not found; validateMigrationPlan and the guard refuse those.
+func migrationPassRestedOn(ctx context.Context, tx *tx, tenant, activePlanID, planVerdictID, planSpec string) (*domain.MigrationQualityVerdict, error) {
+	verdictID := planVerdictID
+	if verdictID == "" && activePlanID != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(spec_json::jsonb->>'migration_verdict_id','') FROM serving_plans WHERE id=? AND tenant_id=?`, activePlanID, tenant).Scan(&verdictID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if verdictID == "" {
+		return nil, nil
+	}
+	verdict, err := migrationVerdictRow(ctx, tx, tenant, verdictID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if planVerdictID == "" {
+		var plan canonicalPlan
+		if err = json.Unmarshal([]byte(planSpec), &plan); err != nil {
+			return nil, fmt.Errorf("read the serving plan: %w", err)
+		}
+		for _, planned := range plan.Bindings {
+			if planned.BindingID == verdict.BindingID {
+				// The plan keeps the baseline the verdict judged against.
+				return nil, nil
+			}
+		}
+	}
+	return &verdict, nil
 }
 
 // StageEnvironmentPromotion atomically copies the source endpoint's active

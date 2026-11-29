@@ -139,8 +139,12 @@ serve is never ended this way: a 429, 401 or 403 from its own replica is tried a
 A failed request on either side stops the check instead of scoring zero, so a rate-limited closed
 API never makes a setup look better. An answer with no text scores zero. The verdict is signed with
 the control plane's key and binds both sides' evidence digests. Answers are compared in memory and
-never stored. The setup's own evidence row reads `passed` only for a PASS verdict; rows recorded
-before 29 November 2026 read `passed` for anything but BLOCK, so read the verdict, not that flag.
+never stored. The setup's own evidence row reads `passed` only for a PASS verdict from graded
+evaluator version 3; rows from evaluator version 2 and earlier read `passed` for anything but
+BLOCK, so read the verdict, not that flag. Release Guard reads such an older graded row as unknown
+(`quality_graded_row_before_v3`), and a graded row that is not passed as unknown too
+(`quality_graded_verdict_not_pass`), never as a failed evaluation. An optimized artifact is
+qualified on a graded row only on the setup's PASS verdict.
 
 To use your own evaluator instead, create the run with `--quality-check customer_evidence`, then
 attach signed results for both sides from the same suite and evaluator: the setup's revision as
@@ -157,8 +161,9 @@ Both need paired per-prompt scores (`distribution`) for the bootstrap.
 
 While a setup's check runs, its quality step reads `checking`, or `waiting_for_evidence` while it
 waits for your own signed evaluations. The verdict and the setup's evidence are recorded together.
-From then on the step follows the newest signed verdict recorded for the setup's revision: `passed`
-for PASS, `blocked` for BLOCK, and `inconclusive` for UNKNOWN, with words for the verdict's code.
+From then on the step follows the signed verdicts recorded for the setup's revision, by the rule in
+[Switch in stages](#5-switch-in-stages): `passed` for a PASS that holds, `blocked` for BLOCK, and
+`inconclusive` for UNKNOWN, with words for the verdict's code.
 The report's answer check for each setup, its headline answer quality, and the setup's technique
 result follow the same verdict, and the score alone never decides any of them. An UNKNOWN never
 supports a technique claim. The report reads the verdicts even when the baseline no longer
@@ -207,6 +212,24 @@ Steps land one at a time. When two steps are taken on an endpoint at once, one t
 other is refused with 409 Conflict and changes nothing: read the endpoint and decide again. A step
 whose plan the endpoint already serves, such as the same canary twice, is refused the same way. An
 activation retried after its canary landed finds that canary serving and is done.
+
+A PASS holds only while no BLOCK or UNKNOWN for the same setup and revision is recorded at the same
+time or later, for example from your own evaluation attached afterwards. Such a verdict supersedes
+the PASS: a canary or primary step that cites it is refused with `migration_verdict_superseded`,
+naming that verdict, and nothing changes. Two verdicts recorded at the same instant cannot be
+ordered, so the PASS does not hold. A PASS recorded after the BLOCK or UNKNOWN holds; cite that one
+(`infercrane migrate verdicts RUN`), since the older PASS stays superseded. A verdict that lands
+between Release Guard's check and the switch is found under the endpoint's lock, and the step is
+refused the same way, as a REJECT recorded after the check's PASS. Verdicts are recorded under that
+lock too, so a step either sees a verdict or lands before it was recorded. `optimize activate`
+cites the newest PASS and ends with `optimization_migration_verdict_superseded` when a verdict
+supersedes it. Retried after its canary landed, it is done, and its result names the verdict that
+superseded the canary's PASS since (`migration_verdict_superseded_by`). Rollback cites no verdict
+and is never refused this way.
+
+Nothing re-examines an endpoint already on a canary or primary when such a verdict arrives later:
+traffic stays where it is, and every further step that rests on that PASS is refused. Roll back, or
+run a new Proof.
 
 A plan that routes between a closed API and an open model never passes the usual same-model check;
 a migration plan cites its signed verdict instead, and only for the endpoint, binding, and revision
@@ -257,13 +280,12 @@ Everything above applies, with these differences:
   run a new Proof. `infercrane optimize activate` keeps trying a canary refused because the current
   model is not routed yet for 30 minutes, then fails with the command that takes it by hand.
 
-  The newest verdict for the new model's revision decides every step that cites one. A PASS that a
-  newer UNKNOWN or BLOCK for the same setup and revision replaced, for example from your own
-  evaluation attached later, starts no canary and no primary step: the step is refused with
-  `migration_verdict_superseded`, naming the newer verdict, also when that verdict lands between the
-  check and the switch. `optimize activate` takes the newest verdict and ends with
-  `optimization_migration_verdict_superseded`. Rollback cites no verdict and is never refused this
-  way.
+  A superseded PASS is refused here as in [Switch in stages](#5-switch-in-stages), and also for the
+  steps that leave the new model serving alone: `finish`, and `abandon` while the current model is
+  down, are refused with `migration_verdict_superseded`, and traffic stays where it is. Rollback,
+  and abandon back to the current model, are never refused for the verdict. Your own evaluation
+  cannot be attached for this baseline, so here only another signed verdict for the same run and
+  revision supersedes a PASS.
 - **After the canary is admitted, the 5% holds only while the current model serves.** A weighted
   plan publishes only the routes that are ready. If the current model goes down after the canary was
   admitted, the new model serves all of the endpoint's traffic until the current model is back,

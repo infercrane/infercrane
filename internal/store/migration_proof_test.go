@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,13 +116,18 @@ func (f migrationFixture) recordVerdict(t *testing.T, ctx context.Context, s *St
 	return f.recordPinnedVerdict(t, ctx, s, baseline, outcome, revision, pinDeployment, pinRevision)
 }
 
+// fixtureVerdicts numbers the verdicts the fixture signs, so no two of them
+// share a payload: the store returns the first row for a payload recorded
+// twice.
+var fixtureVerdicts atomic.Int64
+
 func (f migrationFixture) recordPinnedVerdict(t *testing.T, ctx context.Context, s *Store, baseline domain.BackendBinding, outcome, revision, pinDeployment, pinRevision string) (domain.MigrationQualityVerdict, error) {
 	t.Helper()
 	_, key, err := passport.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := qualityevidence.MigrationVerdict{Schema: qualityevidence.MigrationVerdictSchema, CampaignID: f.campaign.ID, Endpoint: f.endpoint.Name, BindingID: baseline.ID, BaselineDeploymentID: pinDeployment, BaselineRevisionID: pinRevision, CandidateDeployment: f.deployment.Name, CandidateRevisionID: revision, ReferenceEvidenceDigest: "sha256:" + strings.Repeat("a", 64), CandidateEvidenceDigest: "sha256:" + strings.Repeat("b", 64), Suite: "support", SuiteVersion: "1@sha256:x", Evaluator: "infercrane-graded", EvaluatorVersion: "1", MarginPercent: 5, Verdict: outcome, Code: "fixture", CandidateScore: 0.9, EvaluatedAt: time.Now().UTC().Truncate(time.Second)}
+	payload := qualityevidence.MigrationVerdict{Schema: qualityevidence.MigrationVerdictSchema, CampaignID: f.campaign.ID, Endpoint: f.endpoint.Name, BindingID: baseline.ID, BaselineDeploymentID: pinDeployment, BaselineRevisionID: pinRevision, CandidateDeployment: f.deployment.Name, CandidateRevisionID: revision, ReferenceEvidenceDigest: fmt.Sprintf("sha256:%064x", fixtureVerdicts.Add(1)), CandidateEvidenceDigest: "sha256:" + strings.Repeat("b", 64), Suite: "support", SuiteVersion: "1@sha256:x", Evaluator: "infercrane-graded", EvaluatorVersion: "1", MarginPercent: 5, Verdict: outcome, Code: "fixture", CandidateScore: 0.9, EvaluatedAt: time.Now().UTC().Truncate(time.Second)}
 	envelope, err := passport.Sign(payload, key)
 	if err != nil {
 		t.Fatal(err)

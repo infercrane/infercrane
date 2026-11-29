@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -117,28 +118,48 @@ func checkMigrationVerdict(verdict domain.MigrationQualityVerdict, endpointID st
 	return payload, nil
 }
 
-// newerMigrationVerdict is the newest verdict recorded after this one for the
-// same campaign, candidate run and revision, when it is not a PASS: the newest
-// verdict decides, so it supersedes this PASS. It is nil when none does; a
-// verdict recorded at the same instant does not supersede.
-func newerMigrationVerdict(ctx context.Context, q queryRower, tenant string, verdict domain.MigrationQualityVerdict) (*domain.MigrationQualityVerdict, error) {
-	newest, err := scanMigrationVerdict(q.QueryRowContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND campaign_id=? AND candidate_run_id=? AND revision_id=? ORDER BY created_at DESC, id DESC LIMIT 1`,
-		tenant, verdict.CampaignID, verdict.CandidateRunID, verdict.RevisionID))
-	if errors.Is(err, domain.ErrNotFound) {
-		return nil, nil
-	}
+// supersedingMigrationVerdict reads the verdicts for a PASS's campaign,
+// candidate run and revision and applies the one rule
+// (optimizationcampaign.SupersedingVerdict): it returns the verdict that
+// supersedes the PASS, or nil when the PASS holds.
+func supersedingMigrationVerdict(ctx context.Context, q queryer, tenant string, pass domain.MigrationQualityVerdict) (*domain.MigrationQualityVerdict, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND campaign_id=? AND candidate_run_id=? AND revision_id=? ORDER BY created_at DESC, id DESC`,
+		tenant, pass.CampaignID, pass.CandidateRunID, pass.RevisionID)
 	if err != nil {
 		return nil, err
 	}
-	if newest.ID == verdict.ID || newest.Verdict == releaseguard.QualityPass || !newest.CreatedAt.After(verdict.CreatedAt) {
-		return nil, nil
+	defer rows.Close()
+	var scoped []domain.MigrationQualityVerdict
+	for rows.Next() {
+		row, scanErr := scanMigrationVerdict(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		scoped = append(scoped, row)
 	}
-	return &newest, nil
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return optimizationcampaign.SupersedingVerdict(pass, scoped), nil
 }
 
-// supersededWords say which newer verdict replaced a PASS.
+// supersededWords say which verdict replaced a PASS.
 func supersededWords(newer domain.MigrationQualityVerdict) string {
-	return fmt.Sprintf("a newer verdict for this setup's revision is %s (%s, %s): a superseded PASS starts nothing; run a new Proof", newer.Verdict, newer.Code, newer.ID)
+	return fmt.Sprintf("a verdict for this setup's revision recorded no earlier than the PASS is %s (%s, %s): a superseded PASS moves no traffic to the new model; run a new Proof", newer.Verdict, newer.Code, newer.ID)
+}
+
+// migrationSupersededError refuses, under the endpoint's lock, a step that
+// rests on a PASS a verdict recorded after the guard read them superseded.
+type migrationSupersededError struct {
+	by domain.MigrationQualityVerdict
+}
+
+func (e *migrationSupersededError) Error() string {
+	return fmt.Sprintf("%v: %v: %s", ErrConflict, domain.ErrMigrationVerdictSuperseded, supersededWords(e.by))
+}
+
+func (e *migrationSupersededError) Is(target error) bool {
+	return target == ErrConflict || target == domain.ErrMigrationVerdictSuperseded
 }
 
 // checkMigrationBaseline compares what a verdict judged with what its
@@ -177,6 +198,12 @@ func migrationBindingReady(ctx context.Context, q queryRower, tenant string, bin
 
 type queryRower interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// queryer reads rows through a transaction or the store.
+type queryer interface {
+	queryRower
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
 // migrationVerdictRow reads a verdict through a transaction or the store.
@@ -436,10 +463,18 @@ func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resol
 	}
 	if step == MigrationStepFinish || step == MigrationStepAbandon {
 		// The owned deployment will serve alone: it must still serve the
-		// revision the verdict judged, and be ready.
-		judged, judgedErr := s.ownedStillJudged(ctx, tenant, resolved, owned)
+		// revision the verdict judged, on a PASS nothing superseded, and be
+		// ready. Rollback, and abandon back to the baseline, are never
+		// refused for the verdict.
+		judged, superseded, judgedErr := s.ownedStillJudged(ctx, tenant, resolved, owned)
 		if judgedErr != nil {
 			return domain.EndpointReleaseGuardEvaluation{}, true, judgedErr
+		}
+		if superseded != nil {
+			topology["migration_verdict_id"] = resolved.ActivePlan.MigrationVerdictID
+			topology["migration_verdict"], topology["superseded_by"] = supersededWords(*superseded), superseded.ID
+			topology["owned"] = "the new model cannot be left serving alone on a superseded PASS: roll back, or run a new Proof"
+			return record("REJECT", []string{"migration_verdict_superseded"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
 		}
 		ready, readyErr := migrationBindingReady(ctx, s, tenant, owned)
 		if readyErr != nil {
@@ -494,9 +529,9 @@ func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resol
 		topology["migration_verdict"] = verdictErr.Error()
 		return record("REJECT", []string{"migration_quality_verdict_invalid"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
 	}
-	// The newest verdict for the setup's revision decides: a PASS that a newer
-	// UNKNOWN or BLOCK replaced admits no step.
-	newer, newerErr := newerMigrationVerdict(ctx, s, tenant, verdict)
+	// A PASS that a BLOCK or UNKNOWN for the setup's revision supersedes
+	// admits no step (optimizationcampaign.SupersedingVerdict).
+	newer, newerErr := supersedingMigrationVerdict(ctx, s, tenant, verdict)
 	if newerErr != nil {
 		return domain.EndpointReleaseGuardEvaluation{}, true, fmt.Errorf("%w: %v", ErrMigrationRead, newerErr)
 	}
@@ -544,23 +579,27 @@ func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resol
 
 // ownedStillJudged reports whether the owned deployment still serves the
 // revision the active plan's verdict judged, for the steps that leave it
-// serving alone.
-func (s *Store) ownedStillJudged(ctx context.Context, tenant string, resolved domain.ResolvedEndpoint, owned domain.BackendBinding) (bool, error) {
+// serving alone, and the verdict that supersedes that PASS, if one does.
+func (s *Store) ownedStillJudged(ctx context.Context, tenant string, resolved domain.ResolvedEndpoint, owned domain.BackendBinding) (bool, *domain.MigrationQualityVerdict, error) {
 	verdict, err := s.MigrationVerdict(ctx, tenant, resolved.ActivePlan.MigrationVerdictID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return false, nil
+		return false, nil, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: read the migration verdict: %v", ErrMigrationRead, err)
+		return false, nil, fmt.Errorf("%w: read the migration verdict: %v", ErrMigrationRead, err)
 	}
 	if _, err = checkMigrationVerdict(verdict, resolved.Endpoint.ID); err != nil {
-		return false, nil
+		return false, nil, nil
+	}
+	superseded, err := supersedingMigrationVerdict(ctx, s, tenant, verdict)
+	if err != nil {
+		return false, nil, fmt.Errorf("%w: %v", ErrMigrationRead, err)
 	}
 	var activeRevision string
 	if err = s.QueryRowContext(ctx, `SELECT COALESCE(active_revision_id,'') FROM deployments WHERE id=? AND tenant_id=?`, owned.DeploymentID, tenant).Scan(&activeRevision); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("%w: %v", ErrMigrationRead, err)
+		return false, nil, fmt.Errorf("%w: %v", ErrMigrationRead, err)
 	}
-	return owned.DeploymentID == verdict.DeploymentID && activeRevision != "" && activeRevision == verdict.RevisionID, nil
+	return owned.DeploymentID == verdict.DeploymentID && activeRevision != "" && activeRevision == verdict.RevisionID, superseded, nil
 }
 
 // MigrationStage is the outcome of one staged-switch step.
@@ -732,9 +771,18 @@ func (s *Store) StageMigration(ctx context.Context, tenant, endpointName, step, 
 	if stage.Evaluation.Decision != "PASS" {
 		return stage, nil
 	}
-	if err = s.setEndpointPlan(ctx, tenant, endpointName, plan.ID, "active", &preparedOn); errors.Is(err, domain.ErrMigrationVerdictSuperseded) {
-		// A newer verdict was recorded after the guard read them.
-		return stage, err
+	var superseded *migrationSupersededError
+	if err = s.setEndpointPlan(ctx, tenant, endpointName, plan.ID, "active", &preparedOn); errors.As(err, &superseded) {
+		// A verdict recorded after the guard read them supersedes the PASS
+		// this step rests on. The refusal is recorded as the guard records
+		// its own, after the guard's PASS, so the step reads as refused, why,
+		// and no later activation can use that PASS decision.
+		refused, recordErr := s.recordSupersededActivation(ctx, stage.Evaluation, superseded.by)
+		if recordErr != nil {
+			return stage, recordErr
+		}
+		stage.Evaluation = refused
+		return stage, nil
 	} else if errors.Is(err, ErrConflict) {
 		// The candidate or the active plan changed after the evaluation.
 		return stage, errEndpointPlanChanged
@@ -743,6 +791,35 @@ func (s *Store) StageMigration(ctx context.Context, tenant, endpointName, step, 
 	}
 	stage.Activated = true
 	return stage, nil
+}
+
+// recordSupersededActivation records the REJECT of an activation refused
+// under the endpoint's lock because a verdict superseded its PASS: the same
+// endpoint, plans and policy as the guard's PASS, the guard's metrics, and
+// the verdict that superseded it.
+func (s *Store) recordSupersededActivation(ctx context.Context, passed domain.EndpointReleaseGuardEvaluation, by domain.MigrationQualityVerdict) (domain.EndpointReleaseGuardEvaluation, error) {
+	metrics := map[string]any{}
+	_ = json.Unmarshal([]byte(passed.MetricsJSON), &metrics)
+	topology, _ := metrics["plan_topology"].(map[string]any)
+	if topology == nil {
+		topology = map[string]any{}
+	}
+	topology["migration_verdict"], topology["superseded_by"] = supersededWords(by), by.ID
+	topology["refused_at"] = "activation"
+	metrics["plan_topology"] = topology
+	metricJSON, _ := json.Marshal(metrics)
+	reasonJSON, _ := json.Marshal([]string{"migration_verdict_superseded"})
+	id, err := newID()
+	if err != nil {
+		return passed, err
+	}
+	refused := domain.EndpointReleaseGuardEvaluation{ID: id, TenantID: passed.TenantID, EndpointID: passed.EndpointID, ActiveServingPlanID: passed.ActiveServingPlanID, CandidateServingPlanID: passed.CandidateServingPlanID, Decision: "REJECT", ReasonCodesJSON: string(reasonJSON), MetricsJSON: string(metricJSON), PolicyJSON: passed.PolicyJSON, CreatedAt: time.Now().UTC()}
+	if !refused.CreatedAt.After(passed.CreatedAt) {
+		// The newest evaluation decides a later activation; this one is
+		// newer than the PASS even on a coarse clock.
+		refused.CreatedAt = passed.CreatedAt.Add(time.Microsecond)
+	}
+	return refused, s.insertEndpointGuardEvaluation(ctx, refused)
 }
 
 // migrationOwnedBinding returns the endpoint's traffic-managed binding to
@@ -795,7 +872,8 @@ func (s *Store) StartMigrationCanary(ctx context.Context, tenant, endpoint, verd
 		return false, stage.Evaluation.Decision, domain.ErrMigrationBaselineNotRouted
 	}
 	if err == nil && !stage.Activated && strings.Contains(stage.Evaluation.ReasonCodesJSON, `"migration_verdict_superseded"`) {
-		// For good: the newest verdict for the setup's revision is not PASS.
+		// For good: a BLOCK or UNKNOWN supersedes the PASS, found by the guard
+		// or under the endpoint's lock at the activation.
 		return false, stage.Evaluation.Decision, domain.ErrMigrationVerdictSuperseded
 	}
 	return stage.Activated, stage.Evaluation.Decision, err

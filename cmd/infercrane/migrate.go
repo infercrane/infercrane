@@ -208,6 +208,7 @@ func migrationReasonWords(evaluation map[string]any) string {
 		"migration_abandon_owned_not_ready":     "neither model can serve alone yet: wait until one is ready",
 		"migration_abandon_baseline_ready":      "the baseline is ready: roll back instead",
 		"migration_quality_verdict_invalid":     "the verdict no longer holds (another revision, or another endpoint): run a new Proof",
+		"migration_verdict_superseded":          "a BLOCK or UNKNOWN verdict for this setup's revision, recorded no earlier than its PASS, supersedes that PASS (infercrane migrate verdicts RUN lists them): roll back, or run a new Proof",
 	}
 	var notes []string
 	for code, text := range words {
