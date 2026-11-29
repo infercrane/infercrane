@@ -14,13 +14,13 @@ import (
 
 // answerCheck is one setup's own answer check, read from the evidence row it
 // recorded with the same rules the run applied when it gated the setup. It is
-// nil while the setup has not reached its check. current is set for a
-// migration campaign, whose signed verdicts decide a finished setup's check.
-func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.QualityEvidence, current *CurrentAPIEvidence) *AnswerCheck {
-	if run.QualityEvidenceID != "" {
-		if row, found := quality[run.QualityEvidenceID]; current != nil || (found && row.Evaluator == qualitycheck.GradedEvaluator) {
-			return migrationAnswerCheck(run, row, found, current)
-		}
+// nil while the setup has not reached its check. verdict is the shared reading
+// of a migration setup's signed verdict (migrationReading), which then decides
+// alone; nil for any other setup.
+func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.QualityEvidence, verdict *optimizationcampaign.MigrationVerdictReading) *AnswerCheck {
+	if verdict != nil {
+		row, found := quality[run.QualityEvidenceID]
+		return migrationAnswerCheck(run, row, found, *verdict)
 	}
 	check := &AnswerCheck{Verdict: releaseguard.QualityUnknown}
 	if run.QualityEvidenceID == "" {
@@ -101,14 +101,13 @@ func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.
 	return check
 }
 
-// migrationAnswerCheck is a migration setup's answer check, read as the run's
-// quality step reads it. Only the signed verdict recorded for its run and
-// revision says PASS, BLOCK or UNKNOWN; the row's score and passed flag never
-// do, and without a recorded verdict the check is unknown. The row, when
-// found, adds what was measured: a graded row's share of graded prompts right
-// (not agreement with a reference, so no agreement thresholds), or the
-// customer's evaluator score.
-func migrationAnswerCheck(run domain.OptimizationCandidateRun, row domain.QualityEvidence, found bool, current *CurrentAPIEvidence) *AnswerCheck {
+// migrationAnswerCheck is a migration setup's answer check, read by the shared
+// rule (optimizationcampaign.ReadMigrationVerdict) the run's quality step
+// uses: only the recorded verdict says PASS, BLOCK or UNKNOWN, and without
+// one the check is UNKNOWN. The row, when found, adds what was measured: a
+// graded row's share of graded prompts right (not agreement with a reference,
+// so no agreement thresholds), or the customer's evaluator score.
+func migrationAnswerCheck(run domain.OptimizationCandidateRun, row domain.QualityEvidence, found bool, verdict optimizationcampaign.MigrationVerdictReading) *AnswerCheck {
 	check := &AnswerCheck{Verdict: releaseguard.QualityUnknown, EvidenceID: run.QualityEvidenceID}
 	measured := ""
 	if found {
@@ -123,32 +122,21 @@ func migrationAnswerCheck(run domain.OptimizationCandidateRun, row domain.Qualit
 			measured = fmt.Sprintf("the signed eval %s scored %.2f; ", row.Suite, row.Score)
 		}
 	}
-	var verdict *domain.MigrationQualityVerdict
-	if current != nil {
-		for index := range current.Verdicts {
-			if candidate := current.Verdicts[index]; candidate.CandidateRunID == run.ID && candidate.RevisionID == run.RevisionID {
-				verdict = &candidate
-				break
-			}
-		}
+	if verdict.Known {
+		check.Verdict = verdict.Verdict
 	}
-	if verdict == nil {
-		check.Reason = measured + "no signed verdict is recorded for this setup's revision, so whether its answers hold against the baseline is not known"
-		return check
-	}
-	margin := "the margin"
-	if verdict.MarginPercent > 0 {
-		margin = fmt.Sprintf("the %g%% margin", verdict.MarginPercent)
-	}
-	switch verdict.Verdict {
-	case releaseguard.QualityPass:
-		check.Verdict, check.Reason = releaseguard.QualityPass, measured+"PASS against the baseline: the upper bound of the drop is within "+margin
-	case releaseguard.QualityBlock:
-		check.Verdict, check.Reason = releaseguard.QualityBlock, measured+"BLOCK against the baseline: the lower bound of the drop is above "+margin+", or the setup failed its suite"
-	default:
-		check.Reason = measured + fmt.Sprintf("UNKNOWN against the baseline (%s): too few prompts, or the interval of the drop straddles %s", verdict.Code, margin)
-	}
+	check.Reason = measured + verdict.Words
 	return check
+}
+
+// migrationReading is the shared reading of a finished setup's verdict in a
+// migration report (current is set) or for a graded row; nil otherwise.
+func migrationReading(current *CurrentAPIEvidence, run domain.OptimizationCandidateRun, quality map[string]domain.QualityEvidence) *optimizationcampaign.MigrationVerdictReading {
+	var row *domain.QualityEvidence
+	if found, ok := quality[run.QualityEvidenceID]; ok {
+		row = &found
+	}
+	return optimizationcampaign.MigrationReadingFor(current != nil, run, row, current.migrationVerdicts())
 }
 
 // answerCheckAhead is a setup that has not been measured yet, so its answer

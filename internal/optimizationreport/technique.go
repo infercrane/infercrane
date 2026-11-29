@@ -15,6 +15,7 @@ import (
 	"github.com/infercrane/infercrane/internal/provideridentity"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 	"github.com/infercrane/infercrane/internal/qualityevidence"
+	"github.com/infercrane/infercrane/internal/releaseguard"
 	"github.com/infercrane/infercrane/internal/support"
 	"github.com/infercrane/infercrane/internal/technique"
 )
@@ -56,8 +57,10 @@ const unknownMeasurement = "measured"
 // CandidateTechnique builds a candidate's technique view from the campaign's
 // stored records: its proposal's technique, its deployment spec, its
 // measurement, and the quality evidence that decided it (nil when none).
+// verdict is the shared reading of a migration candidate's signed verdict
+// (optimizationcampaign.MigrationReadingFor), nil for any other candidate.
 // It returns nil for a setup no contract technique made.
-func CandidateTechnique(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, quality *domain.QualityEvidence) *TechniqueView {
+func CandidateTechnique(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, quality *domain.QualityEvidence, verdict *optimizationcampaign.MigrationVerdictReading) *TechniqueView {
 	var proposal optimizer.Proposal
 	if json.Unmarshal([]byte(campaign.ProposalJSON), &proposal) != nil {
 		return nil
@@ -86,7 +89,7 @@ func CandidateTechnique(campaign domain.OptimizationCampaign, candidate domain.O
 	}
 	fallback := manifest.Fallback
 	view.Fallback = &fallback
-	result := techniqueResult(campaign, proposal, candidate, manifest.ID, made.Version, manifest.Evidence, quality)
+	result := techniqueResult(campaign, proposal, candidate, manifest.ID, made.Version, manifest.Evidence, quality, verdict)
 	if result != nil {
 		result.Disclosures = carriedDisclosures(manifest, limitations)
 	}
@@ -114,15 +117,15 @@ func limits(values []technique.Limit) []string {
 // technique.Result.Claim, so a setup the planner's rules made needs the same
 // fresh-machine confirmation, the same answers held, and the same fields. It
 // returns nil and "not shown" for a candidate with no measurement yet.
-func SetupResult(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, quality *domain.QualityEvidence) (*technique.Result, string) {
-	if view := CandidateTechnique(campaign, candidate, quality); view != nil {
+func SetupResult(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, quality *domain.QualityEvidence, verdict *optimizationcampaign.MigrationVerdictReading) (*technique.Result, string) {
+	if view := CandidateTechnique(campaign, candidate, quality, verdict); view != nil {
 		return view.Result, view.Claim
 	}
 	var proposal optimizer.Proposal
 	if json.Unmarshal([]byte(campaign.ProposalJSON), &proposal) != nil {
 		return nil, technique.ClaimNotShown
 	}
-	result := techniqueResult(campaign, proposal, candidate, "", "", nil, quality)
+	result := techniqueResult(campaign, proposal, candidate, "", "", nil, quality, verdict)
 	if result == nil {
 		return nil, technique.ClaimNotShown
 	}
@@ -135,7 +138,7 @@ func SetupResult(campaign domain.OptimizationCampaign, candidate domain.Optimiza
 // shown" and Unknown names it. id, version and evidence are the technique's
 // manifest; all three are empty for a setup no technique made.
 func techniqueResult(campaign domain.OptimizationCampaign, proposal optimizer.Proposal, candidate domain.OptimizationCandidateRun, id, version string,
-	evidence []string, quality *domain.QualityEvidence) *technique.Result {
+	evidence []string, quality *domain.QualityEvidence, verdict *optimizationcampaign.MigrationVerdictReading) *technique.Result {
 	var actual struct {
 		Workload     json.RawMessage `json:"workload"`
 		RequestCount int             `json:"request_count"`
@@ -183,7 +186,7 @@ func techniqueResult(campaign domain.OptimizationCampaign, proposal optimizer.Pr
 		// operator's declaration, or not known.
 		result.Baseline.Setup = "the endpoint's own server, its setup " + workload.LiveSetup
 	}
-	result.Correctness = correctness(quality)
+	result.Correctness = correctness(quality, verdict)
 	metric, _ := lab.ObjectiveMetric(campaign.Objective, proposal.Input.WorkloadProfile)
 	// The objective's own comparison; a cost-scaled objective's claim is
 	// stated in the raw metric it scales, which Measured.Metric names.
@@ -247,8 +250,24 @@ func decision(value string) string {
 	return technique.DecisionUnknown
 }
 
-// correctness is how the deciding quality evidence checked answers.
-func correctness(row *domain.QualityEvidence) technique.Correctness {
+// correctness is how the deciding quality evidence checked answers. For a
+// migration candidate the signed verdict alone decides, by the shared reading:
+// PASS passed, BLOCK failed, and an UNKNOWN or a verdict not known is unknown,
+// so it never supports a claim.
+func correctness(row *domain.QualityEvidence, migration *optimizationcampaign.MigrationVerdictReading) technique.Correctness {
+	if migration != nil {
+		method := ""
+		if row != nil {
+			method = correctness(row, nil).Method
+		}
+		switch {
+		case migration.Passed():
+			return technique.Correctness{Method: method, Verdict: "passed"}
+		case migration.Known && migration.Verdict == releaseguard.QualityBlock:
+			return technique.Correctness{Method: method, Verdict: "failed"}
+		}
+		return technique.Correctness{Method: method, Verdict: technique.DecisionUnknown}
+	}
 	if row == nil {
 		return technique.Correctness{Method: "", Verdict: technique.DecisionUnknown}
 	}

@@ -488,7 +488,7 @@ func Assemble(e Evidence) Report {
 			if row, found := e.Quality[run.QualityEvidenceID]; found {
 				quality = &row
 			}
-			report.Candidates[index].Technique = CandidateTechnique(campaign, run, quality)
+			report.Candidates[index].Technique = CandidateTechnique(campaign, run, quality, migrationReading(e.CurrentAPI, run, e.Quality))
 		}
 	}
 	report.Warnings = warnings(report.Candidates)
@@ -637,7 +637,13 @@ func qualifiedBeforeCleanup(campaign domain.OptimizationCampaign, run domain.Opt
 	if current == nil || current.bench == nil || run.QualityEvidenceID == "" || !releasedWithoutFailure[run.FailureCode] {
 		return false
 	}
-	if answers, found := e.Quality[run.QualityEvidenceID]; found && !answers.Passed {
+	// A migration setup qualified only on a recorded PASS; its row's flag also
+	// reads passed for an UNKNOWN.
+	if verdict := migrationReading(e.CurrentAPI, run, e.Quality); verdict != nil {
+		if !verdict.Passed() {
+			return false
+		}
+	} else if answers, found := e.Quality[run.QualityEvidenceID]; found && !answers.Passed {
 		return false
 	}
 	ranking, found := e.Rankings[run.LabEvaluationID]
@@ -966,6 +972,9 @@ func quality(campaign domain.OptimizationCampaign, kind string, baseline, winner
 		}
 		return result
 	}
+	if verdict := migrationReading(e.CurrentAPI, winner.run, e.Quality); verdict != nil {
+		return migrationQuality(kind, winner, *verdict, e)
+	}
 	if winner.run.ReleaseGuardEvaluationID != "" {
 		if evaluation, found := e.ReleaseGuard[winner.run.ReleaseGuardEvaluationID]; found {
 			var metrics struct {
@@ -1020,6 +1029,40 @@ func quality(campaign domain.OptimizationCampaign, kind string, baseline, winner
 		result.Reason = "the baseline has no signed evidence from the same eval and evaluator versions, so the change is unknown"
 	default:
 		result.Reason = "no Release Guard watch band applies to this campaign; the verdict is the signed eval's pass or fail"
+	}
+	return result
+}
+
+// migrationQuality is a migration report's headline quality: the winner's
+// signed verdict against the baseline, by the shared reading, with the scores
+// the verdict compared. The agreement thresholds never apply. Without a known
+// verdict it is UNKNOWN and says why.
+func migrationQuality(kind string, winner *arm, verdict optimizationcampaign.MigrationVerdictReading, e Evidence) Quality {
+	result := Quality{Verdict: releaseguard.QualityUnknown, Basis: BasisUnknown, Evals: []QualityEval{}, Reason: verdict.Words}
+	if row, found := e.Quality[winner.run.QualityEvidenceID]; found {
+		result.Source = row.Source
+		if result.Source == "" {
+			result.Source = domain.QualityEvidenceSourceCustomer
+		}
+	}
+	if !verdict.Known {
+		return result
+	}
+	// The signed verdict is this campaign's quality gate.
+	result.Verdict, result.Basis = verdict.Verdict, BasisCampaignGate
+	var payload qualityevidence.MigrationVerdict
+	if json.Unmarshal([]byte(verdict.Row.PayloadJSON), &payload) == nil {
+		winnerScore := payload.CandidateScore
+		result.Eval, result.WinnerScore, result.BaselineScore = payload.Suite+"@"+payload.SuiteVersion, &winnerScore, payload.ReferenceScore
+		if payload.ReferenceScore != nil {
+			delta := winnerScore - *payload.ReferenceScore
+			result.Delta = &delta
+		}
+		result.Evals = append(result.Evals, QualityEval{Suite: payload.Suite + "@" + payload.SuiteVersion, Evaluator: payload.Evaluator + "@" + payload.EvaluatorVersion, Verdict: verdict.Verdict,
+			BaselineScore: payload.ReferenceScore, WinnerScore: winnerScore, Delta: result.Delta, Message: verdict.Words})
+	}
+	if kind == OutcomeBaselineKept {
+		result.Basis, result.Reason = BasisBaselineKept, "your current setup is kept, so answer quality is unchanged; "+verdict.Words
 	}
 	return result
 }
@@ -1247,7 +1290,7 @@ func candidateResults(campaign domain.OptimizationCampaign, metric string, basel
 				result.Role = "winner"
 			}
 		}
-		result.AnswerCheck = answerCheck(run, quality, currentAPI)
+		result.AnswerCheck = answerCheck(run, quality, migrationReading(currentAPI, run, quality))
 		if current.bench == nil {
 			result.Reason = current.reason
 			out = append(out, result)

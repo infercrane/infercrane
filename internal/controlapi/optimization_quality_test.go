@@ -170,11 +170,12 @@ func TestCandidateQualityReportsBuiltinAndCustomerVerdicts(t *testing.T) {
 }
 
 // A migration candidate's step says PASS, BLOCK or UNKNOWN only from the
-// signed verdict recorded for its run and revision, never from the evidence
-// row's score or passed flag; without a recorded verdict it is not known. On
-// 29 Nov a CPU rehearsal showed an UNKNOWN verdict as "blocked, Answers
-// matched the reference 0%", the built-in agreement rule read on a graded
-// share right, and a PASS at 0.89 right would have shown as blocked too.
+// newest signed verdict recorded for its run and revision, never from the
+// evidence row's score or passed flag; without a recorded verdict, or when
+// the verdicts could not be read, it is not known. On 29 Nov a CPU rehearsal
+// showed an UNKNOWN verdict as "blocked, Answers matched the reference 0%",
+// the built-in agreement rule read on a graded share right, and a PASS at
+// 0.89 right would have shown as blocked too.
 func TestCandidateQualityReadsTheMigrationVerdict(t *testing.T) {
 	finished := domain.OptimizationCandidateRun{ID: "c1", CampaignID: "campaign-1", State: optimizationcampaign.CandidateQualified, DeploymentName: "qwen-opt-1", RevisionID: "rev-1", QualityEvidenceID: "q1"}
 	row := func(source, evaluator string, score float64, passed bool) map[string]domain.QualityEvidence {
@@ -184,31 +185,49 @@ func TestCandidateQualityReadsTheMigrationVerdict(t *testing.T) {
 	graded := func(score float64, passed bool) map[string]domain.QualityEvidence {
 		return row(domain.QualityEvidenceSourceInferCrane, qualitycheck.GradedEvaluator, score, passed)
 	}
-	verdict := func(outcome, code, run, revision string) []domain.MigrationQualityVerdict {
-		return []domain.MigrationQualityVerdict{{ID: "v1", CandidateRunID: run, RevisionID: revision, Verdict: outcome, Code: code, MarginPercent: 5}}
+	at := func(minute int) time.Time { return time.Date(2026, 11, 29, 7, minute, 0, 0, time.UTC) }
+	verdict := func(outcome, code, run, revision string, minute int) domain.MigrationQualityVerdict {
+		return domain.MigrationQualityVerdict{ID: fmt.Sprintf("v-%d", minute), CampaignID: "campaign-1", CandidateRunID: run, RevisionID: revision, Verdict: outcome, Code: code, MarginPercent: 5, CreatedAt: at(minute)}
+	}
+	one := func(outcome, code string) []domain.MigrationQualityVerdict {
+		return []domain.MigrationQualityVerdict{verdict(outcome, code, "c1", "rev-1", 1)}
 	}
 	for name, test := range map[string]struct {
 		evidence map[string]domain.QualityEvidence
 		verdicts []domain.MigrationQualityVerdict
+		unread   bool
 		state    string
 		says     string
 	}{
-		"PASS at 0.89 right": {graded(0.89, true), verdict("PASS", "quality_within_policy", "c1", "rev-1"), qualityStatePassed, "89.0% of 500 graded prompts right. PASS against the baseline: the upper bound of the drop is within the 5% margin."},
-		"BLOCK whatever the score": {graded(0.95, true), verdict("BLOCK", "quality_bootstrap_regression", "c1", "rev-1"), qualityStateBlocked,
-			"95.0% of 500 graded prompts right. BLOCK against the baseline"},
-		"PASS whatever the row's flag":        {graded(0.80, false), verdict("PASS", "quality_within_policy", "c1", "rev-1"), qualityStatePassed, "PASS against the baseline"},
-		"UNKNOWN":                             {graded(0, true), verdict("UNKNOWN", "quality_bootstrap_insufficient", "c1", "rev-1"), qualityStateInconclusive, "0.0% of 500 graded prompts right. UNKNOWN against the baseline (quality_bootstrap_insufficient)"},
-		"no verdict recorded yet":             {graded(0.89, true), []domain.MigrationQualityVerdict{}, qualityStateInconclusive, "No signed verdict is recorded for this setup's revision, so whether its answers hold against the baseline is not known."},
-		"a verdict for another revision only": {graded(0.89, true), verdict("PASS", "quality_within_policy", "c1", "rev-0"), qualityStateInconclusive, "No signed verdict is recorded"},
-		"verdicts not read":                   {graded(0.89, true), nil, qualityStateInconclusive, "were not read for this response, so whether this setup's answers hold against the baseline is not known here. infercrane migrate verdicts campaign-1 lists them."},
-		"your own evaluations, UNKNOWN": {row(domain.QualityEvidenceSourceCustomer, "acme-eval", 0.91, true), verdict("UNKNOWN", "quality_bootstrap_straddles", "c1", "rev-1"), qualityStateInconclusive,
+		"PASS at 0.89 right": {graded(0.89, true), one("PASS", "quality_within_policy"), false, qualityStatePassed, "89.0% of 500 graded prompts right. PASS against the baseline: the upper bound of the drop is within the 5% margin."},
+		"BLOCK whatever the score": {graded(0.95, true), one("BLOCK", "quality_bootstrap_regression"), false, qualityStateBlocked,
+			"95.0% of 500 graded prompts right. BLOCK against the baseline: the lower bound of the drop is above the 5% margin."},
+		"BLOCK, the setup failed its suite": {graded(0.95, true), one("BLOCK", "quality_evaluation_failed"), false, qualityStateBlocked, "BLOCK against the baseline: the setup failed its own evaluation suite."},
+		"PASS whatever the row's flag":      {graded(0.80, false), one("PASS", "quality_within_policy"), false, qualityStatePassed, "PASS against the baseline"},
+		"UNKNOWN, the interval straddles":   {graded(0.9, true), one("UNKNOWN", "quality_bootstrap_inconclusive"), false, qualityStateInconclusive, "UNKNOWN against the baseline: the 95% interval of the drop straddles the 5% margin. A setup without a PASS verdict cannot be switched to."},
+		"UNKNOWN, too few pairs":            {graded(0, true), one("UNKNOWN", "quality_bootstrap_insufficient"), false, qualityStateInconclusive, "0.0% of 500 graded prompts right. UNKNOWN against the baseline: too few paired scores for the paired bootstrap to decide."},
+		"UNKNOWN, no paired scores":         {graded(0.9, true), one("UNKNOWN", "quality_bootstrap_evidence_unavailable"), false, qualityStateInconclusive, "the two sides' paired scores are missing or were not asked the same prompts"},
+		"UNKNOWN, not comparable":           {graded(0.9, true), one("UNKNOWN", "quality_evidence_not_comparable"), false, qualityStateInconclusive, "the baseline has no evidence from the same suite and evaluator versions"},
+		"UNKNOWN, invalid input":            {graded(0.9, true), one("UNKNOWN", "quality_bootstrap_invalid"), false, qualityStateInconclusive, "the paired scores could not be compared"},
+		"UNKNOWN, a code it does not know":  {graded(0.9, true), one("UNKNOWN", "quality_something_new"), false, qualityStateInconclusive, "UNKNOWN against the baseline: the verdict's code is quality_something_new."},
+		"older UNKNOWN, newer PASS": {graded(0.89, true), []domain.MigrationQualityVerdict{verdict("PASS", "quality_within_policy", "c1", "rev-1", 9), verdict("UNKNOWN", "quality_bootstrap_inconclusive", "c1", "rev-1", 2)}, false,
+			qualityStatePassed, "PASS against the baseline"},
+		"older PASS, newer UNKNOWN": {graded(0.89, true), []domain.MigrationQualityVerdict{verdict("UNKNOWN", "quality_bootstrap_inconclusive", "c1", "rev-1", 9), verdict("PASS", "quality_within_policy", "c1", "rev-1", 2)}, false,
+			qualityStateInconclusive, "UNKNOWN against the baseline"},
+		"newer listed last": {graded(0.89, true), []domain.MigrationQualityVerdict{verdict("UNKNOWN", "quality_bootstrap_inconclusive", "c1", "rev-1", 2), verdict("PASS", "quality_within_policy", "c1", "rev-1", 9)}, false,
+			qualityStatePassed, "PASS against the baseline"},
+		"no verdict recorded":                 {graded(0.89, true), []domain.MigrationQualityVerdict{}, false, qualityStateInconclusive, "Not known: no signed verdict is recorded for this setup's revision."},
+		"a verdict for another revision only": {graded(0.89, true), []domain.MigrationQualityVerdict{verdict("PASS", "quality_within_policy", "c1", "rev-0", 1)}, false, qualityStateInconclusive, "Not known: no signed verdict is recorded"},
+		"a verdict for another run only":      {graded(0.89, true), []domain.MigrationQualityVerdict{verdict("PASS", "quality_within_policy", "c2", "rev-1", 1)}, false, qualityStateInconclusive, "Not known: no signed verdict is recorded"},
+		"verdicts not read":                   {graded(0.89, true), nil, true, qualityStateInconclusive, "89.0% of 500 graded prompts right. Not known: the verdicts could not be read."},
+		"your own evaluations, UNKNOWN": {row(domain.QualityEvidenceSourceCustomer, "acme-eval", 0.91, true), one("UNKNOWN", "quality_bootstrap_inconclusive"), false, qualityStateInconclusive,
 			"Your signed evaluation gsm8k-500 scored 0.91. UNKNOWN against the baseline"},
-		"your own evaluations, BLOCK": {row(domain.QualityEvidenceSourceCustomer, "acme-eval", 0.91, true), verdict("BLOCK", "quality_bootstrap_regression", "c1", "rev-1"), qualityStateBlocked, "BLOCK against the baseline"},
-		"the row unread, PASS":        {nil, verdict("PASS", "quality_within_policy", "c1", "rev-1"), qualityStatePassed, "PASS against the baseline"},
-		"the row unread, no verdict":  {nil, []domain.MigrationQualityVerdict{}, qualityStateInconclusive, "not known"},
+		"your own evaluations, BLOCK": {row(domain.QualityEvidenceSourceCustomer, "acme-eval", 0.91, true), one("BLOCK", "quality_bootstrap_regression"), false, qualityStateBlocked, "BLOCK against the baseline"},
+		"the row unread, PASS":        {nil, one("PASS", "quality_within_policy"), false, qualityStatePassed, "PASS against the baseline"},
+		"the row unread, no verdict":  {nil, []domain.MigrationQualityVerdict{}, false, qualityStateInconclusive, "Not known"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			inputs := campaignQualityInputs{evidence: test.evidence, migration: true, verdicts: test.verdicts}
+			inputs := campaignQualityInputs{evidence: test.evidence, migration: true, verdicts: optimizationcampaign.MigrationVerdicts{Rows: test.verdicts, Read: !test.unread}}
 			view := candidateQuality(qualityTestCampaign(t, optimizer.Request{}, finished), finished, inputs)
 			if view.State != test.state || !strings.Contains(view.Reason, test.says) {
 				t.Fatalf("state %q, want %q; reason %q, want it to say %q", view.State, test.state, view.Reason, test.says)
@@ -222,9 +241,9 @@ func TestCandidateQualityReadsTheMigrationVerdict(t *testing.T) {
 		})
 	}
 	// A graded row outside a campaign known to be a migration is not read by
-	// the agreement rule either: with no verdict read, it is not known.
+	// the agreement rule either: no verdicts were read, so it is not known.
 	view := candidateQuality(qualityTestCampaign(t, optimizer.Request{}, finished), finished, campaignQualityInputs{evidence: graded(0.89, true)})
-	if view.State != qualityStateInconclusive || !strings.Contains(view.Reason, "not known") {
+	if view.State != qualityStateInconclusive || !strings.Contains(view.Reason, "Not known: the verdicts could not be read") {
 		t.Fatalf("graded row without migration inputs = %+v", view)
 	}
 	// An unread row of a task-set check that could not show answers held is
@@ -233,6 +252,13 @@ func TestCandidateQualityReadsTheMigrationVerdict(t *testing.T) {
 	notShown.State, notShown.FailureCode = optimizationcampaign.CandidateInconclusive, optimizationcampaign.FailureQualityAnswersNotShownHeld
 	if view := candidateQuality(qualityTestCampaign(t, optimizer.Request{}, notShown), notShown, campaignQualityInputs{}); view.State != qualityStateInconclusive {
 		t.Fatalf("unread not-shown-held row = %+v", view)
+	}
+	// Until the check ends, no evidence is recorded and the step is checking,
+	// not inconclusive: the verdict and the evidence land together.
+	validating := finished
+	validating.State, validating.QualityEvidenceID = optimizationcampaign.CandidateValidating, ""
+	if view := candidateQuality(qualityTestCampaign(t, optimizer.Request{}, validating), validating, campaignQualityInputs{migration: true}); view.State != qualityStateChecking {
+		t.Fatalf("a migration candidate still being checked = %+v", view)
 	}
 }
 
@@ -266,7 +292,7 @@ func TestCampaignQualityInputsReadTheMigrationVerdicts(t *testing.T) {
 	evidence := map[string]domain.QualityEvidence{"q1": {ID: "q1", RevisionID: "rev-1", Source: domain.QualityEvidenceSourceInferCrane, Evaluator: qualitycheck.GradedEvaluator, Score: 0.89, Passed: true, SampleCount: 500}}
 	store := &verdictStore{fakeStore: &fakeStore{}, evidence: evidence, verdicts: []domain.MigrationQualityVerdict{{ID: "v1", CandidateRunID: "c1", RevisionID: "rev-1", Verdict: "PASS", MarginPercent: 5}}}
 	inputs := API{Store: store}.campaignQualityInputs(t.Context(), "tenant", migration)[migration.ID]
-	if !inputs.migration || len(inputs.verdicts) != 1 || store.reads != 1 {
+	if !inputs.migration || !inputs.verdicts.Read || len(inputs.verdicts.Rows) != 1 || store.reads != 1 {
 		t.Fatalf("inputs = %+v after %d reads", inputs, store.reads)
 	}
 	if view := candidateQuality(migration, finished, inputs); view.State != qualityStatePassed {
@@ -274,7 +300,7 @@ func TestCampaignQualityInputsReadTheMigrationVerdicts(t *testing.T) {
 	}
 	store.verdictsErr = errors.New("database unavailable")
 	inputs = API{Store: store}.campaignQualityInputs(t.Context(), "tenant", migration)[migration.ID]
-	if view := candidateQuality(migration, finished, inputs); inputs.verdicts != nil || view.State != qualityStateInconclusive || !strings.Contains(view.Reason, "not read") {
+	if view := candidateQuality(migration, finished, inputs); inputs.verdicts.Read || view.State != qualityStateInconclusive || !strings.Contains(view.Reason, "the verdicts could not be read") {
 		t.Fatalf("a failed verdict read: inputs %+v, view %+v", inputs, view)
 	}
 	// A campaign that is not a migration, or whose checks have not ended,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizationreport"
 	"github.com/infercrane/infercrane/internal/technique"
 )
@@ -80,7 +81,11 @@ func Load(ctx context.Context, store optimizationreport.Store, tenant string, re
 					evidence.Answers = &row
 				}
 			}
-			evidence.Result, evidence.Claim = optimizationreport.SetupResult(campaign, run, evidence.Answers)
+			var verdicts optimizationcampaign.MigrationVerdicts
+			if optimizationcampaign.IsMigration(campaign) {
+				verdicts = optimizationreport.LoadMigrationVerdicts(ctx, store, tenant, campaign)
+			}
+			evidence.Result, evidence.Claim = optimizationreport.SetupResult(campaign, run, evidence.Answers, optimizationcampaign.MigrationReadingFor(optimizationcampaign.IsMigration(campaign), run, evidence.Answers, verdicts))
 		}
 		in.Runs = append(in.Runs, evidence)
 	}

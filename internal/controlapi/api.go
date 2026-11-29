@@ -2104,7 +2104,7 @@ func optimizationCampaignResponse(campaign domain.OptimizationCampaign, quality 
 		if evidence, found := quality.evidence[candidate.QualityEvidenceID]; found {
 			row = &evidence
 		}
-		if made := optimizationreport.CandidateTechnique(campaign, candidate, row); made != nil {
+		if made := optimizationreport.CandidateTechnique(campaign, candidate, row, quality.migrationReading(candidate)); made != nil {
 			view["technique"] = made
 		}
 		candidates = append(candidates, view)

@@ -154,11 +154,15 @@ curl -X POST "$INFERCRANE_URL/api/v1/endpoints/support-bot/bindings/primary/qual
 
 Both need paired per-prompt scores (`distribution`) for the bootstrap.
 
-While the run is open, each setup's quality step follows the signed verdict recorded for its
-revision: `passed` for PASS, `blocked` for BLOCK, and `inconclusive` for UNKNOWN. Each setup's
-answer check in the report follows the same verdict. The score alone never decides either. Until a
-verdict is recorded, or when the run's verdicts cannot be read, the step is `inconclusive` and the
-report's check is UNKNOWN: not known. Graded by InferCrane, the step shows the setup's share of graded
+While a setup's check runs, its quality step reads `checking`, or `waiting_for_evidence` while it
+waits for your own signed evaluations. The verdict and the setup's evidence are recorded together.
+From then on the step follows the newest signed verdict recorded for the setup's revision: `passed`
+for PASS, `blocked` for BLOCK, and `inconclusive` for UNKNOWN, with words for the verdict's code.
+The report's answer check for each setup, its headline answer quality, and the setup's technique
+result follow the same verdict, and the score alone never decides any of them. An UNKNOWN never
+supports a technique claim. The report reads the verdicts even when the baseline no longer
+resolves. When the verdicts cannot be read, each of these says not known: the verdicts could not be
+read, and the report still loads. Graded by InferCrane, the step shows the setup's share of graded
 prompts right; with your own evaluator, its score. The answer check's agreement limits (watch above
 5% different, block above 10%) do not apply to a migration.
 
