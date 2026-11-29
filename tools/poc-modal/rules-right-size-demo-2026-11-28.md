@@ -22,7 +22,7 @@ PASS? A refusal is as good an outcome as a pass. A wrong verdict or an unsigned 
 | Candidate | `Qwen/Qwen3-4B` @ `1cfa9a7208912126459214e8b04321603b3df60c` (Apache-2.0), BF16. One setup only: the publisher's vLLM command. No planned variants. It uses the same tokenizer files as the 8B |
 | Why 4B | Nobody knows its result in advance. A much smaller size would almost surely be refused, which would show little |
 | Engine and GPU | vLLM 0.34.0, the product's pinned image. One L4 per server, `--max-model-len 8192` for both models (`tools/poc-modal/models.py`). The control plane is real and runs on kind; each model server is a proxy pod to a Modal GPU |
-| Requests in the graded check | As the product sends them to a model server: greedy (temperature 0), thinking off (`enable_thinking: false`), at most 1,024 answer tokens (the set's `max_tokens`) |
+| Requests in the graded check | As the product sends them to a model server: greedy (temperature 0), thinking off (`enable_thinking: false`), at most 1,024 answer tokens (the set's `max_tokens`). The 8B is asked every item first, then the 4B, 32 items at a time on each (#305); each request may take 180 s, and the check 45 minutes (a task set) or until the approval expires |
 | Task set | 500 GSM8K test items (MIT), drawn from rung 1's 1,000 with seed 20261126 and kept with rung 1's exact prompts. They are built with `infercrane evaluation set build --name gsm8k-500 --version seed-20261126 --no-instruction` and uploaded, because a migration's graded check runs in the control plane. Every item is held out and none is ever trained on |
 | Traffic | The first 200 rows of the harness's public Mooncake trace shape, replayed through the gateway to the 8B. Inputs are capped at 6,000 tokens and answers at 1,024, so both fit the 8,192-token context. Then `infercrane migrate capture --binding` |
 | Margin | The product default, 5%. The driver does not pass `--max-quality-drop` |
@@ -91,9 +91,12 @@ Nobody chooses the margin, the seed, or the interval after the run.
 
 ## Before launch ($0)
 
-1. Done: the evals PR (#295, 0cf5c0a3) and the open-model baseline PR (#302, c349ba0e) are
-   merged. The run uses core main c349ba0e with this file and the harness on top, from a detached
-   worktree at the commit the launch request names.
+1. Done: the evals PR (#295, 0cf5c0a3), the open-model baseline PR (#302, c349ba0e), the graded
+   check in batches (#305, 7eef2d68) and the quality step following the recorded verdict (#306,
+   0d489d12) are merged. The run uses core main 0d489d12 with this file and the harness on top, from
+   a detached worktree at the commit the launch request names. The first CPU stand-in dry run, on
+   c349ba0e, failed: its graded check asked one item at a time and timed out every 30 minutes,
+   which #305 fixed.
 2. Done: `models.py` stages Qwen3-4B at the pinned commit.
 3. Done: the inputs above, committed; the reading tool, the driver, and offline tests
    (`test_right_size_demo.py`).
