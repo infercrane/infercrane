@@ -1,5 +1,5 @@
 class Infercrane < Formula
-  desc "Operate self-hosted models behind one OpenAI-compatible endpoint"
+  desc "Run open models you own, with every change proven on your own traffic"
   homepage "https://github.com/infercrane/infercrane"
   # Generated release formulae substitute these template values from checksums.txt.
   version "RELEASE_VERSION"
