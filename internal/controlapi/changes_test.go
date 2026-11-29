@@ -60,6 +60,11 @@ func (f *fakeChangeStore) RevisionRollouts(_ context.Context, tenant string, ids
 	return out, nil
 }
 
+func (f *fakeChangeStore) OptimizationActivations(_ context.Context, tenant string, _ []string) ([]domain.Operation, error) {
+	f.saw(tenant)
+	return nil, nil
+}
+
 func (f *fakeChangeStore) ResolveEndpointForTenant(_ context.Context, tenant, _ string) (domain.ResolvedEndpoint, error) {
 	f.saw(tenant)
 	return domain.ResolvedEndpoint{}, domain.ErrNotFound
@@ -113,11 +118,17 @@ func TestChangeReportIsTenantScopedAndDocumented(t *testing.T) {
 	if !report.Window.Default || report.Window.Until.Sub(report.Window.Since) != 24*time.Hour || report.StandingAsOf.IsZero() {
 		t.Fatalf("window = %+v as of %v", report.Window, report.StandingAsOf)
 	}
-	if report.Summary.Tried != 2 || report.Summary.ProvenNotRolledOut != 1 || report.Summary.Refused != 1 || report.Summary.Kept != 0 {
+	// The run starts a new endpoint, so its starting setup is a change too;
+	// nothing is recorded about it here, so it reads not known.
+	if report.Summary.Tried != 3 || report.Summary.ProvenNotRolledOut != 1 || report.Summary.Refused != 1 || report.Summary.NotKnown != 1 || report.Summary.Kept != 0 {
 		t.Fatalf("summary = %+v", report.Summary)
 	}
+	byID := map[string]changereport.Change{}
+	for _, change := range report.Changes {
+		byID[change.ID] = change
+	}
 	// The run measured on a simulated CPU: its number carries that with it.
-	setup := report.Changes[1]
+	setup := byID["run:campaign-1/winner"]
 	if setup.ID != "run:campaign-1/winner" || setup.Outcome != changereport.OutcomeProvenNotRolledOut || setup.Standing != changereport.StandingWaiting || setup.Measured == nil || !setup.Measured.StandIn || setup.Measured.ChangePercent == nil {
 		t.Fatalf("setup = %+v measured = %+v", setup, setup.Measured)
 	}
@@ -128,7 +139,7 @@ func TestChangeReportIsTenantScopedAndDocumented(t *testing.T) {
 			t.Fatalf("the report leaked %q: %s", leak, response.Body.String())
 		}
 	}
-	if rollout := report.Changes[0]; rollout.ID != "rollout:support-bot/rev-8" || rollout.Outcome != changereport.OutcomeRefused {
+	if rollout := byID["rollout:support-bot/rev-8"]; rollout.ID != "rollout:support-bot/rev-8" || rollout.Outcome != changereport.OutcomeRefused {
 		t.Fatalf("rollout = %+v", rollout)
 	}
 

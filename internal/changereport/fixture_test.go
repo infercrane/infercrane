@@ -101,6 +101,7 @@ type fakeStore struct {
 	verdicts   map[string][]domain.MigrationQualityVerdict
 	labs       map[string]domain.LabEvaluation
 	guards     map[string]domain.ReleaseGuardEvaluation
+	activated  []domain.Operation
 	tenants    []string
 	err        error
 }
@@ -309,6 +310,27 @@ func (f *fakeStore) ResolveEndpointForTenant(_ context.Context, tenant, name str
 		return domain.ResolvedEndpoint{}, domain.ErrNotFound
 	}
 	return resolved, nil
+}
+
+func (f *fakeStore) OptimizationActivations(_ context.Context, tenant string, campaignIDs []string) ([]domain.Operation, error) {
+	if !f.saw(tenant) {
+		return nil, nil
+	}
+	var out []domain.Operation
+	for _, operation := range f.activated {
+		for _, id := range campaignIDs {
+			if operation.ResourceName == id {
+				out = append(out, operation)
+			}
+		}
+	}
+	return out, nil
+}
+
+// activation records a rollout started for one setup of a run.
+func (f *fakeStore) activation(runID, setupID, status, errorCode string) {
+	request, _ := json.Marshal(optimizationcampaign.ActivateRequest{TenantID: testTenant, CampaignID: runID, CandidateID: setupID, Actor: "operator"})
+	f.activated = append([]domain.Operation{{ID: "op-" + setupID + "-" + status, Kind: optimizationcampaign.ActivateKind, ResourceName: runID, Status: status, ErrorCode: errorCode, RequestJSON: string(request)}}, f.activated...)
 }
 
 // revision records a deployment revision of support-bot and what happened to

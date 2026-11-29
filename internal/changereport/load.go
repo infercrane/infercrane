@@ -23,6 +23,7 @@ type Store interface {
 	RolloutEventsBetween(context.Context, string, time.Time, time.Time, int) ([]domain.RolloutEvent, error)
 	RevisionRollouts(context.Context, string, []string) (map[string]domain.RevisionRollout, error)
 	ResolveEndpointForTenant(context.Context, string, string) (domain.ResolvedEndpoint, error)
+	OptimizationActivations(context.Context, string, []string) ([]domain.Operation, error)
 }
 
 // Request is what a caller asks for. A zero Until is the moment of the read;
@@ -94,7 +95,7 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 	if err != nil {
 		return Report{}, err
 	}
-	records := Records{Window: window, Now: now.UTC(), ManagedCompute: options.ManagedCompute, Rollouts: map[string]domain.RevisionRollout{}, Endpoints: map[string]EndpointRecord{}}
+	records := Records{Window: window, Now: now.UTC(), ManagedCompute: options.ManagedCompute, Rollouts: map[string]domain.RevisionRollout{}, Endpoints: map[string]EndpointRecord{}, Activations: map[string]Activation{}}
 
 	runIDs, err := store.OptimizationCampaignIDsUpdatedBetween(ctx, tenant, window.Since, window.Until, MaxRuns+1)
 	if err != nil {
@@ -136,15 +137,25 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 	}
 
 	endpoints := map[string]bool{}
+	var loaded []string
 	for _, run := range records.Runs {
+		loaded = append(loaded, run.Campaign.ID)
 		var proposal optimizer.Proposal
 		_ = json.Unmarshal([]byte(run.Campaign.ProposalJSON), &proposal)
+		onDeployment := run.Campaign.Intent == optimizationcampaign.IntentEvolveEndpoint && run.Campaign.TargetDeployment != ""
 		for _, candidate := range run.Campaign.Candidates {
+			// A setup measured as a revision of the deployment it improves is
+			// read from that revision's records whatever the run says of it:
+			// the run records a rollout only after Release Guard's watch.
+			if onDeployment {
+				revisionIDs = append(revisionIDs, candidate.RevisionID)
+				continue
+			}
 			if !rolledOut(candidate) {
 				continue
 			}
 			revisionIDs = append(revisionIDs, candidate.RevisionID)
-			if run.Campaign.AgentID != "" || (run.Campaign.Intent == optimizationcampaign.IntentEvolveEndpoint && run.Campaign.TargetDeployment != "") {
+			if run.Campaign.AgentID != "" {
 				continue
 			}
 			name := runEndpoint(run.Campaign, proposal)
@@ -175,6 +186,22 @@ func Load(ctx context.Context, store Store, tenant string, request Request, opti
 			return Report{}, fmt.Errorf("read what an endpoint serves: %w", readErr)
 		default:
 			records.Endpoints[name] = servingRecord(resolved)
+		}
+	}
+	for _, batch := range batches(loaded, 500) {
+		operations, readErr := store.OptimizationActivations(ctx, tenant, batch)
+		if readErr != nil {
+			return Report{}, fmt.Errorf("read the rollouts started for the window's runs: %w", readErr)
+		}
+		// Newest first: the first operation seen for a setup is its latest.
+		for _, operation := range operations {
+			var request optimizationcampaign.ActivateRequest
+			if json.Unmarshal([]byte(operation.RequestJSON), &request) != nil || request.CandidateID == "" {
+				continue
+			}
+			if _, seen := records.Activations[request.CandidateID]; !seen {
+				records.Activations[request.CandidateID] = Activation{Status: operation.Status, ErrorCode: operation.ErrorCode}
+			}
 		}
 	}
 	return Assemble(records), nil
@@ -234,12 +261,29 @@ func rolledOut(candidate domain.OptimizationCandidateRun) bool {
 	return false
 }
 
-// servingRecord is the deployments bound in an endpoint's active plan.
+// servingRecord is the deployments an endpoint's active plan sends traffic
+// to: a binding with weight in a weighted plan, the first-priority binding
+// of a primary-fallback plan, and any binding of another plan. A fallback
+// that only takes traffic when the primary fails is not serving.
 func servingRecord(resolved domain.ResolvedEndpoint) EndpointRecord {
 	record := EndpointRecord{Found: true, Serving: map[string]bool{}}
+	plan := resolved.ActivePlan
+	first := -1
+	for _, binding := range plan.Bindings {
+		if first < 0 || binding.Priority < first {
+			first = binding.Priority
+		}
+	}
 	active := map[string]bool{}
-	for _, binding := range resolved.ActivePlan.Bindings {
-		active[binding.BindingID] = true
+	for _, binding := range plan.Bindings {
+		switch plan.RoutingPolicy {
+		case "weighted":
+			active[binding.BindingID] = binding.Weight > 0
+		case "primary-fallback":
+			active[binding.BindingID] = binding.Priority == first
+		default:
+			active[binding.BindingID] = true
+		}
 	}
 	for _, binding := range resolved.Bindings {
 		if active[binding.ID] && binding.DeploymentID != "" {

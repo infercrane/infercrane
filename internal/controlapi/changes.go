@@ -31,7 +31,12 @@ func (a API) changes(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_request", "until must be an RFC 3339 time")
 			return
 		}
-		request.Until, until = parsed.UTC(), parsed.UTC()
+		request.Until = parsed.UTC()
+		// A time after the read is read as the read, so a length of time in
+		// since counts back from there.
+		if request.Until.Before(now) {
+			until = request.Until
+		}
 	}
 	if raw := query.Get("since"); raw != "" {
 		parsed, err := changereport.ParseSince(raw, until)

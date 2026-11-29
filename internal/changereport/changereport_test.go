@@ -505,32 +505,201 @@ func TestRolloutsOutsideARun(t *testing.T) {
 	}
 }
 
-// A rollout decision on the revision a run's setup was rolled out as is that
-// setup's row, not a second change. One on the run's current setup is its
-// own row.
+// A rollout decision on a revision that a run measured is part of the run:
+// the rollout of its chosen setup is that setup's row, and the removal of its
+// other revisions at cleanup, the current setup's among them, is no change.
 func TestARunsRolloutIsOneChange(t *testing.T) {
 	store := overnight(t)
-	baseline := store.revision("rev-3", "superseded", 3, 30)
-	baseline.Evaluation = accepted("rev-3")
-	store.rollouts["rev-3"] = baseline
+	baseline := store.revision("rev-control", "rejected", 3, -1)
+	baseline.Revision.Reason, baseline.Revision.CompletedAt = "optimization campaign cleanup", at(hoursAgo(3))
+	store.rollouts["rev-control"] = baseline
 	campaign := store.campaigns["run-1"]
-	campaign.Candidates[0].RevisionID = "rev-3"
+	campaign.Candidates[0].RevisionID = "rev-control"
 	store.campaigns["run-1"] = campaign
 	store.events = []domain.RolloutEvent{
+		{ID: "e-3", DeploymentName: "support-bot", Type: domain.RolloutEventRejected, RevisionID: "rev-control", Reason: "optimization campaign cleanup", CreatedAt: hoursAgo(3)},
 		{ID: "e-4", DeploymentName: "support-bot", Type: domain.RolloutEventPromoted, RevisionID: "rev-winner", CreatedAt: hoursAgo(4)},
-		{ID: "e-3", DeploymentName: "support-bot", Type: domain.RolloutEventPromoted, RevisionID: "rev-3", CreatedAt: hoursAgo(20)},
 	}
 	report := load(t, store, Request{})
-	if report.Summary.Tried != 5 || report.Summary.Kept != 2 {
+	if report.Summary.Tried != 4 || report.Summary.Kept != 1 || report.Summary.Refused != 2 {
 		t.Fatalf("summary = %+v", report.Summary)
 	}
-	if change := changeByID(t, report, "rollout:support-bot/rev-3"); change.Outcome != OutcomeKept || change.Standing != StandingReplaced {
-		t.Fatalf("the earlier rollout the run replaced = %+v", change)
-	}
 	for _, change := range report.Changes {
-		if change.ID == "rollout:support-bot/rev-winner" {
-			t.Fatal("the run's rollout is reported twice")
+		if change.Kind == KindRollout {
+			t.Fatalf("a revision the run measured is reported as a rollout of its own: %+v", change)
 		}
+	}
+}
+
+// A run records its setup as rolled out only after Release Guard's watch
+// ended, whichever way it ended. Until then, and when the rollout's
+// operation failed after the cutover, the revision's own records decide.
+func TestARolloutIsReadFromItsRevisionWhileTheRunLags(t *testing.T) {
+	build := func() *fakeStore {
+		store := newStore(t, run{id: "run-w", intent: evolve, state: optimizationcampaign.CampaignGuardPassed, deployment: "support-bot", updated: 2, setups: []setup{
+			control(), {id: "winner", state: optimizationcampaign.CandidateGuardPassed, entered: map[string]float64{"guard_passed": 5}, revision: "rev-w",
+				measured: confirmed(against(0.12, 0.02, optimizationcampaign.DecisionImproved), 0.11, 0.02, optimizationcampaign.DecisionImproved)},
+		}})
+		store.activation("run-w", "run-w-winner", "waiting", "")
+		return store
+	}
+	const id = "run:run-w/run-w-winner"
+
+	// Started, and the revision is still a candidate.
+	store := build()
+	store.revision("rev-w", "candidate", 4, -1)
+	change := changeByID(t, load(t, store, Request{}), id)
+	if change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRollingOut || change.Reason.Code != "rollout_started" {
+		t.Fatalf("a rollout that was started = %+v", change)
+	}
+
+	// Cut over and watched: it serves, though the run still says it waits.
+	store = build()
+	rollout := store.revision("rev-w", "active", 4, 1)
+	rollout.Evaluation, rollout.Monitor = accepted("rev-w"), &domain.ReleaseGuardMonitor{Status: "observing", UpdatedAt: hoursAgo(0.5)}
+	store.rollouts["rev-w"] = rollout
+	report := load(t, store, Request{})
+	change = changeByID(t, report, id)
+	if change.Outcome != OutcomeKept || change.Standing != StandingWatching || change.RolledOutAt == nil || !change.RolledOutAt.Equal(hoursAgo(1)) || report.Summary.ProvenNotRolledOut != 0 {
+		t.Fatalf("a watched rollout the run has not recorded = %+v", change)
+	}
+
+	// Rolled back by the watch. The run records the setup as rolled out
+	// afterwards, or, when the operation failed, lets its approval end.
+	for _, state := range []string{optimizationcampaign.CandidateGuardPassed, optimizationcampaign.CandidatePromoted, optimizationcampaign.CandidateFailed} {
+		store = build()
+		campaign := store.campaigns["run-w"]
+		campaign.Candidates[1].State = state
+		if state == optimizationcampaign.CandidateFailed {
+			campaign.Candidates[1].FailureCode = "approval_expired_before_activation"
+			store.activated = nil
+			store.activation("run-w", "run-w-winner", "failed", "automatic_rollback_failed")
+		}
+		store.campaigns["run-w"] = campaign
+		rollout = store.revision("rev-w", "superseded", 4, 1)
+		rollout.Evaluation, rollout.Monitor = accepted("rev-w"), &domain.ReleaseGuardMonitor{Status: "rolled_back", UpdatedAt: hoursAgo(0.5), Reason: `[{"code":"error_rate_increase","message":"error rate rose"}]`}
+		rollout.Undone = &domain.RolloutEvent{Type: domain.RolloutEventAutoRolledBack, RevisionID: "rev-w", Reason: "automatic rollback after Release Guard rejection", CreatedAt: hoursAgo(0.5)}
+		store.rollouts["rev-w"] = rollout
+		change = changeByID(t, load(t, store, Request{}), id)
+		if change.Outcome != OutcomeRefused || change.Standing != StandingRolledBack || !change.UndoneAt.Equal(hoursAgo(0.5)) || !change.RolledOutAt.Equal(hoursAgo(1)) || !change.DecidedAt.Equal(hoursAgo(0.5)) {
+			t.Fatalf("setup in state %s whose revision was rolled back = %+v", state, change)
+		}
+	}
+
+	// The operation failed before any cutover: the Proof stands and the
+	// setup still waits.
+	store = build()
+	store.activated = nil
+	store.activation("run-w", "run-w-winner", "failed", "release_guard_not_accepted")
+	store.revision("rev-w", "candidate", 4, -1)
+	if change = changeByID(t, load(t, store, Request{}), id); change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingWaiting {
+		t.Fatalf("a rollout that failed before the cutover = %+v", change)
+	}
+
+	// On an agent's endpoint the rollout is not read from a revision: a
+	// started one says so, and a failed one leaves the outcome not known.
+	agent := func(status, code string) Change {
+		store := newStore(t, run{id: "run-a", intent: evolve, state: optimizationcampaign.CampaignGuardPassed, deployment: "support-bot", agent: "agent-1", updated: 2, setups: []setup{
+			control(), {id: "winner", state: optimizationcampaign.CandidateGuardPassed, entered: map[string]float64{"guard_passed": 5}, measured: against(0.12, 0.02, optimizationcampaign.DecisionImproved)},
+		}})
+		if status != "" {
+			store.activation("run-a", "run-a-winner", status, code)
+		}
+		return changeByID(t, load(t, store, Request{}), "run:run-a/run-a-winner")
+	}
+	if change = agent("", ""); change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingWaiting {
+		t.Fatalf("agent setup nobody rolled out = %+v", change)
+	}
+	if change = agent("running", ""); change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRollingOut {
+		t.Fatalf("agent setup being rolled out = %+v", change)
+	}
+	if change = agent("failed", "optimization_agent_rollout_switch_failed"); change.Outcome != OutcomeNotKnown || change.Reason.Code != "rollout_failed" || len(change.Reason.Detail) != 1 || change.Reason.Detail[0] != "Recorded reason: optimization agent rollout switch failed." {
+		t.Fatalf("agent setup whose rollout failed = %+v", change)
+	}
+}
+
+func TestRestoredAndDeletedRevisions(t *testing.T) {
+	// Release Guard rolled it back, and someone put it back into service
+	// later: it serves.
+	store := overnight(t)
+	rollout := store.rollouts["rev-winner"]
+	rollout.Revision.ActivatedAt = at(hoursAgo(1))
+	rollout.Monitor = &domain.ReleaseGuardMonitor{Status: "rolled_back", UpdatedAt: hoursAgo(3)}
+	store.rollouts["rev-winner"] = rollout
+	change := changeByID(t, load(t, store, Request{}), "run:run-1/run-1-winner")
+	if change.Outcome != OutcomeKept || change.Standing != StandingServing || len(change.Reason.Detail) == 0 || !strings.Contains(change.Reason.Detail[0], "put back into service") {
+		t.Fatalf("restored revision = %+v", change)
+	}
+	// Restored, then replaced by a later rollout.
+	rollout.Revision.Status = "superseded"
+	store.rollouts["rev-winner"] = rollout
+	if change = changeByID(t, load(t, store, Request{}), "run:run-1/run-1-winner"); change.Outcome != OutcomeKept || change.Standing != StandingReplaced {
+		t.Fatalf("restored, then replaced = %+v", change)
+	}
+	// The watch rolled it back and the rollback's event cannot be read.
+	rollout.Revision.ActivatedAt = at(hoursAgo(4))
+	store.rollouts["rev-winner"] = rollout
+	if change = changeByID(t, load(t, store, Request{}), "run:run-1/run-1-winner"); change.Outcome != OutcomeRefused || change.Standing != StandingRolledBack || !change.UndoneAt.Equal(hoursAgo(3)) {
+		t.Fatalf("rolled back by the watch, without its event = %+v", change)
+	}
+
+	// Its deployment was deleted: the revision row still says active.
+	store = overnight(t)
+	rollout = store.rollouts["rev-winner"]
+	rollout.DeploymentDeleted = true
+	store.rollouts["rev-winner"] = rollout
+	if change = changeByID(t, load(t, store, Request{}), "run:run-1/run-1-winner"); change.Outcome != OutcomeKept || change.Standing != StandingDeploymentDeleted {
+		t.Fatalf("revision of a deleted deployment = %+v", change)
+	}
+
+	// No Release Guard evaluation of a run's rollout can be read.
+	store = overnight(t)
+	rollout = store.rollouts["rev-winner"]
+	rollout.Evaluation = nil
+	store.rollouts["rev-winner"] = rollout
+	if change = changeByID(t, load(t, store, Request{}), "run:run-1/run-1-winner"); change.Outcome != OutcomeNotKnown || change.Reason.Code != "release_guard_evaluation_missing" {
+		t.Fatalf("run rollout without an evaluation = %+v", change)
+	}
+}
+
+// A run that starts a new endpoint has no current setup: each of its setups
+// is a change, the one the others were compared with too.
+func TestEverySetupOfANewEndpointRunIsAChange(t *testing.T) {
+	starting := control()
+	starting.state, starting.failure, starting.entered, starting.revision = optimizationcampaign.CandidatePromoted, "", map[string]float64{"qualified": 4, "promoted": 3}, "rev-start"
+	store := newStore(t, run{id: "run-n", intent: optimizationcampaign.IntentNewEndpoint, state: optimizationcampaign.CampaignPromoted, updated: 2, setups: []setup{
+		starting, {id: "same", state: optimizationcampaign.CandidateRejected, failure: optimizationcampaign.FailureNoMeasurableDifference, entered: map[string]float64{"rejected": 4}, measured: against(0.01, 0.02, optimizationcampaign.DecisionNoMeasurableDifference)},
+	}})
+	rollout := store.revision("rev-start", "active", 1, 3)
+	rollout.Revision.DeploymentID = "deployment-start"
+	store.rollouts["rev-start"] = rollout
+	plan := func(policy string, weight, priority int) {
+		store.endpoints["support-bot"] = domain.ResolvedEndpoint{
+			ActivePlan: domain.ServingPlan{RoutingPolicy: policy, Bindings: []domain.ServingPlanBinding{{BindingID: "binding-start", Weight: weight, Priority: priority}, {BindingID: "binding-other", Weight: 1, Priority: 0}}},
+			Bindings:   []domain.BackendBinding{{ID: "binding-start", DeploymentID: "deployment-start"}, {ID: "binding-other", DeploymentID: "deployment-other"}},
+		}
+	}
+	plan("weighted", 1, 0)
+	report := load(t, store, Request{})
+	change := changeByID(t, report, "run:run-n/control")
+	if change.Outcome != OutcomeKept || change.Standing != StandingServing || change.Endpoint != "support-bot" || change.Measured == nil || change.Measured.NotComparable != "It is the setup the run's other setups were compared with." {
+		t.Fatalf("the starting setup that was rolled out = %+v measured %+v", change, change.Measured)
+	}
+	if report.Summary.Tried != 2 || report.Summary.Kept != 1 || report.Summary.Refused != 1 {
+		t.Fatalf("summary = %+v", report.Summary)
+	}
+	// Bound in the plan is not serving: no weight, or only the fallback.
+	for name, set := range map[string]func(){"no weight": func() { plan("weighted", 0, 0) }, "fallback only": func() { plan("primary-fallback", 0, 1) }} {
+		set()
+		if change = changeByID(t, load(t, store, Request{}), "run:run-n/control"); change.Outcome != OutcomeNotKnown || change.Standing != StandingNotServing {
+			t.Fatalf("%s: %+v", name, change)
+		}
+	}
+	plan("primary-fallback", 0, 0)
+	rollout.DeploymentDeleted = true
+	store.rollouts["rev-start"] = rollout
+	if change = changeByID(t, load(t, store, Request{}), "run:run-n/control"); change.Outcome != OutcomeNotKnown || change.Standing != StandingNotServing {
+		t.Fatalf("deleted deployment still bound = %+v", change)
 	}
 }
 
@@ -688,7 +857,7 @@ func TestWordingRules(t *testing.T) {
 	words = append(words, refusedWithoutCode, Text(load(t, overnight(t), Request{})))
 	banned := regexp.MustCompile(`(?i)recipe search|best setup|cheapest|beats|\bwe\b|\bour\b|one machine|take turns|saving`)
 	for _, text := range words {
-		if found := banned.FindString(text); found != "" && !strings.Contains(text, "Cost and savings: open a change's run report") {
+		if found := banned.FindString(text); found != "" && !strings.Contains(text, "Cost and savings: this report computes none") {
 			t.Fatalf("%q uses %q", text, found)
 		}
 	}

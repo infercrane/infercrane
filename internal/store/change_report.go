@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 )
 
 // The change report (internal/changereport) reads what was already recorded
@@ -18,6 +21,11 @@ var rolloutEventTypes = []string{domain.RolloutEventPromoted, domain.RolloutEven
 // undoEventTypes are the rollout decisions that take a revision out of
 // service.
 var undoEventTypes = []string{domain.RolloutEventRolledBack, domain.RolloutEventAutoRolledBack}
+
+// maxUndoEvents bounds the rollbacks one read attaches to a batch of
+// revisions. A batch that holds more fails the read: a report is never built
+// from part of them.
+const maxUndoEvents = 5000
 
 func changeReportLimit(limit int) int {
 	if limit < 1 || limit > 1000 {
@@ -173,31 +181,32 @@ func (s *Store) RevisionRollouts(ctx context.Context, tenant string, revisionIDs
 }
 
 func (s *Store) revisionRolloutRevisions(ctx context.Context, tenant string, ids []string, out map[string]domain.RevisionRollout) error {
-	rows, err := s.QueryContext(ctx, `SELECT `+revisionColumns+`,d.name FROM deployment_revisions r JOIN deployments d ON d.id=r.deployment_id WHERE d.tenant_id=? AND r.id=ANY(?)`, tenant, ids)
+	rows, err := s.QueryContext(ctx, `SELECT `+revisionColumns+`,d.name,d.desired_state='deleted' FROM deployment_revisions r JOIN deployments d ON d.id=r.deployment_id WHERE d.tenant_id=? AND r.id=ANY(?)`, tenant, ids)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var name string
-		revision, scanErr := scanRevision(appendScan{rows, &name})
+		var deleted bool
+		revision, scanErr := scanRevision(appendScan{rows, []any{&name, &deleted}})
 		if scanErr != nil {
 			return scanErr
 		}
-		out[revision.ID] = domain.RevisionRollout{DeploymentName: name, Revision: revision}
+		out[revision.ID] = domain.RevisionRollout{DeploymentName: name, DeploymentDeleted: deleted, Revision: revision}
 	}
 	return rows.Err()
 }
 
-// appendScan scans one more trailing column than its scanner's caller asks
-// for, so a row reader can be reused with an extra selected column.
+// appendScan scans more trailing columns than its scanner's caller asks for,
+// so a row reader can be reused with extra selected columns.
 type appendScan struct {
 	row   revisionScanner
-	extra any
+	extra []any
 }
 
 func (a appendScan) Scan(destinations ...any) error {
-	return a.row.Scan(append(destinations, a.extra)...)
+	return a.row.Scan(append(destinations, a.extra...)...)
 }
 
 func (s *Store) revisionRolloutEvaluations(ctx context.Context, tenant string, ids []string, out map[string]domain.RevisionRollout) error {
@@ -245,18 +254,25 @@ func (s *Store) revisionRolloutMonitors(ctx context.Context, tenant string, ids 
 // revisionRolloutUndone attaches, to each revision that no longer serves, the
 // latest rollback that took it out of service after it was last activated.
 func (s *Store) revisionRolloutUndone(ctx context.Context, tenant string, out map[string]domain.RevisionRollout) error {
-	var deployments []string
+	var deployments, revisions []string
 	seen := map[string]bool{}
-	for _, rollout := range out {
-		if id := rollout.Revision.DeploymentID; rollout.Revision.Status != "active" && !seen[id] {
-			seen[id] = true
-			deployments = append(deployments, id)
+	for id, rollout := range out {
+		if rollout.Revision.Status == "active" {
+			continue
+		}
+		revisions = append(revisions, id)
+		if deployment := rollout.Revision.DeploymentID; !seen[deployment] {
+			seen[deployment] = true
+			deployments = append(deployments, deployment)
 		}
 	}
-	if len(deployments) == 0 {
+	if len(revisions) == 0 {
 		return nil
 	}
-	rows, err := s.QueryContext(ctx, `SELECT e.id,e.deployment_id,d.name,e.event_type,e.payload_json::text,e.created_at FROM deployment_events e JOIN deployments d ON d.id=e.deployment_id WHERE d.tenant_id=? AND e.deployment_id=ANY(?) AND e.event_type=ANY(?) ORDER BY e.created_at DESC,e.id DESC LIMIT ?`, tenant, deployments, undoEventTypes, maxEvidenceIDs)
+	// Only the rollbacks that name one of these revisions as the one taken
+	// out of service are read, so a deployment's long history cannot crowd
+	// them out.
+	rows, err := s.QueryContext(ctx, `SELECT e.id,e.deployment_id,d.name,e.event_type,e.payload_json::text,e.created_at FROM deployment_events e JOIN deployments d ON d.id=e.deployment_id WHERE d.tenant_id=? AND e.deployment_id=ANY(?) AND e.event_type=ANY(?) AND (e.payload_json->>'previous_revision_id'=ANY(?) OR e.payload_json->>'failed_revision_id'=ANY(?)) ORDER BY e.created_at DESC,e.id DESC LIMIT ?`, tenant, deployments, undoEventTypes, revisions, revisions, maxUndoEvents+1)
 	if err != nil {
 		return err
 	}
@@ -264,6 +280,9 @@ func (s *Store) revisionRolloutUndone(ctx context.Context, tenant string, out ma
 	events, err := scanRolloutEvents(rows)
 	if err != nil {
 		return err
+	}
+	if len(events) > maxUndoEvents {
+		return fmt.Errorf("more than %d rollbacks are recorded for one batch of revisions", maxUndoEvents)
 	}
 	for index := range events {
 		event := events[index]
@@ -278,4 +297,39 @@ func (s *Store) revisionRolloutUndone(ctx context.Context, tenant string, out ma
 		out[event.RevisionID] = rollout
 	}
 	return nil
+}
+
+// OptimizationActivations returns the rollouts started for setups of the
+// tenant's given optimization runs, newest first: each operation that
+// activates a setup, with its status and error code. RequestJSON names the
+// setup (optimizationcampaign.ActivateRequest).
+func (s *Store) OptimizationActivations(ctx context.Context, tenant string, campaignIDs []string) ([]domain.Operation, error) {
+	if tenant == "" {
+		tenant = "global"
+	}
+	unique, err := evidenceIDs(campaignIDs, "optimization run")
+	if err != nil || len(unique) == 0 {
+		return nil, err
+	}
+	rows, err := s.QueryContext(ctx, `SELECT id,resource_name,status,COALESCE(error_code,''),request_json::text,created_at,updated_at,completed_at FROM operations WHERE tenant_id=? AND kind=? AND resource_type='optimization_campaign' AND resource_name=ANY(?) ORDER BY created_at DESC,id DESC LIMIT ?`, tenant, optimizationcampaign.ActivateKind, unique, maxEvidenceIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Operation
+	for rows.Next() {
+		operation := domain.Operation{TenantID: tenant, Kind: optimizationcampaign.ActivateKind, ResourceType: "optimization_campaign"}
+		var created, updated string
+		var completed sql.NullTime
+		if err = rows.Scan(&operation.ID, &operation.ResourceName, &operation.Status, &operation.ErrorCode, &operation.RequestJSON, &created, &updated, &completed); err != nil {
+			return nil, err
+		}
+		operation.CreatedAt, operation.UpdatedAt = parseTime(created), parseTime(updated)
+		if completed.Valid {
+			stamp := completed.Time.UTC()
+			operation.CompletedAt = &stamp
+		}
+		out = append(out, operation)
+	}
+	return out, rows.Err()
 }

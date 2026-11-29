@@ -17,17 +17,19 @@ var outcomeWords = map[string]string{
 }
 
 var standingWords = map[string]string{
-	StandingServing:         "Serving",
-	StandingWatching:        "Serving; Release Guard's watch window is open",
-	StandingReplaced:        "Served until a later rollout replaced it",
-	StandingRolledOut:       "Rolled out; what serves now is not read by this report",
-	StandingWaiting:         "Waiting for you to roll it out",
-	StandingApprovalEnded:   "The run's approval ended before a rollout",
-	StandingRunCancelled:    "The run was cancelled before a rollout",
-	StandingReleased:        "Its server was removed without a rollout",
-	StandingRolledBack:      "Rolled back",
-	StandingRollbackPending: "Rejected after rollout; no rollback recorded yet",
-	StandingNotServing:      "Takes no traffic on the endpoint now",
+	StandingServing:           "Serving",
+	StandingWatching:          "Serving; Release Guard's watch window is open",
+	StandingReplaced:          "Served until a later rollout replaced it",
+	StandingRolledOut:         "Rolled out; what serves now is not read by this report",
+	StandingDeploymentDeleted: "Served until its deployment was deleted",
+	StandingRollingOut:        "A rollout was started and has not finished",
+	StandingWaiting:           "Waiting for you to roll it out",
+	StandingApprovalEnded:     "The run's approval ended before a rollout",
+	StandingRunCancelled:      "The run was cancelled before a rollout",
+	StandingReleased:          "Its server was removed without a rollout",
+	StandingRolledBack:        "Rolled back",
+	StandingRollbackPending:   "Rejected after rollout; no rollback recorded yet",
+	StandingNotServing:        "The endpoint sends it no traffic now",
 }
 
 var triggerWords = map[string]string{

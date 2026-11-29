@@ -33,6 +33,11 @@ Refused (2)
 The report reads what is already recorded. It measures nothing, judges nothing again, and holds no
 number that a run report does not already hold. It is read-only and needs only read access.
 
+A run that improves an endpoint compares its setups with the endpoint's current setup, which is not
+a change and is not listed. A run that starts a new endpoint, or moves one to another model, has no
+current setup of its own, so every setup it measured is listed, the one the others were compared
+with too.
+
 ## The four outcomes
 
 | Outcome | What it means |
@@ -45,8 +50,9 @@ number that a run report does not already hold. It is read-only and needs only r
 Setups still being measured are listed apart and counted in none of the four.
 
 Missing evidence never reads kept. A setup the run chose whose measurement record cannot be read is
-**not known**. So is a rollout with no readable Release Guard evaluation, and a rolled-out setup
-whose rollout record is gone.
+**not known**. So is a rollout with no readable Release Guard evaluation, a rolled-out setup whose
+rollout record is gone, and a setup whose rollout was started and failed on an endpoint this report
+cannot read.
 
 A migration setup reads kept or passed only when the signed verdict recorded for its run and
 revision says `PASS`. A `BLOCK` verdict reads refused. Any other verdict, or none, reads not known,
@@ -58,21 +64,27 @@ Every outcome is what the records say when you read the report, not what they sa
 the window. `standing_as_of` holds that moment.
 
 A change rolled out inside the window and rolled back after it reads **refused**, standing
-`rolled_back`, with the rollback's date. This matters because an optimization run keeps recording
-its setup as rolled out after Release Guard's watch rolls the revision back. The report reads the
-rollout records too, so that change never reads kept.
+`rolled_back`, with the rollback's date.
+
+For a run that improves a deployment, the report reads the rollout from the deployment's own
+records, not from the run. The run records its setup as rolled out only after Release Guard's watch
+has ended, and it records that whether the watch accepted the revision or rolled it back. Read from
+the run alone, a watched rollout would look like a setup still waiting, and a rolled-back one would
+look kept. Read from the revision, its watch and its rollback, each reads as what it is.
 
 | Standing | Meaning |
 |---|---|
 | `serving` | It is the revision that serves, or it takes traffic on its endpoint. |
 | `watching` | It serves, and Release Guard's watch window is still open. |
 | `replaced` | It served until a later rollout replaced it. |
+| `deployment_deleted` | It served until its deployment was deleted. |
 | `rolled_out` | The run recorded the rollout after the watch window passed. What serves now is not read here (endpoints an InferCrane agent serves). |
+| `rolling_out` | It passed, and a rollout was started that has not finished. |
 | `waiting_for_rollout` | It passed and waits for you to roll it out. |
 | `approval_ended`, `run_cancelled`, `released` | It passed, and its server was removed without a rollout. |
 | `rolled_back` | It was rolled out and then rolled back, by Release Guard or by a person. |
 | `rollback_pending` | Release Guard rejected it after the rollout, and no rollback is recorded yet. |
-| `not_serving` | The run recorded a rollout, and the setup takes no traffic on its endpoint now. The outcome is not known. |
+| `not_serving` | The run recorded a rollout, and its endpoint sends the setup no traffic now. The outcome is not known. |
 
 ## Measured numbers come with their caveats
 
@@ -89,10 +101,12 @@ alone:
 - When the run report holds no comparison, the numbers are null and `not_comparable` says why.
 - `caveats` says all of this in plain words. Show them wherever you show the numbers.
 
-The report states no cost and no saving. Open a change's run report for those:
-[`infercrane optimize report RUN_ID`](/features/optimization), which applies the pricing rules. On a
-control plane that sells managed compute, a Release Guard reason that would state InferCrane's rate
-keeps its code and says the comparison is not shown.
+The report computes no cost and no saving. Open a change's run report for those:
+[`infercrane optimize report RUN_ID`](/features/optimization), which applies the pricing rules.
+
+A Release Guard reason appears as it was recorded. On a control plane you host yourself, a cost
+reason can therefore name your own recorded prices. On a control plane that sells managed compute, a
+reason that would state InferCrane's rate keeps its code and says the comparison is not shown.
 
 ## Choose the window
 
@@ -172,7 +186,8 @@ with it, word for word: the run report's reason, a rollback's reason, Release Gu
 | Why a run was tried | The run's proposal (upgrade, migration) and its recorded Stay optimized origin. |
 | A migration setup's verdict | The run's signed [migration verdicts](/features/migration). |
 | Rollout, rejection, rollback | The deployment's revisions and rollout events, the latest [Release Guard](/features/release-guard) evaluation of the revision, and Release Guard's watch after the rollout. |
-| Whether a setup on a new or migrated endpoint takes traffic | The endpoint's active plan. |
+| A rollout that was started and has not finished, or failed | The operation that rolls the setup out. |
+| Whether a setup on a new or migrated endpoint takes traffic | The endpoint's active plan: a binding with weight, or the first-priority binding of a primary-fallback plan. A fallback is not serving. |
 
 ## What it does not cover
 
@@ -184,7 +199,7 @@ The response lists these under `not_covered`, so the report never reads as compl
 - Custom kernels switched off after an engine change.
 - Deployment revisions still waiting for Release Guard outside an optimization run.
 - What serves now on an endpoint an InferCrane agent serves, after a rollout the run recorded.
-- Cost and savings.
+- Cost and savings: the report computes none.
 
 The report is not signed. Each setup links to its run report, which is.
 

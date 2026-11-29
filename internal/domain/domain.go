@@ -1065,10 +1065,13 @@ type RolloutEvent struct {
 // exists.
 type RevisionRollout struct {
 	DeploymentName string
-	Revision       DeploymentRevision
-	Evaluation     *ReleaseGuardEvaluation
-	Monitor        *ReleaseGuardMonitor
-	Undone         *RolloutEvent
+	// DeploymentDeleted is true once the deployment was asked to be deleted;
+	// its revision rows keep the state they had.
+	DeploymentDeleted bool
+	Revision          DeploymentRevision
+	Evaluation        *ReleaseGuardEvaluation
+	Monitor           *ReleaseGuardMonitor
+	Undone            *RolloutEvent
 }
 
 type RouterGeneration struct {

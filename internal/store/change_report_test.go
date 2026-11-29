@@ -135,7 +135,7 @@ func TestChangeReportReadsRecordedRolloutsAndRuns(t *testing.T) {
 	if undone := rollouts[promoted.ID]; undone.Revision.Status != "superseded" || undone.Undone == nil || undone.Undone.Type != domain.RolloutEventRolledBack || undone.DeploymentName != "support-bot" || undone.Revision.ActivatedAt == nil {
 		t.Fatalf("rolled-back revision = %+v", undone)
 	}
-	if restored := rollouts[first]; restored.Revision.Status != "active" || restored.Undone != nil {
+	if restored := rollouts[first]; restored.Revision.Status != "active" || restored.Undone != nil || restored.DeploymentDeleted {
 		t.Fatalf("restored revision = %+v", restored)
 	}
 	if refused := rollouts[rejected.ID]; refused.Revision.Status != "rejected" || refused.Revision.Reason != "readiness failed" || refused.Undone != nil {
@@ -162,6 +162,19 @@ func TestChangeReportReadsRecordedRolloutsAndRuns(t *testing.T) {
 		t.Fatalf("another tenant read runs by revision: %v, %v", ids, err)
 	}
 
+	// A rollout started for a setup is read with its status, by tenant.
+	activate, _ := json.Marshal(optimizationcampaign.ActivateRequest{TenantID: "global", CampaignID: campaign.ID, CandidateID: challenger, Actor: "operator"})
+	if _, _, err = s.EnqueueOperation(ctx, domain.Operation{TenantID: "global", Kind: optimizationcampaign.ActivateKind, ResourceType: "optimization_campaign", ResourceName: campaign.ID, IdempotencyKey: "optimization-activate:" + campaign.ID + ":" + challenger, RequestJSON: string(activate), MaxAttempts: 3}); err != nil {
+		t.Fatal(err)
+	}
+	activations, err := s.OptimizationActivations(ctx, "global", []string{campaign.ID, "missing"})
+	if err != nil || len(activations) != 1 || activations[0].ResourceName != campaign.ID || activations[0].Status == "" || !strings.Contains(activations[0].RequestJSON, challenger) {
+		t.Fatalf("activations = %+v, %v", activations, err)
+	}
+	if activations, err = s.OptimizationActivations(ctx, "tenant-b", []string{campaign.ID}); err != nil || len(activations) != 0 {
+		t.Fatalf("another tenant read activations: %+v, %v", activations, err)
+	}
+
 	report, err := changereport.Load(ctx, s, "global", changereport.Request{}, changereport.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +183,8 @@ func TestChangeReportReadsRecordedRolloutsAndRuns(t *testing.T) {
 	for _, change := range report.Changes {
 		outcomes[change.ID] = change
 	}
-	if len(outcomes) != 3 || report.Summary.Refused != 3 || report.Summary.Kept != 0 {
+	// The run starts a new endpoint, so its starting setup is a change too.
+	if len(outcomes) != 4 || report.Summary.Refused != 4 || report.Summary.Kept != 0 {
 		t.Fatalf("changes = %+v, summary = %+v", report.Changes, report.Summary)
 	}
 	undone := outcomes["rollout:support-bot/"+promoted.ID]
@@ -186,5 +200,14 @@ func TestChangeReportReadsRecordedRolloutsAndRuns(t *testing.T) {
 	other, err := changereport.Load(ctx, s, "tenant-b", changereport.Request{}, changereport.Options{})
 	if err != nil || other.Summary.Tried != 0 {
 		t.Fatalf("another tenant's report = %+v, %v", other.Summary, err)
+	}
+
+	// A deleted deployment's revision keeps its state; the read says the
+	// deployment is gone.
+	if err = s.DeleteDeploymentForTenant(ctx, "global", "support-bot"); err != nil {
+		t.Fatal(err)
+	}
+	if rollouts, err = s.RevisionRollouts(ctx, "global", []string{first}); err != nil || !rollouts[first].DeploymentDeleted || rollouts[first].Revision.Status != "active" {
+		t.Fatalf("revision of a deleted deployment = %+v, %v", rollouts[first], err)
 	}
 }

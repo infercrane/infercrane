@@ -51,6 +51,11 @@ const (
 	// StandingRolledOut: the run recorded the rollout after Release Guard's
 	// watch window passed; what serves now is not read by this report.
 	StandingRolledOut = "rolled_out"
+	// StandingDeploymentDeleted: it served until its deployment was deleted.
+	StandingDeploymentDeleted = "deployment_deleted"
+	// StandingRollingOut: it passed, and a rollout was started that has not
+	// finished.
+	StandingRollingOut = "rolling_out"
 	// StandingWaiting: it passed and waits for someone to roll it out.
 	StandingWaiting = "waiting_for_rollout"
 	// StandingApprovalEnded: it passed, and the run's approval ended before
@@ -279,5 +284,5 @@ var NotCovered = []string{
 	"Custom kernels switched off after an engine change.",
 	"Deployment revisions still waiting for Release Guard outside an optimization run.",
 	"What serves now on an endpoint an InferCrane agent serves, after a rollout the run recorded.",
-	"Cost and savings: open a change's run report for them.",
+	"Cost and savings: this report computes none; open a change's run report for them.",
 }

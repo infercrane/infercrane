@@ -30,6 +30,10 @@ type Records struct {
 	Rollouts map[string]domain.RevisionRollout
 	// Endpoints holds, by endpoint name, which deployments take traffic now.
 	Endpoints map[string]EndpointRecord
+	// Activations holds, by setup ID, the latest rollout started for a run's
+	// setup. A run records its setup as rolled out only once that rollout
+	// finished, so until then this is what says one is under way.
+	Activations map[string]Activation
 	// ManagedCompute says the control plane sells managed compute, so a
 	// Release Guard reason that would state InferCrane's rate is withheld
 	// (pricewithheld.GuardEvaluation).
@@ -52,11 +56,29 @@ type RunRecords struct {
 }
 
 // EndpointRecord is what an endpoint serves when the report is read: the
-// deployments bound in its active plan. Found is false when the endpoint no
-// longer exists.
+// deployments its active plan sends traffic to. Found is false when the
+// endpoint no longer exists.
 type EndpointRecord struct {
 	Found   bool
 	Serving map[string]bool
+}
+
+// Activation is a rollout started for one setup of a run: the operation's
+// recorded status and, when it failed, its error code.
+type Activation struct {
+	Status, ErrorCode string
+}
+
+// finished reports whether the rollout's operation ended, and whether it
+// ended without success.
+func (a Activation) finished() (ended, failed bool) {
+	switch a.Status {
+	case "succeeded":
+		return true, false
+	case "failed", "cancelled":
+		return true, true
+	}
+	return false, false
 }
 
 // Assemble builds the report from what was recorded. It does no I/O.
@@ -234,18 +256,25 @@ func runChanges(run RunRecords, records Records, claimed map[string]bool) ([]Cha
 	}
 	var changes []Change
 	var pending []Pending
+	evolves := campaign.Intent == optimizationcampaign.IntentEvolveEndpoint
 	for _, result := range run.Report.Candidates {
-		if result.Role == "baseline" || result.Role == "baseline_kept" {
-			continue
-		}
 		candidate, found := rows[result.ID]
 		if !found {
 			continue
 		}
-		// A rollout decision on the revision this setup was rolled out as is
-		// part of this setup, whatever state the setup is in.
-		if campaign.Intent == optimizationcampaign.IntentEvolveEndpoint && campaign.TargetDeployment != "" && candidate.RevisionID != "" {
+		// Every setup of a run that improves a deployment, the current setup
+		// too, is measured as a revision of that deployment. A rollout
+		// decision on one, such as its removal at cleanup, belongs to the run
+		// and is never a rollout of its own.
+		if evolves && campaign.TargetDeployment != "" && candidate.RevisionID != "" {
 			claimed[candidate.RevisionID] = true
+		}
+		// The current setup of an endpoint is not a change to it. A run that
+		// starts a new endpoint, or moves one to another model, has no
+		// current setup among its own: each of its setups is one.
+		baseline := result.Role == "baseline" || result.Role == "baseline_kept"
+		if baseline && evolves {
+			continue
 		}
 		if neverStarted(result.State, candidate) {
 			continue
@@ -265,7 +294,7 @@ func runChanges(run RunRecords, records Records, claimed map[string]bool) ([]Cha
 		}
 		change := Change{
 			ID: id, Kind: KindSetup, Model: campaign.ModelIdentity, Endpoint: setupEndpoint, Label: result.Label, Run: &meta,
-			Measured: measured(result, run.Report, candidate), Answers: answers(result), Evidence: runEvidence(campaign, candidate, run),
+			Measured: measured(result, run.Report, candidate, baseline), Answers: answers(result), Evidence: runEvidence(campaign, candidate, run),
 		}
 		decideSetup(&change, run, result, candidate, migration, setupEndpoint, records)
 		change.OutcomeText, change.StandingText = outcomeWords[change.Outcome], standingWords[change.Standing]
@@ -275,12 +304,21 @@ func runChanges(run RunRecords, records Records, claimed map[string]bool) ([]Cha
 }
 
 // decideSetup sets a setup's outcome, standing, reason, and moments from its
-// recorded decision.
+// recorded decision and from what is recorded about its rollout.
 func decideSetup(change *Change, run RunRecords, result optimizationreport.CandidateResult, candidate domain.OptimizationCandidateRun, migration bool, endpoint string, records Records) {
 	campaign := run.Campaign
 	history := stateTimes(candidate.StateEnteredAtJSON)
 	state := settledState(result.State, history)
-	chosen := result.Role == "winner"
+	// A run that improves a deployment rolls its setup out as a revision of
+	// that deployment, and records the setup as rolled out only after
+	// Release Guard's watch ended, whichever way it ended. The revision's
+	// own records say sooner, and say more: that it serves, that it is being
+	// watched, that it was rolled back.
+	onDeployment := campaign.Intent == optimizationcampaign.IntentEvolveEndpoint && campaign.TargetDeployment != "" && campaign.AgentID == ""
+	facts, haveFacts := records.Rollouts[candidate.RevisionID]
+	haveFacts = haveFacts && candidate.RevisionID != ""
+	wentLive := onDeployment && haveFacts && promoted(facts)
+	chosen := result.Role == "winner" || result.Role == "baseline_kept" || wentLive
 	switch state {
 	case optimizationcampaign.CandidateQualified, optimizationcampaign.CandidateGuardPassed, optimizationcampaign.CandidatePromoted, optimizationcampaign.CandidateObserved:
 		chosen = true
@@ -318,59 +356,91 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 			return
 		}
 	}
-	rolledOut := false
+	recordedRollout := false
 	for _, entered := range []string{optimizationcampaign.CandidatePromoted, optimizationcampaign.CandidateObserved} {
 		if _, found := history[entered]; found || result.State == entered {
-			rolledOut = true
+			recordedRollout = true
 		}
 	}
-	if !rolledOut {
-		change.Outcome, change.Reason = OutcomeProvenNotRolledOut, Reason{Code: "proof_passed", Text: "It passed its Proof and was not rolled out."}
+	switch {
+	case wentLive:
+		applyRevision(change, facts, records.ManagedCompute)
+		if change.RolledOutAt = facts.Revision.ActivatedAt; change.RolledOutAt == nil {
+			change.RolledOutAt = moment(history, optimizationcampaign.CandidatePromoted, optimizationcampaign.CandidateObserved)
+		}
+		if change.UndoneAt == nil {
+			change.DecidedAt = change.RolledOutAt
+		}
+		return
+	case recordedRollout && onDeployment:
+		change.Outcome, change.Reason = OutcomeNotKnown, Reason{Code: "rollout_record_missing", Text: "The run recorded a rollout, and no record shows the revision was rolled out, so whether it serves is not known."}
+		return
+	case recordedRollout:
+		change.RolledOutAt = moment(history, optimizationcampaign.CandidatePromoted, optimizationcampaign.CandidateObserved)
+		change.DecidedAt = change.RolledOutAt
+		if campaign.AgentID != "" {
+			change.Outcome, change.Standing = OutcomeKept, StandingRolledOut
+			change.Reason = Reason{Code: "rolled_out", Text: "It passed its Proof and was rolled out; Release Guard's watch window passed."}
+			return
+		}
+		record := records.Endpoints[endpoint]
 		switch {
-		case result.State == optimizationcampaign.CandidateQualified || result.State == optimizationcampaign.CandidateGuardPassed:
-			change.Standing = StandingWaiting
-		case result.FailureCode == "approval_expired_before_activation":
-			change.Standing = StandingApprovalEnded
-		case campaign.CancelRequested || result.FailureCode == "execution_cancelled":
-			change.Standing = StandingRunCancelled
+		case !haveFacts || endpoint == "":
+			change.Outcome, change.Reason = OutcomeNotKnown, Reason{Code: "rollout_record_missing", Text: "The run recorded a rollout, and the setup's deployment record could not be read, so whether it still serves is not known."}
+		case !record.Found || !record.Serving[facts.Revision.DeploymentID] || facts.DeploymentDeleted:
+			change.Outcome, change.Standing = OutcomeNotKnown, StandingNotServing
+			change.Reason = Reason{Code: "not_serving", Text: "It passed its Proof and was rolled out, and the endpoint sends it no traffic now. This report does not read why."}
+		case facts.Revision.Status != "active":
+			change.Outcome, change.Standing = OutcomeKept, StandingReplaced
+			change.Reason = Reason{Code: "rolled_out_then_replaced", Text: "It passed its Proof and was rolled out, and served until a later rollout replaced it."}
 		default:
-			change.Standing = StandingReleased
+			change.Outcome, change.Standing = OutcomeKept, StandingServing
+			change.Reason = Reason{Code: "rolled_out", Text: "It passed its Proof and was rolled out; the endpoint sends it traffic."}
 		}
 		return
 	}
-	change.RolledOutAt = moment(history, optimizationcampaign.CandidatePromoted, optimizationcampaign.CandidateObserved)
-	change.DecidedAt = change.RolledOutAt
-	switch {
-	case campaign.AgentID != "":
-		change.Outcome, change.Standing = OutcomeKept, StandingRolledOut
-		change.Reason = Reason{Code: "rolled_out", Text: "It passed its Proof and was rolled out; Release Guard's watch window passed."}
-	case campaign.Intent == optimizationcampaign.IntentEvolveEndpoint && campaign.TargetDeployment != "":
-		facts, found := records.Rollouts[candidate.RevisionID]
-		if candidate.RevisionID == "" || !found {
-			change.Outcome, change.Reason = OutcomeNotKnown, Reason{Code: "rollout_record_missing", Text: "The run recorded a rollout, and the revision's rollout record could not be read, so whether it still serves is not known."}
+	// Not rolled out, by every record. A rollout may still have been started.
+	if activation, started := records.Activations[candidate.ID]; started {
+		ended, failed := activation.finished()
+		switch {
+		case !ended, !failed:
+			// Started, or finished a moment ago with the run's own record
+			// still to follow.
+			change.Outcome, change.Standing = OutcomeProvenNotRolledOut, StandingRollingOut
+			change.Reason = Reason{Code: "rollout_started", Text: "It passed its Proof. A rollout was started and has not finished."}
+			return
+		case !onDeployment:
+			// What a failed rollout left behind on an endpoint is not read here.
+			change.Outcome = OutcomeNotKnown
+			change.Reason = Reason{Code: "rollout_failed", Text: "It passed its Proof. A rollout was started and did not finish, so whether it serves is not known."}
+			if activation.ErrorCode != "" {
+				change.Reason.Detail = []string{"Recorded reason: " + codeWords(activation.ErrorCode) + "."}
+			}
 			return
 		}
-		applyRevision(change, facts, records.ManagedCompute)
-		if change.RolledOutAt == nil {
-			change.RolledOutAt = facts.Revision.ActivatedAt
-		}
-		if change.Outcome == OutcomeKept || change.DecidedAt == nil {
-			change.DecidedAt = change.RolledOutAt
-		}
-	default:
-		facts, found := records.Rollouts[candidate.RevisionID]
-		record := records.Endpoints[endpoint]
-		switch {
-		case candidate.RevisionID == "" || !found || endpoint == "":
-			change.Outcome, change.Reason = OutcomeNotKnown, Reason{Code: "rollout_record_missing", Text: "The run recorded a rollout, and the setup's deployment record could not be read, so whether it still serves is not known."}
-		case record.Found && record.Serving[facts.Revision.DeploymentID]:
-			change.Outcome, change.Standing = OutcomeKept, StandingServing
-			change.Reason = Reason{Code: "rolled_out", Text: "It passed its Proof and was rolled out; it takes traffic on the endpoint."}
-		default:
-			change.Outcome, change.Standing = OutcomeNotKnown, StandingNotServing
-			change.Reason = Reason{Code: "not_serving", Text: "It passed its Proof and was rolled out, and it takes no traffic on the endpoint now. This report does not read why."}
-		}
 	}
+	change.Outcome, change.Reason = OutcomeProvenNotRolledOut, Reason{Code: "proof_passed", Text: "It passed its Proof and was not rolled out."}
+	switch {
+	case result.State == optimizationcampaign.CandidateQualified || result.State == optimizationcampaign.CandidateGuardPassed:
+		change.Standing = StandingWaiting
+	case result.FailureCode == "approval_expired_before_activation":
+		change.Standing = StandingApprovalEnded
+	case campaign.CancelRequested || result.FailureCode == "execution_cancelled":
+		change.Standing = StandingRunCancelled
+	default:
+		change.Standing = StandingReleased
+	}
+}
+
+// promoted reports whether a revision's records show it was rolled out: it
+// serves or served, or Release Guard watched it, or a rollback took it out
+// of service.
+func promoted(facts domain.RevisionRollout) bool {
+	switch facts.Revision.Status {
+	case "active", "superseded":
+		return true
+	}
+	return facts.Revision.ActivatedAt != nil || facts.Monitor != nil || facts.Undone != nil
 }
 
 // migrationVerdict applies the migration rule: only the signed verdict
@@ -412,7 +482,7 @@ func migrationVerdict(run RunRecords, result optimizationreport.CandidateResult,
 
 // applyRevision sets a change's outcome, standing, reason, and moments from
 // what is recorded about the revision it was rolled out as. It is called
-// only for a revision that was promoted.
+// only for a revision whose records show a rollout.
 func applyRevision(change *Change, facts domain.RevisionRollout, managed bool) {
 	revision := facts.Revision
 	rollout := &Rollout{Deployment: facts.DeploymentName, RevisionID: revision.ID, RevisionNumber: revision.Number}
@@ -425,6 +495,7 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool) {
 	}
 	watch := ""
 	var watchReasons []string
+	var watched *time.Time
 	if monitor := facts.Monitor; monitor != nil {
 		watch, rollout.Watch = monitor.Status, monitor.Status
 		metrics := ""
@@ -432,21 +503,27 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool) {
 			metrics = facts.Evaluation.MetricsJSON
 		}
 		watchReasons = guardMessages(managed, metrics, monitor.Reason)
+		if !monitor.UpdatedAt.IsZero() {
+			stamp := monitor.UpdatedAt.UTC()
+			watched = &stamp
+		}
 	}
 	change.Evidence = appendEvidence(change.Evidence, Evidence{Kind: "deployment_revision", ID: revision.ID, Href: "/api/v1/deployments/" + facts.DeploymentName + "/revisions"})
+	// A watch that rolled the revision back before it was last put into
+	// service is history: someone restored the revision afterwards.
+	rolledBackByWatch := watch == "rolled_back" && (revision.ActivatedAt == nil || watched == nil || !watched.Before(*revision.ActivatedAt))
+	serves := revision.Status == "active" && !facts.DeploymentDeleted
 	switch {
-	case facts.Undone != nil && facts.Undone.Type == domain.RolloutEventAutoRolledBack, watch == "rolled_back":
+	case facts.Undone != nil && facts.Undone.Type == domain.RolloutEventAutoRolledBack, facts.Undone == nil && revision.Status != "active" && rolledBackByWatch:
 		change.Outcome, change.Standing = OutcomeRefused, StandingRolledBack
 		change.Reason = Reason{Code: "release_guard_rolled_back", Text: "It was rolled out, and Release Guard rolled it back.", Detail: watchReasons}
+		change.UndoneAt = watched
 		if facts.Undone != nil {
 			stamp := facts.Undone.CreatedAt.UTC()
 			change.UndoneAt = &stamp
 			if recorded := strings.TrimSpace(facts.Undone.Reason); recorded != "" {
 				change.Reason.Detail = append([]string{"Recorded reason: " + sentence(recorded)}, change.Reason.Detail...)
 			}
-		} else if facts.Monitor != nil && !facts.Monitor.UpdatedAt.IsZero() {
-			stamp := facts.Monitor.UpdatedAt.UTC()
-			change.UndoneAt = &stamp
 		}
 		change.DecidedAt = change.UndoneAt
 	case facts.Undone != nil:
@@ -456,25 +533,33 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool) {
 		if recorded := strings.TrimSpace(facts.Undone.Reason); recorded != "" {
 			change.Reason.Detail = []string{"Recorded reason: " + sentence(recorded)}
 		}
-	case watch == "failed":
+	case serves && watch == "failed":
 		change.Outcome, change.Standing = OutcomeRefused, StandingRollbackPending
 		change.Reason = Reason{Code: "release_guard_rejected_after_rollout", Text: "It was rolled out, and Release Guard rejected it during the watch window. No rollback is recorded yet.", Detail: watchReasons}
-		if !facts.Monitor.UpdatedAt.IsZero() {
-			stamp := facts.Monitor.UpdatedAt.UTC()
-			change.UndoneAt, change.DecidedAt = &stamp, &stamp
-		}
-	case revision.Status == "active" && watch == "observing":
+		change.UndoneAt, change.DecidedAt = watched, watched
+	case facts.Evaluation == nil:
+		// A rollout requires Release Guard's acceptance. Without the
+		// evaluation, what it accepted cannot be read.
+		change.Outcome = OutcomeNotKnown
+		change.Reason = Reason{Code: "release_guard_evaluation_missing", Text: "It was rolled out, and no Release Guard evaluation of it could be read."}
+	case serves && watch == "observing":
 		change.Outcome, change.Standing = OutcomeKept, StandingWatching
 		change.Reason = Reason{Code: "rolled_out", Text: "It was rolled out and serves. Release Guard's watch window is still open.", Detail: guardReasons}
-	case revision.Status == "active":
+	case serves:
 		change.Outcome, change.Standing = OutcomeKept, StandingServing
 		change.Reason = Reason{Code: "rolled_out", Text: "It was rolled out and serves.", Detail: guardReasons}
+		if watch == "rolled_back" {
+			change.Reason.Detail = append([]string{"Release Guard rolled it back once, and it was put back into service afterwards."}, change.Reason.Detail...)
+		}
+	case revision.Status == "active":
+		change.Outcome, change.Standing = OutcomeKept, StandingDeploymentDeleted
+		change.Reason = Reason{Code: "rolled_out_then_deployment_deleted", Text: "It was rolled out and served until its deployment was deleted.", Detail: guardReasons}
 	case revision.Status == "superseded":
 		change.Outcome, change.Standing = OutcomeKept, StandingReplaced
 		change.Reason = Reason{Code: "rolled_out_then_replaced", Text: "It was rolled out and served until a later rollout replaced it.", Detail: guardReasons}
 	default:
 		change.Outcome = OutcomeNotKnown
-		change.Reason = Reason{Code: "revision_state_" + revision.Status, Text: "The run or an event recorded a rollout, and the revision's recorded state is “" + revision.Status + "”, so whether it serves is not known."}
+		change.Reason = Reason{Code: "revision_state_" + revision.Status, Text: "A rollout of this revision was recorded, and its recorded state is “" + revision.Status + "”, so whether it serves is not known."}
 	}
 }
 
@@ -532,12 +617,6 @@ func rolloutChanges(records Records, claimed map[string]bool) []Change {
 			}
 			change.DecidedAt = change.RolledOutAt
 			applyRevision(&change, facts, records.ManagedCompute)
-			if change.Outcome == OutcomeKept && facts.Evaluation == nil {
-				// Promotion requires Release Guard's acceptance. Without the
-				// evaluation, what it accepted cannot be read.
-				change.Outcome, change.Standing = OutcomeNotKnown, ""
-				change.Reason = Reason{Code: "release_guard_evaluation_missing", Text: "It was rolled out, and no Release Guard evaluation of it could be read."}
-			}
 		}
 		change.OutcomeText, change.StandingText = outcomeWords[change.Outcome], standingWords[change.Standing]
 		changes = append(changes, change)
@@ -583,7 +662,7 @@ func guardMessages(managed bool, metrics, reasons string) []string {
 
 // measured carries the run report's comparison of one setup with the current
 // setup, with its caveats. It is nil for a setup that was never measured.
-func measured(result optimizationreport.CandidateResult, report optimizationreport.Report, candidate domain.OptimizationCandidateRun) *Measured {
+func measured(result optimizationreport.CandidateResult, report optimizationreport.Report, candidate domain.OptimizationCandidateRun, baseline bool) *Measured {
 	if candidate.BenchmarkID == "" {
 		return nil
 	}
@@ -598,7 +677,9 @@ func measured(result optimizationreport.CandidateResult, report optimizationrepo
 	comparison := result.VersusBaseline
 	if comparison == nil {
 		out.NotComparable = "It was not compared with the current setup."
-		if reason := strings.TrimSpace(result.Reason); reason != "" {
+		if baseline {
+			out.NotComparable = "It is the setup the run's other setups were compared with."
+		} else if reason := strings.TrimSpace(result.Reason); reason != "" {
 			out.NotComparable = sentence(reason)
 		} else if report.Outcome.BaselineCandidateID == "" {
 			out.NotComparable = "The run had no current setup to compare with."
