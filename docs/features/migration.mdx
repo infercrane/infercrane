@@ -263,6 +263,21 @@ Nothing re-examines an endpoint already on a canary or primary when such a verdi
 traffic stays where it is, and every further step that rests on that PASS is refused. Roll back, or
 run a new Proof.
 
+The endpoint's read says so. When its active plan cites a PASS (a canary or a primary step),
+`GET /api/v1/endpoints/{name}` adds:
+
+- `active_plan_pass_superseded_by`: `{"verdict_id", "verdict", "code"}` of the verdict that
+  superseded that PASS, by the same rule the switch applies. It is absent while the PASS holds.
+- `active_plan_pass_read`: `true` when the verdicts were read, `false` when they could not be, so
+  "not known" never reads as "holds".
+
+`infercrane endpoint inspect` prints a warning to stderr for either case and leaves its JSON
+unchanged. A plan that cites no verdict, after a rollback or finish or outside a migration, gets
+neither field. A control plane older than these fields omits both, which says nothing either way.
+No current path records such a verdict once a canary or primary has landed: the run's quality step
+records verdicts only while a setup is validating, and activation needs it qualified. The fields
+are for a fault in that order, and for any later path that judges a promoted setup again.
+
 A plan that routes between a closed API and an open model never passes the usual same-model check;
 a migration plan cites its signed verdict instead, and only for the endpoint, binding, and revision
 it judged. A weighted plan across two different models exists only as a migration canary. Release

@@ -3224,7 +3224,45 @@ func (a API) endpoint(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "endpoint could not be resolved")
 		return
 	}
-	writeJSON(w, http.StatusOK, resolvedEndpointResponse(resolved))
+	response := resolvedEndpointResponse(resolved)
+	a.withActivePlanPass(r.Context(), actor.TenantID, resolved.ActivePlan, response)
+	writeJSON(w, http.StatusOK, response)
+}
+
+// activePlanPassStore reads whether the PASS a serving plan cites still holds.
+type activePlanPassStore interface {
+	MigrationPassSupersededBy(ctx context.Context, tenant, verdictID string) (*domain.MigrationQualityVerdict, error)
+}
+
+// withActivePlanPass adds, when the endpoint's active plan cites a migration
+// PASS (a canary or primary step), whether that PASS still holds, by the rule
+// the switch applies (optimizationcampaign.SupersedingVerdict).
+// active_plan_pass_superseded_by names the verdict that superseded it, and is
+// absent while it holds. active_plan_pass_read is on every plan that cites a
+// PASS: false when the verdicts could not be read, which is logged, so "not
+// known" never reads as "holds". The read changes nothing: traffic stays where
+// it is, and the switch refuses every further step that rests on a superseded
+// PASS. A plan that cites no verdict (no migration, rollback, or finish) gets
+// neither field.
+func (a API) withActivePlanPass(ctx context.Context, tenant string, plan domain.ServingPlan, response map[string]any) {
+	if plan.MigrationVerdictID == "" {
+		return
+	}
+	store, ok := a.Store.(activePlanPassStore)
+	if !ok {
+		response["active_plan_pass_read"] = false
+		return
+	}
+	by, err := store.MigrationPassSupersededBy(ctx, tenant, plan.MigrationVerdictID)
+	if err != nil {
+		slog.Default().Warn("the PASS an endpoint's active plan cites could not be read", "tenant", tenant, "plan", plan.ID, "verdict", plan.MigrationVerdictID, "error", err)
+		response["active_plan_pass_read"] = false
+		return
+	}
+	response["active_plan_pass_read"] = true
+	if by != nil {
+		response["active_plan_pass_superseded_by"] = map[string]any{"verdict_id": by.ID, "verdict": by.Verdict, "code": by.Code}
+	}
 }
 
 func (a API) endpointMonitoring(w http.ResponseWriter, r *http.Request) {

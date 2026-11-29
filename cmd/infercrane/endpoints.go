@@ -247,6 +247,9 @@ func endpointCommand(ctx context.Context, cfg config.Config, args []string) erro
 		if err := controlJSON(ctx, cfg, http.MethodGet, "/api/v1/endpoints/"+resource, "", nil, &response); err != nil {
 			return err
 		}
+		if warning := activePlanPassWarning(resource, response); warning != "" {
+			fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+		}
 		return printJSON(response)
 	case "create":
 		if resource == "" || fs.NArg() != 0 || *model == "" {
@@ -457,4 +460,18 @@ func shortValue(value string) string {
 		return value[:12] + "…"
 	}
 	return value
+}
+
+// activePlanPassWarning says, from an endpoint's read, when the PASS its active
+// plan serves on no longer holds or could not be read. It is empty while the
+// PASS holds, and for a plan that cites none.
+func activePlanPassWarning(endpoint string, response map[string]any) string {
+	if by, ok := response["active_plan_pass_superseded_by"].(map[string]any); ok {
+		return fmt.Sprintf("the active plan serves on a PASS (%s) that a later verdict replaced: %v %v (%v). Roll back (infercrane migrate rollback %s), or run a new Proof.",
+			nestedString(response, "active_plan", "migration_verdict_id"), by["verdict"], by["code"], by["verdict_id"], endpoint)
+	}
+	if read, ok := response["active_plan_pass_read"].(bool); ok && !read {
+		return "whether the PASS the active plan serves on still holds is not known: its verdicts could not be read."
+	}
+	return ""
 }
