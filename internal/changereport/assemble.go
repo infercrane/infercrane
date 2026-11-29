@@ -48,11 +48,16 @@ type RunRecords struct {
 	Report   optimizationreport.Report
 	// Benchmarks holds the IDs of the run's measurement records that exist.
 	Benchmarks map[string]bool
-	// Verdicts are a migration run's signed verdicts. VerdictsRead is false
-	// when they could not be read here; no migration setup then reads as
-	// passed.
-	Verdicts     []domain.MigrationQualityVerdict
-	VerdictsRead bool
+	// Verdicts are a migration run's signed verdicts, read or not. A setup
+	// they judge reads as they say (optimizationcampaign.ReadMigrationVerdict),
+	// and as not known when they could not be read.
+	Verdicts optimizationcampaign.MigrationVerdicts
+}
+
+// verdictsUnread reports a migration run whose verdicts could not be read,
+// here or by its run report. No setup they judge then has an outcome.
+func (r RunRecords) verdictsUnread() bool {
+	return !r.Verdicts.Read || r.Report.VerdictsUnread() || r.Report.Outcome.Kind == optimizationreport.OutcomeUnknown
 }
 
 // EndpointRecord is what an endpoint serves when the report is read: the
@@ -325,6 +330,19 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 	}
 	change.ProofDecidedAt = moment(history, optimizationcampaign.CandidateGuardPassed, optimizationcampaign.CandidateQualified)
 	fallback := candidate.UpdatedAt.UTC()
+	// A migration setup whose answer check ended is judged by the run's
+	// signed verdicts. When they could not be read, nothing is known about
+	// it: it reads neither kept, nor passed, nor refused.
+	reading := optimizationcampaign.MigrationReadingFor(migration, candidate, nil, run.Verdicts)
+	if migration && reading != nil && run.verdictsUnread() {
+		decided := moment(history, state)
+		if decided == nil && !candidate.UpdatedAt.IsZero() {
+			decided = &fallback
+		}
+		change.DecidedAt = decided
+		change.Outcome, change.Reason = OutcomeNotKnown, Reason{Code: "migration_verdicts_unread", Text: "The run's signed verdicts could not be read, so what became of this setup is not known. Read the report again later."}
+		return
+	}
 	if !chosen {
 		decided := moment(history, state)
 		if decided == nil && !candidate.UpdatedAt.IsZero() {
@@ -351,7 +369,7 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 		return
 	}
 	if migration {
-		if outcome, reason, held := migrationVerdict(run, result, candidate); !held {
+		if outcome, reason, held := migrationVerdict(reading); !held {
 			change.Outcome, change.Reason = outcome, reason
 			return
 		}
@@ -447,41 +465,21 @@ func promoted(facts domain.RevisionRollout) bool {
 	return facts.Revision.ActivatedAt != nil || facts.Monitor != nil || facts.Undone != nil
 }
 
-// migrationVerdict applies the migration rule: only the signed verdict
-// recorded for the setup's run and revision says its answers hold against
-// the baseline. held is false when it does not, with the outcome and reason
-// the setup gets instead.
-func migrationVerdict(run RunRecords, result optimizationreport.CandidateResult, candidate domain.OptimizationCandidateRun) (string, Reason, bool) {
-	unknown := Reason{Code: "migration_verdict_unknown", Text: "No signed verdict says its answers hold against the baseline, so whether it passed is not known."}
-	if !run.VerdictsRead {
-		unknown.Detail = []string{"The migration verdicts could not be read here."}
-		return OutcomeNotKnown, unknown, false
-	}
-	var verdict *domain.MigrationQualityVerdict
-	for index := range run.Verdicts {
-		if row := run.Verdicts[index]; row.CandidateRunID == candidate.ID && row.RevisionID == candidate.RevisionID {
-			verdict = &row
-			break
-		}
-	}
-	if result.AnswerCheck != nil && result.AnswerCheck.Reason != "" {
-		unknown.Detail = []string{sentence(result.AnswerCheck.Reason)}
-	}
-	if verdict == nil {
-		return OutcomeNotKnown, unknown, false
-	}
-	switch strings.ToUpper(strings.TrimSpace(verdict.Verdict)) {
-	case releaseguard.QualityPass:
+// migrationVerdict applies the migration rule to a setup the run chose: only
+// a recorded PASS verdict for its run and revision says its answers hold
+// against the baseline (optimizationcampaign.ReadMigrationVerdict). held is
+// false otherwise, with the outcome and reason the setup gets instead.
+// reading is nil for a setup whose answer check never ended.
+func migrationVerdict(reading *optimizationcampaign.MigrationVerdictReading) (string, Reason, bool) {
+	switch {
+	case reading == nil:
+		return OutcomeNotKnown, Reason{Code: "migration_verdict_unknown", Text: "Its answer check did not end, so no signed verdict says its answers hold against the baseline."}, false
+	case reading.Passed():
 		return "", Reason{}, true
-	case releaseguard.QualityBlock:
-		blocked := Reason{Code: "migration_verdict_block", Text: "Its signed verdict against the baseline is BLOCK: its answers did not hold.", Detail: unknown.Detail}
-		return OutcomeRefused, blocked, false
+	case reading.Known && reading.Verdict == releaseguard.QualityBlock:
+		return OutcomeRefused, Reason{Code: "migration_verdict_block", Text: "Its signed verdict against the baseline is BLOCK: its answers did not hold.", Detail: []string{sentence(reading.Words)}}, false
 	}
-	if verdict.Code != "" {
-		unknown.Detail = append(unknown.Detail, "Recorded verdict code: "+verdict.Code+".")
-	}
-	unknown.Text = "Its signed verdict against the baseline is UNKNOWN, so whether it passed is not known."
-	return OutcomeNotKnown, unknown, false
+	return OutcomeNotKnown, Reason{Code: "migration_verdict_unknown", Text: "No signed verdict says its answers hold against the baseline, so whether it passed is not known.", Detail: []string{sentence(reading.Words)}}, false
 }
 
 // applyRevision sets a change's outcome, standing, reason, and moments from
@@ -743,7 +741,7 @@ func runEvidence(campaign domain.OptimizationCampaign, candidate domain.Optimiza
 	list = appendEvidence(list, Evidence{Kind: "benchmark", ID: candidate.BenchmarkID})
 	list = appendEvidence(list, Evidence{Kind: "quality_evidence", ID: candidate.QualityEvidenceID})
 	list = appendEvidence(list, Evidence{Kind: "release_guard_evaluation", ID: candidate.ReleaseGuardEvaluationID})
-	for _, verdict := range run.Verdicts {
+	for _, verdict := range run.Verdicts.Rows {
 		if verdict.CandidateRunID == candidate.ID {
 			list = appendEvidence(list, Evidence{Kind: "migration_verdict", ID: verdict.ID, Href: "/api/v1/optimization/campaigns/" + campaign.ID + "/migration-verdicts"})
 		}

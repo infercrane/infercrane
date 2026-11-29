@@ -56,7 +56,8 @@ cannot read.
 
 A migration setup reads kept or passed only when the signed verdict recorded for its run and
 revision says `PASS`. A `BLOCK` verdict reads refused. Any other verdict, or none, reads not known,
-whatever score its answer check recorded.
+whatever score its answer check recorded. When a run's verdicts cannot be read at all, every setup
+they judge reads not known, with the code `migration_verdicts_unread`: read the report again later.
 
 ## Standing is as of the read
 

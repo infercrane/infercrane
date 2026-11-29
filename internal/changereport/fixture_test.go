@@ -102,6 +102,8 @@ type fakeStore struct {
 	labs       map[string]domain.LabEvaluation
 	guards     map[string]domain.ReleaseGuardEvaluation
 	activated  []domain.Operation
+	// verdictErr makes the migration verdicts unreadable.
+	verdictErr error
 	tenants    []string
 	err        error
 }
@@ -245,7 +247,7 @@ func (f *fakeStore) MigrationVerdictsForCampaign(_ context.Context, tenant, id s
 	if !f.saw(tenant) {
 		return nil, nil
 	}
-	return f.verdicts[id], nil
+	return f.verdicts[id], f.verdictErr
 }
 
 func (f *fakeStore) OptimizationCampaignIDsUpdatedBetween(_ context.Context, tenant string, since, until time.Time, limit int) ([]string, error) {

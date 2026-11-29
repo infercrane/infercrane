@@ -372,6 +372,22 @@ func TestMigrationSetupFollowsItsRecordedVerdict(t *testing.T) {
 		}
 	}
 
+	// Verdicts that could not be read say nothing: a setup they judge reads
+	// neither kept, nor passed, nor refused, whatever its state.
+	for _, state := range []string{optimizationcampaign.CandidateQualified, optimizationcampaign.CandidatePromoted, optimizationcampaign.CandidateRejected} {
+		unread := build(state, promoted)
+		unread.verdicts["run-m"] = verdict("PASS")
+		unread.verdictErr = errors.New("database unavailable")
+		campaign := unread.campaigns["run-m"]
+		campaign.Candidates[1].FailureCode = map[string]string{optimizationcampaign.CandidateRejected: "quality_gate_rejected"}[state]
+		unread.campaigns["run-m"] = campaign
+		report := load(t, unread, Request{})
+		change := changeByID(t, report, id)
+		if change.Outcome != OutcomeNotKnown || change.Reason.Code != "migration_verdicts_unread" || change.Standing != "" || report.Summary.Kept != 0 || report.Summary.ProvenNotRolledOut != 0 {
+			t.Fatalf("%s migration setup with unread verdicts = %+v, summary %+v", state, change, report.Summary)
+		}
+	}
+
 	store := build(optimizationcampaign.CandidateQualified, qualified)
 	store.verdicts["run-m"] = verdict("PASS")
 	change := changeByID(t, load(t, store, Request{}), id)

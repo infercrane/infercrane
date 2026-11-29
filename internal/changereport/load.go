@@ -238,14 +238,10 @@ func loadRun(ctx context.Context, store Store, tenant, id string, options Option
 	for benchmarkID := range benchmarks {
 		run.Benchmarks[benchmarkID] = true
 	}
-	var proposal optimizer.Proposal
-	if json.Unmarshal([]byte(campaign.ProposalJSON), &proposal) == nil && proposal.Input.Migration != nil {
-		if reader, ok := store.(optimizationreport.CurrentAPIStore); ok {
-			if run.Verdicts, err = reader.MigrationVerdictsForCampaign(ctx, tenant, id); err != nil {
-				return RunRecords{}, false, fmt.Errorf("read the migration verdicts of optimization run %s: %w", id, err)
-			}
-			run.VerdictsRead = true
-		}
+	if optimizationcampaign.IsMigration(campaign) {
+		// Verdicts that cannot be read are not an error: the setups they
+		// judge read not known, as every reader of them does.
+		run.Verdicts = optimizationreport.LoadMigrationVerdicts(ctx, store, tenant, campaign)
 	}
 	return run, true, nil
 }
