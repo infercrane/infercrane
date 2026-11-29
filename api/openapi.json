@@ -3321,6 +3321,16 @@
                   ],
                   "type": "string"
                 },
+                "standing_basis": {
+                  "description": "The record the standing was read from. rollout_records: the deployment revision, Release Guard's evaluation and watch, and rollback events. endpoint_plan: the endpoint's active plan. rollout_operation: the operation that rolls the setup out. run_record: the run's own record of the setup, which is not a read of what serves now.",
+                  "enum": [
+                    "rollout_records",
+                    "endpoint_plan",
+                    "rollout_operation",
+                    "run_record"
+                  ],
+                  "type": "string"
+                },
                 "standing_text": {
                   "type": "string"
                 },

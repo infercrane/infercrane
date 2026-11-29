@@ -53,7 +53,7 @@ func TestReportSplitsAWindowIntoKeptRefusedAndNotKnown(t *testing.T) {
 	}
 
 	kept := changeByID(t, report, "run:run-1/run-1-winner")
-	if kept.Outcome != OutcomeKept || kept.OutcomeText != "Kept" || kept.Standing != StandingServing || kept.Kind != KindSetup {
+	if kept.Outcome != OutcomeKept || kept.OutcomeText != "Kept" || kept.Standing != StandingServing || kept.StandingBasis != BasisRolloutRecords || kept.Kind != KindSetup {
 		t.Fatalf("kept change = %+v", kept)
 	}
 	if kept.Endpoint != "support-bot" || kept.Model != testModel || kept.Label == "" || kept.Run.Purpose != "optimize" || kept.Run.Source != "person" {
@@ -77,7 +77,7 @@ func TestReportSplitsAWindowIntoKeptRefusedAndNotKnown(t *testing.T) {
 	}
 
 	worse := changeByID(t, report, "run:run-1/run-1-worse")
-	if worse.Outcome != OutcomeRefused || worse.Reason.Code != optimizationcampaign.FailureRegressed || worse.Reason.Text != "It measured worse than the current setup." || worse.Standing != "" {
+	if worse.Outcome != OutcomeRefused || worse.Reason.Code != optimizationcampaign.FailureRegressed || worse.Reason.Text != "It measured worse than the current setup." || worse.Standing != "" || worse.StandingBasis != "" {
 		t.Fatalf("regressed setup = %+v", worse)
 	}
 	if worse.Measured == nil || worse.Measured.Decision != "regressed" || *worse.Measured.ChangePercent > -7.9 || *worse.Measured.ChangePercent < -8.1 {
@@ -257,7 +257,7 @@ func TestASetupThatPassedAndWasNotRolledOutHasItsOwnBucket(t *testing.T) {
 	)
 	report := load(t, store, Request{})
 	waiting := changeByID(t, report, "run:run-wait/run-wait-winner")
-	if waiting.Outcome != OutcomeProvenNotRolledOut || waiting.OutcomeText != "Passed its Proof, not rolled out" || waiting.Standing != StandingWaiting || waiting.RolledOutAt != nil {
+	if waiting.Outcome != OutcomeProvenNotRolledOut || waiting.OutcomeText != "Passed its Proof, not rolled out" || waiting.Standing != StandingWaiting || waiting.StandingBasis != BasisRunRecord || waiting.RolledOutAt != nil {
 		t.Fatalf("waiting setup = %+v", waiting)
 	}
 	// A setup that passed and then lost its approval was never chosen by the
@@ -549,7 +549,7 @@ func TestARolloutIsReadFromItsRevisionWhileTheRunLags(t *testing.T) {
 	store := build()
 	store.revision("rev-w", "candidate", 4, -1)
 	change := changeByID(t, load(t, store, Request{}), id)
-	if change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRollingOut || change.Reason.Code != "rollout_started" {
+	if change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRollingOut || change.StandingBasis != BasisRolloutOperation || change.Reason.Code != "rollout_started" {
 		t.Fatalf("a rollout that was started = %+v", change)
 	}
 
@@ -612,6 +612,19 @@ func TestARolloutIsReadFromItsRevisionWhileTheRunLags(t *testing.T) {
 	}
 	if change = agent("running", ""); change.Outcome != OutcomeProvenNotRolledOut || change.Standing != StandingRollingOut {
 		t.Fatalf("agent setup being rolled out = %+v", change)
+	}
+	// A rollout the run recorded on an agent's endpoint reads kept, and the
+	// row itself says the fact is the run's record, not a read of what the
+	// endpoint serves now.
+	recorded := newStore(t, run{id: "run-a", intent: evolve, state: optimizationcampaign.CampaignPromoted, deployment: "support-bot", agent: "agent-1", updated: 2, setups: []setup{
+		control(), {id: "winner", state: optimizationcampaign.CandidatePromoted, entered: map[string]float64{"guard_passed": 5, "promoted": 3}, measured: against(0.12, 0.02, optimizationcampaign.DecisionImproved)},
+	}})
+	change = changeByID(t, load(t, recorded, Request{}), "run:run-a/run-a-winner")
+	if change.Outcome != OutcomeKept || change.Standing != StandingRolledOut || change.StandingBasis != BasisRunRecord || len(change.Reason.Detail) != 1 || !strings.Contains(change.Reason.Detail[0], "run's own record") || !strings.Contains(change.Reason.Detail[0], "not a read of what the endpoint serves now") {
+		t.Fatalf("agent setup the run recorded as rolled out = %+v", change)
+	}
+	if text := Text(load(t, recorded, Request{})); !strings.Contains(text, "This comes from the run's own record of the rollout. It is not a read of what the endpoint serves now.") {
+		t.Fatalf("the text does not say where the fact comes from:\n%s", text)
 	}
 	if change = agent("failed", "optimization_agent_rollout_switch_failed"); change.Outcome != OutcomeNotKnown || change.Reason.Code != "rollout_failed" || len(change.Reason.Detail) != 1 || change.Reason.Detail[0] != "Recorded reason: optimization agent rollout switch failed." {
 		t.Fatalf("agent setup whose rollout failed = %+v", change)
@@ -682,7 +695,7 @@ func TestEverySetupOfANewEndpointRunIsAChange(t *testing.T) {
 	plan("weighted", 1, 0)
 	report := load(t, store, Request{})
 	change := changeByID(t, report, "run:run-n/control")
-	if change.Outcome != OutcomeKept || change.Standing != StandingServing || change.Endpoint != "support-bot" || change.Measured == nil || change.Measured.NotComparable != "It is the setup the run's other setups were compared with." {
+	if change.Outcome != OutcomeKept || change.Standing != StandingServing || change.StandingBasis != BasisEndpointPlan || change.Endpoint != "support-bot" || change.Measured == nil || change.Measured.NotComparable != "It is the setup the run's other setups were compared with." {
 		t.Fatalf("the starting setup that was rolled out = %+v measured %+v", change, change.Measured)
 	}
 	if report.Summary.Tried != 2 || report.Summary.Kept != 1 || report.Summary.Refused != 1 {

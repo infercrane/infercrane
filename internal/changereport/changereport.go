@@ -77,6 +77,20 @@ const (
 	StandingNotServing = "not_serving"
 )
 
+// Standing bases: the record a standing was read from.
+const (
+	// BasisRolloutRecords: the deployment revision, Release Guard's
+	// evaluation and watch, and rollback events, as they stand at the read.
+	BasisRolloutRecords = "rollout_records"
+	// BasisEndpointPlan: the endpoint's active plan at the read.
+	BasisEndpointPlan = "endpoint_plan"
+	// BasisRolloutOperation: the operation that rolls the setup out.
+	BasisRolloutOperation = "rollout_operation"
+	// BasisRunRecord: the run's own record of the setup. It is not a read of
+	// what serves now.
+	BasisRunRecord = "run_record"
+)
+
 // Bounds of one report.
 const (
 	// DefaultWindow is the window a request without one gets.
@@ -144,6 +158,10 @@ type Change struct {
 	// pass its Proof.
 	Standing     string `json:"standing,omitempty"`
 	StandingText string `json:"standing_text,omitempty"`
+	// StandingBasis says which record the standing was read from, so a
+	// standing taken from a run's own record is never mistaken for a read of
+	// what serves now. It is set whenever Standing is.
+	StandingBasis string `json:"standing_basis,omitempty"`
 	// DecidedAt is the recorded moment of the decision the outcome rests on:
 	// the rollback of a rolled-back change, the rollout of a kept one, the
 	// run's decision otherwise. It is null when no moment was recorded.

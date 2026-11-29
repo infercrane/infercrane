@@ -67,10 +67,27 @@ A change rolled out inside the window and rolled back after it reads **refused**
 `rolled_back`, with the rollback's date.
 
 For a run that improves a deployment, the report reads the rollout from the deployment's own
-records, not from the run. The run records its setup as rolled out only after Release Guard's watch
-has ended, and it records that whether the watch accepted the revision or rolled it back. Read from
-the run alone, a watched rollout would look like a setup still waiting, and a rolled-back one would
-look kept. Read from the revision, its watch and its rollback, each reads as what it is.
+records, not from the run's state. This is why a change's outcome here can differ from the state
+its run shows:
+
+- While Release Guard watches a rollout, the run's setup stays in state `guard_passed`, although
+  its revision already serves. The report reads it as kept, standing `watching`.
+- The run moves the setup to `promoted` only once the watch has ended, and it does so whether the
+  watch accepted the revision or rolled it back. The report reads a rolled-back one as refused,
+  standing `rolled_back`, whatever state the run shows.
+
+`standing_basis` names the record each standing was read from:
+
+| Basis | Read from |
+|---|---|
+| `rollout_records` | The deployment revision, Release Guard's evaluation and watch, and rollback events, as they stand at the read. |
+| `endpoint_plan` | The endpoint's active plan at the read. |
+| `rollout_operation` | The operation that rolls the setup out. |
+| `run_record` | The run's own record of the setup. This is not a read of what serves now. |
+
+On an endpoint an InferCrane agent serves, a rollout the run recorded reads kept with basis
+`run_record`: the run records it only after Release Guard's watch passed, and a rollback during the
+watch reads refused. What the endpoint serves later is not read, and the row says so.
 
 | Standing | Meaning |
 |---|---|

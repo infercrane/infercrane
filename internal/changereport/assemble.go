@@ -379,13 +379,16 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 		change.RolledOutAt = moment(history, optimizationcampaign.CandidatePromoted, optimizationcampaign.CandidateObserved)
 		change.DecidedAt = change.RolledOutAt
 		if campaign.AgentID != "" {
-			change.Outcome, change.Standing = OutcomeKept, StandingRolledOut
-			change.Reason = Reason{Code: "rolled_out", Text: "It passed its Proof and was rolled out; Release Guard's watch window passed."}
+			change.Outcome, change.Standing, change.StandingBasis = OutcomeKept, StandingRolledOut, BasisRunRecord
+			change.Reason = Reason{Code: "rolled_out", Text: "It passed its Proof and was rolled out; Release Guard's watch window passed.",
+				Detail: []string{"This comes from the run's own record of the rollout. It is not a read of what the endpoint serves now."}}
 			return
 		}
 		record := records.Endpoints[endpoint]
+		change.StandingBasis = BasisEndpointPlan
 		switch {
 		case !haveFacts || endpoint == "":
+			change.StandingBasis = ""
 			change.Outcome, change.Reason = OutcomeNotKnown, Reason{Code: "rollout_record_missing", Text: "The run recorded a rollout, and the setup's deployment record could not be read, so whether it still serves is not known."}
 		case !record.Found || !record.Serving[facts.Revision.DeploymentID] || facts.DeploymentDeleted:
 			change.Outcome, change.Standing = OutcomeNotKnown, StandingNotServing
@@ -406,7 +409,7 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 		case !ended, !failed:
 			// Started, or finished a moment ago with the run's own record
 			// still to follow.
-			change.Outcome, change.Standing = OutcomeProvenNotRolledOut, StandingRollingOut
+			change.Outcome, change.Standing, change.StandingBasis = OutcomeProvenNotRolledOut, StandingRollingOut, BasisRolloutOperation
 			change.Reason = Reason{Code: "rollout_started", Text: "It passed its Proof. A rollout was started and has not finished."}
 			return
 		case !onDeployment:
@@ -420,6 +423,7 @@ func decideSetup(change *Change, run RunRecords, result optimizationreport.Candi
 		}
 	}
 	change.Outcome, change.Reason = OutcomeProvenNotRolledOut, Reason{Code: "proof_passed", Text: "It passed its Proof and was not rolled out."}
+	change.StandingBasis = BasisRunRecord
 	switch {
 	case result.State == optimizationcampaign.CandidateQualified || result.State == optimizationcampaign.CandidateGuardPassed:
 		change.Standing = StandingWaiting
@@ -560,6 +564,9 @@ func applyRevision(change *Change, facts domain.RevisionRollout, managed bool) {
 	default:
 		change.Outcome = OutcomeNotKnown
 		change.Reason = Reason{Code: "revision_state_" + revision.Status, Text: "A rollout of this revision was recorded, and its recorded state is “" + revision.Status + "”, so whether it serves is not known."}
+	}
+	if change.Standing != "" {
+		change.StandingBasis = BasisRolloutRecords
 	}
 }
 

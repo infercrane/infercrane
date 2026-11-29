@@ -60,6 +60,7 @@ func changeReportSchemas() map[string]any {
 		"outcome_text":     text,
 		"standing":         map[string]any{"type": "string", "enum": []string{"serving", "watching", "replaced", "deployment_deleted", "rolled_out", "rolling_out", "waiting_for_rollout", "approval_ended", "run_cancelled", "released", "rolled_back", "rollback_pending", "not_serving"}, "description": "Where the change stands at standing_as_of; absent for a change that was never rolled out and did not pass its Proof."},
 		"standing_text":    text,
+		"standing_basis":   map[string]any{"type": "string", "enum": []string{"rollout_records", "endpoint_plan", "rollout_operation", "run_record"}, "description": "The record the standing was read from. rollout_records: the deployment revision, Release Guard's evaluation and watch, and rollback events. endpoint_plan: the endpoint's active plan. rollout_operation: the operation that rolls the setup out. run_record: the run's own record of the setup, which is not a read of what serves now."},
 		"decided_at":       map[string]any{"type": []any{"string", "null"}, "format": "date-time", "description": "The recorded moment of the decision the outcome rests on: the rollback of a rolled-back change, the rollout of a kept one, the run's decision otherwise."},
 		"proof_decided_at": stamp, "rolled_out_at": stamp, "undone_at": stamp,
 		"model": text, "endpoint": text, "label": text,
