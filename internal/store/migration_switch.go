@@ -473,7 +473,8 @@ func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resol
 		if superseded != nil {
 			topology["migration_verdict_id"] = resolved.ActivePlan.MigrationVerdictID
 			topology["migration_verdict"], topology["superseded_by"] = supersededWords(*superseded), superseded.ID
-			topology["owned"] = "the new model cannot be left serving alone on a superseded PASS: roll back, or run a new Proof"
+			newModel, currentModel := migrationModelWords(ctx, s, tenant, owned), migrationModelWords(ctx, s, tenant, external)
+			topology["owned"] = fmt.Sprintf("The new model, %s, cannot be left serving alone on a PASS a later verdict replaced. Start the current model, %s, and roll back, or run a new Proof for %s.", newModel, currentModel, newModel)
 			return record("REJECT", []string{"migration_verdict_superseded"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
 		}
 		ready, readyErr := migrationBindingReady(ctx, s, tenant, owned)
@@ -575,6 +576,20 @@ func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resol
 	result := releaseguard.Evaluate(releaseguard.Input{Policy: endpointGuardPolicy(policy), Active: externalMetrics, Candidate: candidateMetrics})
 	decision := map[string]string{"ACCEPT": "PASS", "REJECT": "REJECT", "WAIT": "INCONCLUSIVE"}[result.Decision]
 	return record(decision, result.Reasons, map[string]any{"active": externalMetrics, "candidate": candidateMetrics, "plan_topology": topology})
+}
+
+// migrationModelWords names a migration binding's model for a hint: its
+// deployment and the model it serves, or the binding's name when its
+// deployment cannot be read.
+func migrationModelWords(ctx context.Context, q queryRower, tenant string, binding domain.BackendBinding) string {
+	var name, model string
+	if binding.DeploymentID != "" && q.QueryRowContext(ctx, `SELECT name,model FROM deployments WHERE id=? AND tenant_id=?`, binding.DeploymentID, tenant).Scan(&name, &model) == nil && name != "" {
+		if model != "" {
+			return name + " (" + model + ")"
+		}
+		return name
+	}
+	return binding.Name
 }
 
 // ownedStillJudged reports whether the owned deployment still serves the

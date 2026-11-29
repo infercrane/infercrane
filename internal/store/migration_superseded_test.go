@@ -173,6 +173,10 @@ func TestOpenModelFinishAndAbandonRefuseASupersededPass(t *testing.T) {
 		if !refusedFor(stage, err, block) {
 			t.Fatalf("finish on a superseded PASS: %+v %v", stage.Evaluation, err)
 		}
+		// The hint names both models and the two ways out.
+		if hint := stage.Evaluation.MetricsJSON; !strings.Contains(hint, "The new model, "+m.deployment.Name) || !strings.Contains(hint, "Start the current model, "+m.bigDeployment.Name) || !strings.Contains(hint, "run a new Proof for "+m.deployment.Name) {
+			t.Fatalf("the refusal's hint does not say what to do: %s", hint)
+		}
 		if now := activePlan(t, ctx, s, m.endpoint.Name); now.ID != primary.ID {
 			t.Fatalf("a refused finish moved the endpoint: %+v", now)
 		}
@@ -300,8 +304,9 @@ func TestMigrationActivationRefusesAPassSupersededAfterTheGuard(t *testing.T) {
 }
 
 // A verdict write takes the endpoint row's lock, as an activation does, and
-// reads its record time under it: it waits while a step holds the endpoint,
-// and its created_at is not before the step let go.
+// the database stamps its created_at inside the locked insert: it waits while
+// a step holds the endpoint, and its created_at is not before the database's
+// clock when the step let go.
 func TestMigrationVerdictWriteWaitsForTheEndpointLock(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t, ctx)
@@ -325,7 +330,10 @@ func TestMigrationVerdictWriteWaitsForTheEndpointLock(t *testing.T) {
 		done <- result{verdict, err}
 	}()
 	waitForLockWait(t, ctx, s, "SELECT id FROM endpoints WHERE id=% FOR UPDATE")
-	released := time.Now().UTC().Truncate(time.Microsecond)
+	var released time.Time
+	if err = hold.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&released); err != nil {
+		t.Fatal(err)
+	}
 	if err = hold.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -335,9 +343,13 @@ func TestMigrationVerdictWriteWaitsForTheEndpointLock(t *testing.T) {
 	}
 }
 
-// A canary and a BLOCK for its PASS taken at once land one after the other:
-// either the canary is refused for the BLOCK (by the guard, or under the
-// endpoint's lock), or it landed and the BLOCK was recorded after it.
+// A canary and a BLOCK for its PASS taken at once: the canary is refused for
+// the BLOCK (by the guard, or under the endpoint's lock), or it landed first,
+// and then the BLOCK refuses primary. Either way nothing goes further on that
+// PASS. That the two writes take one lock in turn is checked above
+// (TestMigrationVerdictWriteWaitsForTheEndpointLock); created_at is the
+// database's clock and the endpoint's updated_at the writer's, so the two are
+// not compared here.
 func TestMigrationActivationAndAVerdictWriteSerialize(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t, ctx)
@@ -375,12 +387,63 @@ func TestMigrationActivationAndAVerdictWriteSerialize(t *testing.T) {
 			}
 			continue
 		}
-		var updated time.Time
-		if err := s.QueryRowContext(ctx, `SELECT updated_at FROM endpoints WHERE id=?`, f.endpoint.ID).Scan(&updated); err != nil {
+		if primary, err := s.StageMigration(ctx, "global", f.endpoint.Name, MigrationStepPrimary, "", 0, time.Hour); !refusedFor(primary, err, block) {
+			t.Fatalf("round %d: the canary landed, and primary went on despite the BLOCK: %+v %v", round, primary.Evaluation, err)
+		}
+	}
+}
+
+// Under the endpoint's lock, a plan rests on the active canary's PASS only
+// when it serves the verdict's own deployment without the baseline (finish,
+// abandon to the new model), or cites the verdict itself. The baseline alone,
+// or a plan to another binding, rests on no PASS.
+func TestMigrationPlanRestsOnThePassOnlyForTheJudgedDeployment(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	f := newMigrationFixture(t, ctx, s)
+	pass := f.verdict(t, ctx, s, releaseguard.QualityPass, f.deployment.ActiveRevisionID)
+	if activated, _, err := s.StartMigrationCanary(ctx, "global", f.endpoint.Name, pass.ID); err != nil || !activated {
+		t.Fatalf("canary: activated=%v err=%v", activated, err)
+	}
+	canary := activePlan(t, ctx, s, f.endpoint.Name)
+	owned := ""
+	for _, planned := range canary.Bindings {
+		if planned.BindingID != f.closedAPI.ID {
+			owned = planned.BindingID
+		}
+	}
+	other, err := s.AddTarget(ctx, domain.Target{Name: "other-api-" + f.suffix, URL: "https://other.invalid", Provider: "external", Runtime: "openai-compatible", UpstreamModel: "other-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := s.CreateBackendBinding(ctx, "global", domain.BackendBinding{EndpointID: f.endpoint.ID, Name: "other", Kind: "external", OwnershipMode: "traffic-managed", TargetID: other.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := func(bindingID string) string {
+		_, body, err := normalizePlan("manual", []domain.ServingPlanBinding{{BindingID: bindingID, Priority: 0, Weight: 100}}, "")
+		if err != nil {
 			t.Fatal(err)
 		}
-		if block.CreatedAt.Before(updated.UTC().Truncate(time.Microsecond)) {
-			t.Fatalf("round %d: the canary landed at %s on a PASS a BLOCK recorded at %s supersedes", round, updated, block.CreatedAt)
+		return string(body)
+	}
+	tx, err := s.beginTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for name, test := range map[string]struct {
+		planVerdict, spec string
+		restsOn           bool
+	}{
+		"the new model alone":    {"", spec(owned), true},
+		"the baseline alone":     {"", spec(f.closedAPI.ID), false},
+		"another binding alone":  {"", spec(third.ID), false},
+		"a plan citing the PASS": {pass.ID, canary.SpecJSON, true},
+	} {
+		got, err := migrationPassRestedOn(ctx, tx, "global", canary.ID, test.planVerdict, test.spec)
+		if err != nil || (got != nil) != test.restsOn || (got != nil && got.ID != pass.ID) {
+			t.Errorf("%s: rests on %+v (%v), want %v", name, got, err, test.restsOn)
 		}
 	}
 }

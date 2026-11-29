@@ -283,7 +283,10 @@ Everything above applies, with these differences:
   A superseded PASS is refused here as in [Switch in stages](#5-switch-in-stages), and also for the
   steps that leave the new model serving alone: `finish`, and `abandon` while the current model is
   down, are refused with `migration_verdict_superseded`, and traffic stays where it is. Rollback,
-  and abandon back to the current model, are never refused for the verdict. Your own evaluation
+  and abandon back to the current model, are never refused for the verdict. With the current model
+  down as well, every step is refused until you act, and the refusal names both models: the new
+  model cannot be left serving alone on a PASS a later verdict replaced. Start the current model
+  and roll back, or run a new Proof for the new model. Your own evaluation
   cannot be attached for this baseline, so here only another signed verdict for the same run and
   revision supersedes a PASS.
 - **After the canary is admitted, the 5% holds only while the current model serves.** A weighted

@@ -491,10 +491,11 @@ func (s *Store) setEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 
 // migrationPassRestedOn is the migration PASS an activation rests on: the
 // verdict the new plan cites (canary, primary), or, for a plan that cites
-// none, the active plan's verdict when the new plan leaves that verdict's
-// baseline out (finish, abandon to the new model). It is nil for every other
-// plan, rollback and abandon to the baseline included, and when the verdict
-// is not found; validateMigrationPlan and the guard refuse those.
+// none, the active plan's verdict when the new plan serves that verdict's
+// deployment without its baseline (finish, abandon to the new model). It is
+// nil for every other plan: rollback and abandon to the baseline, a plan to
+// another binding, and a verdict that is not found (validateMigrationPlan and
+// the guard refuse those).
 func migrationPassRestedOn(ctx context.Context, tx *tx, tenant, activePlanID, planVerdictID, planSpec string) (*domain.MigrationQualityVerdict, error) {
 	verdictID := planVerdictID
 	if verdictID == "" && activePlanID != "" {
@@ -517,11 +518,21 @@ func migrationPassRestedOn(ctx context.Context, tx *tx, tenant, activePlanID, pl
 		if err = json.Unmarshal([]byte(planSpec), &plan); err != nil {
 			return nil, fmt.Errorf("read the serving plan: %w", err)
 		}
+		servesJudged := false
 		for _, planned := range plan.Bindings {
 			if planned.BindingID == verdict.BindingID {
 				// The plan keeps the baseline the verdict judged against.
 				return nil, nil
 			}
+			var deploymentID string
+			if err = tx.QueryRowContext(ctx, `SELECT COALESCE(deployment_id,'') FROM backend_bindings WHERE id=? AND tenant_id=?`, planned.BindingID, tenant).Scan(&deploymentID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			servesJudged = servesJudged || (deploymentID != "" && deploymentID == verdict.DeploymentID)
+		}
+		if !servesJudged {
+			// A plan to another binding does not rest on this PASS.
+			return nil, nil
 		}
 	}
 	return &verdict, nil
