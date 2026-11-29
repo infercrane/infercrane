@@ -58,6 +58,13 @@ func (blockingLoad) Run(ctx context.Context, _ benchmark.Config) (benchmark.Resu
 	return benchmark.Result{}, ctx.Err()
 }
 
+// loadFunc is a load whose end the test decides.
+type loadFunc func(context.Context) error
+
+func (run loadFunc) Run(ctx context.Context, _ benchmark.Config) (benchmark.Result, error) {
+	return benchmark.Result{}, run(ctx)
+}
+
 func timelineFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t)
@@ -237,6 +244,53 @@ func TestCaptureTimelineFailsClosed(t *testing.T) {
 	f.target.TimelineWindow = 3 * time.Minute
 	if _, err := f.target.CaptureTimeline(context.Background(), profileIntent(f)); err == nil || servingStarted(f) {
 		t.Fatalf("unbounded window err=%v", err)
+	}
+}
+
+func TestCaptureTimelineFailsWhenTheLoadEndsInsideTheWindow(t *testing.T) {
+	// The load has not reported an end when the range opens, so only its own
+	// result can show that it did not last until the range closed.
+	afterOpening := func(opened <-chan struct{}, result error) loadFunc {
+		return func(ctx context.Context) error {
+			select {
+			case <-opened:
+				return result
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	for name, test := range map[string]struct {
+		load   func(opened <-chan struct{}) loadFunc
+		window time.Duration
+	}{
+		"finished its requests": {func(opened <-chan struct{}) loadFunc { return afterOpening(opened, nil) }, 20 * time.Millisecond},
+		// The failure is reported while the window is open. The longest window
+		// keeps that true however late the report is scheduled.
+		"failed": {func(opened <-chan struct{}) loadFunc {
+			return afterOpening(opened, errors.New("aiperf exited with status 1"))
+		}, MaxTimelineWindow},
+		// A finished load whose result arrives only after the capture: what a
+		// busy host makes of a load that ended before the window opened.
+		"finished and reported late": {func(<-chan struct{}) loadFunc {
+			return func(ctx context.Context) error {
+				<-ctx.Done()
+				return nil
+			}
+		}, 20 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := timelineFixture(t)
+			opened := make(chan struct{})
+			f.host.rangeOpened = opened
+			f.target.Load, f.target.TimelineWindow = test.load(opened), test.window
+			if _, err := f.target.CaptureTimeline(context.Background(), profileIntent(f)); err == nil || !strings.Contains(err.Error(), "load ended before the capture window closed") {
+				t.Fatalf("load that ended inside the window err=%v", err)
+			}
+			if len(f.host.profileBodies) != 1 {
+				t.Fatalf("the range must have opened once: %v", f.host.profileBodies)
+			}
+		})
 	}
 }
 

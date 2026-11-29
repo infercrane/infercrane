@@ -237,10 +237,20 @@ func (t Target) CaptureTimeline(ctx context.Context, intent acceleratorlab.Profi
 	}, nil
 }
 
+// loadEnd is how the background load of a capture stopped.
+type loadEnd struct {
+	err error
+	// early is set when the load stopped by itself instead of being cancelled
+	// after the profiler range had closed.
+	early bool
+}
+
 // traceWindow keeps load running, opens the CUDA profiler range for the
 // window, and closes it. It returns the measured window length. nsys ends the
 // serving process as soon as the range closes, so a failed /stop_profile
 // response is returned separately: the written report decides the outcome.
+// A load that stops by itself before the range has closed fails the capture:
+// its timeline would not show serving under load.
 func (t Target) traceWindow(ctx context.Context, instance *server, spec RuntimeSpec, intent acceleratorlab.ProfileIntent, window, warmup time.Duration) (time.Duration, error, error) {
 	inputTokens, outputTokens := shapeForPhase(intent.Workload)
 	concurrency := min(maxProfileConcurrent, max(1, intent.Workload.Concurrency))
@@ -250,18 +260,16 @@ func (t Target) traceWindow(ctx context.Context, instance *server, spec RuntimeS
 	}
 	loadContext, stopLoad := context.WithCancel(ctx)
 	defer stopLoad()
-	loadDone := make(chan error, 1)
+	loadDone := make(chan loadEnd, 1)
 	go func() {
 		_, err := t.Load.Run(loadContext, load)
-		loadDone <- err
+		// Only a cancelled load ran until the capture stopped it: one that
+		// returns no error finished its requests, and one that returns while
+		// its context is live stopped by itself.
+		loadDone <- loadEnd{err: err, early: err == nil || loadContext.Err() == nil}
 	}()
-	if err := sleepContext(ctx, warmup); err != nil {
+	if err := waitUnderLoad(ctx, warmup, loadDone, "opened"); err != nil {
 		return 0, nil, err
-	}
-	select {
-	case err := <-loadDone:
-		return 0, nil, fmt.Errorf("timeline load ended before the capture window opened: %v", err)
-	default:
 	}
 	body := spec.Timeline.ProfileRequest
 	if len(body) == 0 {
@@ -271,17 +279,43 @@ func (t Target) traceWindow(ctx context.Context, instance *server, spec RuntimeS
 		return 0, nil, err
 	}
 	opened := t.now()
-	if err := sleepContext(ctx, window); err != nil {
+	if err := waitUnderLoad(ctx, window, loadDone, "closed"); err != nil {
 		return 0, nil, err
 	}
 	_, stopErr := instance.post(ctx, "/stop_profile", nil)
 	measured := t.now().Sub(opened)
 	stopLoad()
-	<-loadDone
+	// The waits see a load end only once its goroutine has reported it, which
+	// can be late on a busy host. The load's own result decides.
+	if end := <-loadDone; end.early {
+		return 0, nil, loadEnded("closed", end)
+	}
 	if measured <= 0 {
 		measured = window
 	}
 	return measured, stopErr, nil
+}
+
+// waitUnderLoad waits for the duration and fails as soon as the load is known
+// to have ended, so a capture without traffic stops early.
+func waitUnderLoad(ctx context.Context, duration time.Duration, loadDone <-chan loadEnd, edge string) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case end := <-loadDone:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return loadEnded(edge, end)
+	case <-timer.C:
+		return nil
+	}
+}
+
+func loadEnded(edge string, end loadEnd) error {
+	return fmt.Errorf("timeline load ended before the capture window %s: %v", edge, end.err)
 }
 
 // nsysVersion proves the runtime image ships nsys before any serving
