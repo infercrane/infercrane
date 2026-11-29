@@ -7,6 +7,7 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { actionEnvironment } = require("./environment.js");
 
 const INDEX = path.join(__dirname, "..", "index.js");
 
@@ -74,7 +75,7 @@ async function fakeGitHub(existing = []) {
 
 function runAction(env, cwd) {
   return new Promise((resolve) => {
-    const process_ = child.spawn(process.execPath, [INDEX], { cwd, env: { ...process.env, ...env } });
+    const process_ = child.spawn(process.execPath, [INDEX], { cwd, env: actionEnvironment(env) });
     let stdout = "",
       stderr = "";
     process_.stdout.on("data", (chunk) => (stdout += chunk));
@@ -251,7 +252,7 @@ test("spec mode proves the change against the base commit's spec, then releases 
   const ws = workspace("infercrane-gate-run-");
   const base = gitRepository(ws, "name: qwen\nargs: []\n", "name: qwen\nargs: [--max-num-batched-tokens, '8192']\n");
   const cli = fakeCLI(ws.directory, runScenario);
-  const result = await runAction(runMode(ws, cli, base), ws.directory);
+  const result = await runAction(runMode(ws, cli, base, { GITHUB_RUN_ATTEMPT: "1" }), ws.directory);
   assert.equal(result.status, 0, result.stderr);
   const sequence = calls(ws.directory);
   assert.deepEqual(sequence.map((args) => args[1]), ["compare", "approve", "gate", "cancel"]);
@@ -266,8 +267,10 @@ test("spec mode proves the change against the base commit's spec, then releases 
   assert.match(fs.readFileSync(ws.output, "utf8"), /campaign-id<<[^\n]+\nrun-7\n/);
 
   // A retried step reuses the same run; re-running the job measures again.
+  // The attempt is the test's own each time, never the attempt of the job
+  // that runs this test.
   fs.rmSync(path.join(ws.directory, "calls.jsonl"));
-  await runAction(runMode(ws, cli, base), ws.directory);
+  await runAction(runMode(ws, cli, base, { GITHUB_RUN_ATTEMPT: "1" }), ws.directory);
   const again = calls(ws.directory)[0];
   assert.equal(again[again.indexOf("--idempotency-key") + 1], key);
   fs.rmSync(path.join(ws.directory, "calls.jsonl"));

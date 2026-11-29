@@ -94,7 +94,7 @@ OPTIONS = {
 }
 IMAGE_FOR = {"llama-cpp-q4-k-m-generated": "model_image_q4"}
 CANDIDATES = [CONTROL]  # filled by plan() from the diagnosis
-STATE_WORDS = {"proposed": "queued", "provisioning": "starting a server", "ready": "server ready", "measuring": "measuring against your current setup, taking turns",
+STATE_WORDS = {"proposed": "queued", "provisioning": "starting a server", "ready": "server ready", "measuring": "measuring, each setup on its own server in the same time window",
                "validating": "checking answer quality", "ranked": "measured and ranked", "qualified": "winner, ready to roll out", "rejected": "rejected",
                "inconclusive": "no clear result", "failed": "failed", "cancelled": "cancelled", "cleaned": "server removed", "guarding": "safety check", "guard_passed": "passed the safety check"}
 REASON_WORDS = {"measured_no_measurable_difference": "no real difference from your current setup", "release_guard_rejected": "failed the safety check",
