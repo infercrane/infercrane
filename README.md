@@ -144,24 +144,24 @@ dials out only, and keeps prompts and answers in your network
 
 ## Install
 
-Install the `v2.1.0` CLI with Homebrew, or the SDKs from the release:
+Install the `v2.2.0` CLI with Homebrew, or the SDKs from the release:
 
 ```bash
 brew install infercrane/tap/infercrane
 python -m pip install \
-  'https://github.com/infercrane/infercrane/releases/download/v2.1.0/infercrane-2.1.0-py3-none-any.whl'
-npm install '@infercrane/sdk@2.1.0'
+  'https://github.com/infercrane/infercrane/releases/download/v2.2.0/infercrane-2.2.0-py3-none-any.whl'
+npm install '@infercrane/sdk@2.2.0'
 ```
 
 Release archives and Terraform provider binaries are on the
-[`v2.1.0` release](https://github.com/infercrane/infercrane/releases/tag/v2.1.0). Other interfaces:
+[`v2.2.0` release](https://github.com/infercrane/infercrane/releases/tag/v2.2.0). Other interfaces:
 the control API, a [GitHub Action](docs/integrations/github-actions.mdx), a
 [Terraform provider](docs/integrations/terraform.mdx), and a read-only [MCP server](docs/integrations/mcp.mdx).
 `main` holds work for the next release; the hosted documentation follows `main`.
 
 ## Status
 
-`v2.1.0` is the current stable release. Every model, engine, GPU and provider combination has its own
+`v2.2.0` is the current stable release. Every model, engine, GPU and provider combination has its own
 qualification state, and absence from the evidence means unqualified, not incompatible:
 
 - Local race, PostgreSQL, fault-injection, Docker, Kind, KWOK, package, migration, security, and
