@@ -12,6 +12,7 @@ import (
 	"github.com/infercrane/infercrane/internal/apibaseline"
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/modelapicatalog"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 	"github.com/infercrane/infercrane/internal/qualityevidence"
@@ -156,30 +157,54 @@ func TestALoadReadsTheVerdictsWhateverTheBaseline(t *testing.T) {
 	}
 }
 
-// A migration run that qualified a setup and was then cleaned up recovers its
-// winner from the recorded verdict (decidedBeforeCleanup). With the verdicts
-// unread, the report states no outcome, never "No setup qualified", and says it
-// is not ready; once they are read, it shows the recorded winner.
+// A migration run that qualified a setup and was then cleaned up, or
+// cancelled, recovers its winner from the recorded verdict
+// (decidedBeforeCleanup). With the verdicts unread, the report states no
+// outcome, never "No setup qualified" or "Cancelled", every reason under it
+// says not known, and it says it is not ready; once they are read, it shows
+// the recorded winner.
 func TestACleanedMigrationRunStatesNoOutcomeWithoutItsVerdicts(t *testing.T) {
 	t.Parallel()
-	evidence := func(unread bool) Evidence {
-		f := cleanedFixture("winner")
-		f.arms[1].failure = "approval_expired_before_activation"
-		e := f.evidence()
-		e.CurrentAPI = &CurrentAPIEvidence{Endpoint: "support-bot", Binding: "primary", BindingID: "binding-1", Now: time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC), VerdictsUnread: unread,
-			Verdicts: []domain.MigrationQualityVerdict{{ID: "verdict-1", CandidateRunID: "winner", BindingID: "binding-1", RevisionID: "rev-winner", Verdict: releaseguard.QualityPass, Code: "quality_within_policy", MarginPercent: 5}}}
-		if unread {
-			e.CurrentAPI.Verdicts = nil
-		}
-		return e
-	}
-	unread := Assemble(evidence(true))
-	if unread.Outcome.Kind != OutcomeUnknown || !strings.Contains(unread.Outcome.Headline, "Not known: the verdicts could not be read") || strings.Contains(unread.Outcome.Headline, "No setup qualified") || !unread.VerdictsUnread() {
-		t.Fatalf("unread verdicts stated an outcome: %+v (not ready %v)", unread.Outcome, unread.VerdictsUnread())
-	}
-	read := Assemble(evidence(false))
-	if read.Outcome.Kind != OutcomeWinnerSelected || read.Outcome.WinnerCandidateID != "winner" || read.VerdictsUnread() {
-		t.Fatalf("the recorded winner was not recovered once the verdicts were read: %+v", read.Outcome)
+	for name, prepare := range map[string]func(*fixture){
+		"approval ended": func(f *fixture) { f.arms[1].failure = "approval_expired_before_activation" },
+		"cancelled": func(f *fixture) {
+			f.state, f.arms[1].state, f.arms[1].failure = optimizationcampaign.CampaignCancelled, optimizationcampaign.CandidateCancelled, "execution_cancelled"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			evidence := func(unread bool) Evidence {
+				f := cleanedFixture("winner")
+				prepare(&f)
+				e := f.evidence()
+				e.CurrentAPI = &CurrentAPIEvidence{Endpoint: "support-bot", Binding: "primary", BindingID: "binding-1", Now: time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC), VerdictsUnread: unread,
+					Verdicts: []domain.MigrationQualityVerdict{{ID: "verdict-1", CandidateRunID: "winner", BindingID: "binding-1", RevisionID: "rev-winner", Verdict: releaseguard.QualityPass, Code: "quality_within_policy", MarginPercent: 5}}}
+				if unread {
+					e.CurrentAPI.Verdicts = nil
+				}
+				return e
+			}
+			unread := Assemble(evidence(true))
+			if unread.Outcome.Kind != OutcomeUnknown || !strings.Contains(unread.Outcome.Headline, "Not known: the verdicts could not be read") || strings.Contains(unread.Outcome.Headline, "No setup qualified") || !unread.VerdictsUnread() {
+				t.Fatalf("unread verdicts stated an outcome: %+v (not ready %v)", unread.Outcome, unread.VerdictsUnread())
+			}
+			reasons := []string{unread.Quality.Reason, unread.Noise.Reason, unread.CurrentAPI.Quality.Reason}
+			for _, metric := range unread.Metrics {
+				reasons = append(reasons, metric.Reason)
+			}
+			for _, reason := range reasons {
+				if !strings.Contains(reason, "not known") || strings.Contains(reason, "qualified") || strings.Contains(reason, "chosen") || strings.Contains(reason, "cancelled") {
+					t.Fatalf("a reason under an unknown outcome says otherwise: %q (all %q)", reason, reasons)
+				}
+			}
+			if text := Text(Document{Report: unread}); strings.Contains(text, "No setup qualified") || strings.Contains(text, "Cancelled.") {
+				t.Fatalf("the rendered report states an outcome: %s", text)
+			}
+			read := Assemble(evidence(false))
+			if read.Outcome.Kind != OutcomeWinnerSelected || read.Outcome.WinnerCandidateID != "winner" || read.VerdictsUnread() {
+				t.Fatalf("the recorded winner was not recovered once the verdicts were read: %+v", read.Outcome)
+			}
+		})
 	}
 }
 

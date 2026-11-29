@@ -139,7 +139,8 @@ serve is never ended this way: a 429, 401 or 403 from its own replica is tried a
 A failed request on either side stops the check instead of scoring zero, so a rate-limited closed
 API never makes a setup look better. An answer with no text scores zero. The verdict is signed with
 the control plane's key and binds both sides' evidence digests. Answers are compared in memory and
-never stored.
+never stored. The setup's own evidence row reads `passed` only for a PASS verdict; rows recorded
+before 29 November 2026 read `passed` for anything but BLOCK, so read the verdict, not that flag.
 
 To use your own evaluator instead, create the run with `--quality-check customer_evidence`, then
 attach signed results for both sides from the same suite and evaluator: the setup's revision as
@@ -255,6 +256,14 @@ Everything above applies, with these differences:
   The verdict names the revision of the current model that answered. After a new revision there,
   run a new Proof. `infercrane optimize activate` keeps trying a canary refused because the current
   model is not routed yet for 30 minutes, then fails with the command that takes it by hand.
+
+  The newest verdict for the new model's revision decides every step that cites one. A PASS that a
+  newer UNKNOWN or BLOCK for the same setup and revision replaced, for example from your own
+  evaluation attached later, starts no canary and no primary step: the step is refused with
+  `migration_verdict_superseded`, naming the newer verdict, also when that verdict lands between the
+  check and the switch. `optimize activate` takes the newest verdict and ends with
+  `optimization_migration_verdict_superseded`. Rollback cites no verdict and is never refused this
+  way.
 - **After the canary is admitted, the 5% holds only while the current model serves.** A weighted
   plan publishes only the routes that are ready. If the current model goes down after the canary was
   admitted, the new model serves all of the endpoint's traffic until the current model is back,

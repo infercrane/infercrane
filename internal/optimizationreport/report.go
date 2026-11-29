@@ -49,6 +49,8 @@ const (
 	// verdicts that could not be read: no outcome is stated until a later
 	// read has them.
 	OutcomeUnknown = "unknown"
+	// verdictsUnreadWords is every reason under an unknown outcome.
+	verdictsUnreadWords = "not known: the verdicts could not be read"
 
 	DecisionImproved     = "improved"
 	DecisionRegressed    = "regressed"
@@ -727,12 +729,14 @@ func outcome(campaign domain.OptimizationCampaign, baseline, winner *arm, done, 
 		result.Activated = winner.run.State == optimizationcampaign.CandidatePromoted || winner.run.State == optimizationcampaign.CandidateObserved
 	}
 	switch {
+	// Unread verdicts come first: a cancelled run could still have a setup
+	// that qualified on its verdict, as a read with the verdicts would show.
+	case winner == nil && done && verdictsUnknown:
+		result.Kind = OutcomeUnknown
 	case winner == nil && campaign.State == optimizationcampaign.CampaignCancelled:
 		result.Kind = OutcomeCancelled
 	case winner == nil && !done:
 		result.Kind = OutcomeInProgress
-	case winner == nil && verdictsUnknown:
-		result.Kind = OutcomeUnknown
 	case winner == nil:
 		result.Kind = OutcomeNoWinner
 	case baseline != nil && winner.run.ID == baseline.run.ID:
@@ -876,6 +880,8 @@ func metrics(kind string, baseline, winner *arm, simulated, useful bool) []Metri
 			metric.Reason = "the campaign is still running"
 		case OutcomeCancelled:
 			metric.Reason = "the campaign was cancelled before a setup qualified"
+		case OutcomeUnknown:
+			metric.Reason = verdictsUnreadWords
 		case OutcomeNoWinner:
 			metric.Reason = "no setup qualified"
 			metric.Baseline, _ = ownValue(spec, baseline)
@@ -1001,8 +1007,11 @@ func quality(campaign domain.OptimizationCampaign, kind string, baseline, winner
 	result := Quality{Verdict: releaseguard.QualityUnknown, Basis: BasisUnknown, Evals: []QualityEval{}}
 	if winner == nil {
 		result.Reason = "no setup qualified"
-		if kind == OutcomeInProgress {
+		switch kind {
+		case OutcomeInProgress:
 			result.Reason = "the campaign is still running"
+		case OutcomeUnknown:
+			result.Reason = verdictsUnreadWords
 		}
 		return result
 	}
@@ -1179,8 +1188,11 @@ func noise(objectiveMetric, kind string, baseline, winner *arm, arms map[string]
 		fillNoise(&result, closest)
 	default:
 		result.Reason = "no setup qualified"
-		if kind == OutcomeInProgress {
+		switch kind {
+		case OutcomeInProgress:
 			result.Reason = "the campaign is still running"
+		case OutcomeUnknown:
+			result.Reason = verdictsUnreadWords
 		}
 	}
 	return result

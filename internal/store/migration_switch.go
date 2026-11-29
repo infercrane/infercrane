@@ -117,6 +117,30 @@ func checkMigrationVerdict(verdict domain.MigrationQualityVerdict, endpointID st
 	return payload, nil
 }
 
+// newerMigrationVerdict is the newest verdict recorded after this one for the
+// same campaign, candidate run and revision, when it is not a PASS: the newest
+// verdict decides, so it supersedes this PASS. It is nil when none does; a
+// verdict recorded at the same instant does not supersede.
+func newerMigrationVerdict(ctx context.Context, q queryRower, tenant string, verdict domain.MigrationQualityVerdict) (*domain.MigrationQualityVerdict, error) {
+	newest, err := scanMigrationVerdict(q.QueryRowContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND campaign_id=? AND candidate_run_id=? AND revision_id=? ORDER BY created_at DESC, id DESC LIMIT 1`,
+		tenant, verdict.CampaignID, verdict.CandidateRunID, verdict.RevisionID))
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if newest.ID == verdict.ID || newest.Verdict == releaseguard.QualityPass || !newest.CreatedAt.After(verdict.CreatedAt) {
+		return nil, nil
+	}
+	return &newest, nil
+}
+
+// supersededWords say which newer verdict replaced a PASS.
+func supersededWords(newer domain.MigrationQualityVerdict) string {
+	return fmt.Sprintf("a newer verdict for this setup's revision is %s (%s, %s): a superseded PASS starts nothing; run a new Proof", newer.Verdict, newer.Code, newer.ID)
+}
+
 // checkMigrationBaseline compares what a verdict judged with what its
 // baseline binding serves now. A closed API is named by its binding alone.
 // An open model is pinned to the deployment and revision that answered the
@@ -470,6 +494,16 @@ func (s *Store) evaluateMigrationGuard(ctx context.Context, tenant string, resol
 		topology["migration_verdict"] = verdictErr.Error()
 		return record("REJECT", []string{"migration_quality_verdict_invalid"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
 	}
+	// The newest verdict for the setup's revision decides: a PASS that a newer
+	// UNKNOWN or BLOCK replaced admits no step.
+	newer, newerErr := newerMigrationVerdict(ctx, s, tenant, verdict)
+	if newerErr != nil {
+		return domain.EndpointReleaseGuardEvaluation{}, true, fmt.Errorf("%w: %v", ErrMigrationRead, newerErr)
+	}
+	if newer != nil {
+		topology["migration_verdict"], topology["superseded_by"] = supersededWords(*newer), newer.ID
+		return record("REJECT", []string{"migration_verdict_superseded"}, map[string]any{"active": externalMetrics, "plan_topology": topology})
+	}
 	if step == MigrationStepCanary {
 		if share := canaryBasisPoints(*resolved.CandidatePlan, ownedID); share > MaxMigrationCanaryBasisPoints {
 			topology["canary_basis_points"] = share
@@ -698,7 +732,10 @@ func (s *Store) StageMigration(ctx context.Context, tenant, endpointName, step, 
 	if stage.Evaluation.Decision != "PASS" {
 		return stage, nil
 	}
-	if err = s.setEndpointPlan(ctx, tenant, endpointName, plan.ID, "active", &preparedOn); errors.Is(err, ErrConflict) {
+	if err = s.setEndpointPlan(ctx, tenant, endpointName, plan.ID, "active", &preparedOn); errors.Is(err, domain.ErrMigrationVerdictSuperseded) {
+		// A newer verdict was recorded after the guard read them.
+		return stage, err
+	} else if errors.Is(err, ErrConflict) {
 		// The candidate or the active plan changed after the evaluation.
 		return stage, errEndpointPlanChanged
 	} else if err != nil {
@@ -756,6 +793,10 @@ func (s *Store) StartMigrationCanary(ctx context.Context, tenant, endpoint, verd
 	if err == nil && !stage.Activated && strings.Contains(stage.Evaluation.ReasonCodesJSON, `"migration_canary_baseline_not_routed"`) {
 		// Transient: the caller may wait and try again.
 		return false, stage.Evaluation.Decision, domain.ErrMigrationBaselineNotRouted
+	}
+	if err == nil && !stage.Activated && strings.Contains(stage.Evaluation.ReasonCodesJSON, `"migration_verdict_superseded"`) {
+		// For good: the newest verdict for the setup's revision is not PASS.
+		return false, stage.Evaluation.Decision, domain.ErrMigrationVerdictSuperseded
 	}
 	return stage.Activated, stage.Evaluation.Decision, err
 }

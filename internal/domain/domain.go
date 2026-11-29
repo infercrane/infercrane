@@ -1050,6 +1050,12 @@ type RouterGeneration struct {
 // transient; the canary can be taken once the baseline serves.
 var ErrMigrationBaselineNotRouted = errors.New("the migration's baseline is not routed and ready on the endpoint yet")
 
+// ErrMigrationVerdictSuperseded: a migration step cited a PASS verdict that a
+// newer verdict for the same campaign, setup and revision (an UNKNOWN or a
+// BLOCK from later evidence) replaced. The newest verdict decides, so the
+// step is refused for good; a new Proof can pass again.
+var ErrMigrationVerdictSuperseded = errors.New("a newer migration verdict for this setup's revision is not PASS")
+
 type Replica struct {
 	ID, TenantID, DeploymentID, RevisionID, ExternalKey, LifecycleState string
 	Provider, ProviderRequestID, ProviderResourceID                     string

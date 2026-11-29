@@ -11,6 +11,7 @@ import (
 
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/operations"
+	"github.com/infercrane/infercrane/internal/releaseguard"
 	"github.com/infercrane/infercrane/internal/workflows"
 )
 
@@ -192,16 +193,21 @@ func startMigrationCanary(ctx context.Context, store ActivationStore, campaign d
 	if err != nil {
 		return operations.Retryable("optimization_migration_verdict_lookup_failed", err)
 	}
-	verdictID := ""
+	// The newest verdict for the candidate's run and revision decides, as every
+	// reader reads it: an older PASS that a newer UNKNOWN or BLOCK replaced
+	// starts no canary.
+	reading := ReadMigrationVerdict(candidate, MigrationVerdicts{Rows: verdicts, Read: true})
+	passed := false
 	for _, verdict := range verdicts {
-		if verdict.CandidateRunID == candidate.ID && verdict.RevisionID == candidate.RevisionID && verdict.Verdict == "PASS" {
-			verdictID = verdict.ID
-			break
-		}
+		passed = passed || (verdict.CandidateRunID == candidate.ID && verdict.RevisionID == candidate.RevisionID && verdict.Verdict == releaseguard.QualityPass)
 	}
-	if verdictID == "" {
-		return operations.Permanent("optimization_migration_verdict_missing", errors.New("the candidate has no PASS migration verdict against the closed API"))
+	switch {
+	case !passed:
+		return operations.Permanent("optimization_migration_verdict_missing", errors.New("the candidate has no PASS migration verdict against its baseline"))
+	case !reading.Passed():
+		return operations.Permanent("optimization_migration_verdict_superseded", fmt.Errorf("%w: the newest verdict for the candidate's revision is %s (%s, %s)", domain.ErrMigrationVerdictSuperseded, reading.Row.Verdict, reading.Row.Code, reading.Row.ID))
 	}
+	verdictID := reading.Row.ID
 	activated, decision, err := switcher.StartMigrationCanary(ctx, campaign.TenantID, endpoint, verdictID)
 	if errors.Is(err, domain.ErrMigrationBaselineNotRouted) {
 		hint := fmt.Errorf("%w; when the endpoint serves on its baseline, take the canary step with: infercrane migrate canary %s --verdict %s", err, endpoint, verdictID)
@@ -213,6 +219,9 @@ func startMigrationCanary(ctx context.Context, store ActivationStore, campaign d
 			return operations.Retryable("optimization_migration_baseline_not_routed", hint)
 		}
 		return operations.Permanent("optimization_migration_baseline_not_routed", hint)
+	}
+	if errors.Is(err, domain.ErrMigrationVerdictSuperseded) {
+		return operations.Permanent("optimization_migration_verdict_superseded", err)
 	}
 	if errors.Is(err, domain.ErrConflict) {
 		return operations.Permanent("optimization_migration_canary_refused", err)

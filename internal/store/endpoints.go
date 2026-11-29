@@ -423,8 +423,8 @@ func (s *Store) setEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 	if expectedActive != nil && activePlanID != *expectedActive {
 		return errEndpointPlanChanged
 	}
-	var planEndpoint string
-	if err = tx.QueryRowContext(ctx, `SELECT endpoint_id FROM serving_plans WHERE id=? AND tenant_id=?`, planID, tenant).Scan(&planEndpoint); errors.Is(err, sql.ErrNoRows) {
+	var planEndpoint, migrationVerdictID string
+	if err = tx.QueryRowContext(ctx, `SELECT endpoint_id,COALESCE(spec_json::jsonb->>'migration_verdict_id','') FROM serving_plans WHERE id=? AND tenant_id=?`, planID, tenant).Scan(&planEndpoint, &migrationVerdictID); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return err
@@ -449,6 +449,25 @@ func (s *Store) setEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 		}
 		if decision != "PASS" || evaluatedActive != activePlanID {
 			return fmt.Errorf("%w: current endpoint candidate lacks a PASS decision against the current active plan", ErrConflict)
+		}
+	}
+	if slot == "active" && migrationVerdictID != "" {
+		// Under the endpoint's lock, the newest verdict for the setup's
+		// revision decides: one recorded after the guard read the verdicts
+		// still supersedes the PASS this plan cites. Only the canary and
+		// primary plans cite a verdict; rollback never does.
+		verdict, verdictErr := migrationVerdictRow(ctx, tx, tenant, migrationVerdictID)
+		if verdictErr != nil && !errors.Is(verdictErr, domain.ErrNotFound) {
+			return verdictErr
+		}
+		if verdictErr == nil {
+			newer, newerErr := newerMigrationVerdict(ctx, tx, tenant, verdict)
+			if newerErr != nil {
+				return newerErr
+			}
+			if newer != nil {
+				return fmt.Errorf("%w: %w: %s", ErrConflict, domain.ErrMigrationVerdictSuperseded, supersededWords(*newer))
+			}
 		}
 	}
 	column := "candidate_serving_plan_id"
