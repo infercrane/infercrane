@@ -17771,7 +17771,7 @@
         "additionalProperties": false,
         "properties": {
           "defaults_applied": {
-            "description": "Fields the request left out and InferCrane filled with defaults: kind, peak_concurrent_requests, input_tokens, output_tokens, and provider when no cloud was named and the suggested setup is priced and drafted on the cloud InferCrane chose (the setup's provider).",
+            "description": "Fields the request left out and InferCrane filled with defaults: kind, peak_concurrent_requests, input_tokens, output_tokens, and provider when no cloud was named and a setup is suggested: the suggested setup's provider is the cloud InferCrane chose, the compatible cloud with the lowest current listed hourly price for its GPU or, without one, a fixed order, and that cloud may have no price or connection yet.",
             "items": {
               "type": "string"
             },

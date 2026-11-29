@@ -590,7 +590,7 @@ that sets it: `Defaults used: --kind chat, --cloud runpod.`
 | `--ttft-p95-ms`, `--tpot-p95-ms` | Latency target |
 | `--budget` | Monthly budget in US dollars |
 | `--closed-model` | The closed model you use today; the answer points to the migration Proof |
-| `--cloud`, `--region`, `--gpu` | Where to plan for. Without `--cloud`, each setup is priced on a cloud InferCrane chose, and the answer names it |
+| `--cloud`, `--region`, `--gpu` | Where to plan for. Without `--cloud`, each setup goes to the compatible cloud with the lowest current listed hourly price for its GPU, and the answer names it |
 | `--spec FILE` | Write the suggested setup as a DeploymentSpec |
 | `--output` | `human` or `json` |
 
@@ -1188,8 +1188,8 @@ infercrane explain cold-start qwen-prod
 
 ## Models and recipes
 
-Explore the built-in reviewed catalog without contacting a control plane or signing in (`models
-check` is the one subcommand that asks the control plane, and it needs sign-in):
+Explore the built-in reviewed catalog without contacting a control plane or signing in. `models
+check`, `models import` and `models adapter-check` ask the control plane, so they need sign-in:
 
 ```bash
 infercrane models

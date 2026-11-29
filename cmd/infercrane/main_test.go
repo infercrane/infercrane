@@ -1789,16 +1789,18 @@ func TestDeploymentsAcceptsListAndSaysWhatToType(t *testing.T) {
 	defer server.Close()
 	t.Setenv("NO_COLOR", "1")
 	cfg := config.Config{ControlURL: server.URL, APIKey: "secret"}
-	for _, args := range [][]string{nil, {"list"}, {"ls"}, {"list", "--output", "json"}} {
+	for _, args := range [][]string{nil, {"list"}, {"ls"}, {"list", "--output", "json"}, {"--output", "json", "list"}, {"--output", "human", "ls"}} {
 		output, err := captureStdout(t, func() error { return listDeployments(context.Background(), cfg, args) })
 		if err != nil || !strings.Contains(output, "qwen-chat") {
 			t.Fatalf("%v: err=%v output:\n%s", args, err, output)
 		}
 	}
 	before := requests
-	err := listDeployments(context.Background(), cfg, []string{"qwen-chat"})
-	if err == nil || !strings.Contains(err.Error(), "Run `infercrane deployments`, or `infercrane status qwen-chat` for one deployment.") || requests != before {
-		t.Fatalf("a deployment name: err=%v requests=%d", err, requests-before)
+	for _, args := range [][]string{{"qwen-chat"}, {"--output", "json", "qwen-chat"}, {"list", "qwen-chat"}} {
+		err := listDeployments(context.Background(), cfg, args)
+		if err == nil || !strings.Contains(err.Error(), "Run `infercrane deployments`, or `infercrane status qwen-chat` for one deployment.") || requests != before {
+			t.Fatalf("%v: err=%v requests=%d", args, err, requests-before)
+		}
 	}
 }
 
@@ -1831,7 +1833,7 @@ func TestStartHelpNamesNumericFlags(t *testing.T) {
 	if err != nil || !strings.Contains(deployHelp, "--max-model-len int") {
 		t.Fatalf("deploy help is missing --max-model-len: %v\n%s", err, deployHelp)
 	}
-	for _, expected := range []string{"--peak int", "--input-tokens int", "--output-tokens int", "--ttft-p95-ms int", "--tpot-p95-ms int", "--budget float"} {
+	for _, expected := range []string{"--peak int", "--input-tokens int", "--output-tokens int", "--ttft-p95-ms int", "--tpot-p95-ms int", "--budget float", "--output string"} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("help is missing %q:\n%s", expected, output)
 		}
@@ -1848,5 +1850,13 @@ func TestStartHelpNamesNumericFlags(t *testing.T) {
 	})
 	if err != nil || received.Workload == nil || received.Workload.PeakConcurrentRequests != 4 || received.MonthlyBudgetUSD == nil || *received.MonthlyBudgetUSD != 1500.5 || !strings.Contains(output, "$1,500.50 a month") {
 		t.Fatalf("err=%v request=%+v output:\n%s", err, received, output)
+	}
+	// A budget at a tie of cents rounds the same way in the header and on
+	// the Budget line: one formatter, half away from zero.
+	output, err = captureStdout(t, func() error {
+		return run(context.Background(), []string{"start", "qwen3-8b", "--gpu", "L4", "--cloud", "runpod", "--peak", "4", "--input-tokens", "500", "--output-tokens", "200", "--budget", "1500.125"})
+	})
+	if err != nil || !strings.Contains(output, "$1,500.13 a month.") || !strings.Contains(output, "within your $1,500.13.") || strings.Contains(output, "1,500.12") {
+		t.Fatalf("money at a tie: err=%v output:\n%s", err, output)
 	}
 }

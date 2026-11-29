@@ -106,8 +106,12 @@ The answer is `plan.start` (schema `infercrane.start/v1`):
 - `workload`: the inputs with defaults applied, and `defaults_applied` naming them. Without a
   workload the defaults are chat, 8 requests at once, 1,024 tokens in, and 256 out. When the
   request names no `provider` (in the field or in `intent`) and a setup is suggested,
-  `defaults_applied` also lists `provider`: the suggested setup is priced and drafted on the cloud
-  InferCrane chose, its `provider`. Money in every `reason` is written one way, such as `$1,500.00`.
+  `defaults_applied` also lists `provider`: the suggested setup's `provider` is the cloud InferCrane
+  chose, which may have no price or connection yet. With no cloud given, each setup goes to the
+  compatible cloud with the lowest current listed hourly price for its GPU (by name on a tie), so
+  alternatives can sit on different clouds and a price refresh can change the choice; without such
+  a price, a fixed order chooses, and no price enters it. Money in every `reason` is written one
+  way, such as `$1,500.00`.
 - `suggested`: one starting setup, or `null` with `reason`. The suggested setup is also
   `plan.configuration`, and its draft is the envelope's `deployment_draft`. When nothing is
   suggested, the plan is `needs_input`, `plan.configuration` and `deployment_draft` are absent (not

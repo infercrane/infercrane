@@ -118,7 +118,7 @@ func printStart(start *intentplan.StartAnswer) {
 	}
 	fmt.Printf("For %s traffic: up to %s %s at once, about %s tokens in and %s out", workload.Kind, thousands(workload.PeakConcurrentRequests), requests, thousands(workload.InputTokens), thousands(workload.OutputTokens))
 	if workload.MonthlyBudgetUSD != nil {
-		fmt.Printf(", $%s a month", money(*workload.MonthlyBudgetUSD))
+		fmt.Printf(", %s a month", intentplan.USD(*workload.MonthlyBudgetUSD))
 	}
 	fmt.Println(".")
 	if defaults := startDefaults(start); len(defaults) > 0 {
@@ -230,7 +230,7 @@ func monthly(cost intentplan.MonthlyCost) string {
 	if cost.State != intentplan.CostCurrent || cost.USD == nil {
 		return "unknown: " + cost.Reason
 	}
-	return fmt.Sprintf("$%s on %s (%s)", money(*cost.USD), cost.Provider, cost.Reason)
+	return fmt.Sprintf("%s on %s (%s)", intentplan.USD(*cost.USD), cost.Provider, cost.Reason)
 }
 
 func perMillion(cost intentplan.TokenCost) string {
@@ -242,24 +242,13 @@ func perMillion(cost intentplan.TokenCost) string {
 
 // thousands formats a count with thousands separators.
 func thousands(value int) string {
-	return strings.TrimSuffix(money(float64(value)), ".00")
-}
-
-// money formats dollars with thousands separators and cents.
-func money(value float64) string {
-	whole := fmt.Sprintf("%.2f", value)
-	integer, fraction, _ := strings.Cut(whole, ".")
-	negative := strings.HasPrefix(integer, "-")
-	integer = strings.TrimPrefix(integer, "-")
+	digits := fmt.Sprint(value)
 	var grouped strings.Builder
-	for index, digit := range integer {
-		if index > 0 && (len(integer)-index)%3 == 0 {
+	for index, digit := range digits {
+		if index > 0 && digit != '-' && (len(digits)-index)%3 == 0 {
 			grouped.WriteByte(',')
 		}
 		grouped.WriteRune(digit)
 	}
-	if negative {
-		return "-" + grouped.String() + "." + fraction
-	}
-	return grouped.String() + "." + fraction
+	return grouped.String()
 }

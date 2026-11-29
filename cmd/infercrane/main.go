@@ -530,7 +530,7 @@ func runLegacy(ctx context.Context, args []string) error {
 		if len(args) > 1 && args[1] == "adapter-check" {
 			return modelsAdapterCheckCommand(ctx, cfg, args[2:])
 		}
-		return modelsCommand(args[1:])
+		// Browsing the catalog returned before sign-in, above.
 	case "lab":
 		return labCommand(ctx, cfg, args[1:])
 	case "passport":
@@ -2369,14 +2369,21 @@ type releaseGuardView struct {
 }
 
 func listDeployments(ctx context.Context, cfg config.Config, args []string) error {
-	// "deployments list" reads like "endpoints list", so it means the same.
-	if len(args) > 0 && (args[0] == "list" || args[0] == "ls") {
+	// "deployments list" reads like "endpoints list", so it means the same,
+	// before or after the flags.
+	isList := func(arg string) bool { return arg == "list" || arg == "ls" }
+	if len(args) > 0 && isList(args[0]) {
 		args = args[1:]
 	}
 	fs := newFlagSet("deployments")
 	output := fs.String("output", "human", "human or json")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 && isList(fs.Arg(0)) {
+		if err := fs.Parse(fs.Args()[1:]); err != nil {
+			return err
+		}
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("infercrane deployments lists every deployment and takes no %q. Run `infercrane deployments`, or `infercrane status %s` for one deployment.\nusage: infercrane deployments [list] [--output human|json]", fs.Arg(0), fs.Arg(0))

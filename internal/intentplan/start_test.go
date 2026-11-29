@@ -621,9 +621,9 @@ func TestStartShowsNoPriceAtInferCranesRate(t *testing.T) {
 // Money in a Start answer has one format, with thousands separators: the
 // header's budget, the Budget line, and the monthly cost read alike.
 func TestStartWritesMoneyOneWay(t *testing.T) {
-	for value, expected := range map[float64]string{0: "$0.00", .44: "$0.44", 321.2: "$321.20", 1500: "$1,500.00", 1234567.891: "$1,234,567.89", -2.5: "-$2.50", 999.995: "$1,000.00"} {
-		if got := usd(value); got != expected {
-			t.Fatalf("usd(%v) = %q, want %q", value, got, expected)
+	for value, expected := range map[float64]string{0: "$0.00", .44: "$0.44", 321.2: "$321.20", 1500: "$1,500.00", 1234567.891: "$1,234,567.89", -2.5: "-$2.50", 1500.125: "$1,500.13", 0.125: "$0.13"} {
+		if got := USD(value); got != expected {
+			t.Fatalf("USD(%v) = %q, want %q", value, got, expected)
 		}
 	}
 	plan, err := startPlanner(t).Plan(Request{Model: "qwen3-8b", GPU: "L4", Provider: "runpod", Workload: chat(16, 40, 264), MonthlyBudgetUSD: budget(1500)})
@@ -668,6 +668,63 @@ func TestStartNamesTheCloudItChoseAsADefault(t *testing.T) {
 		}
 		if suggested := plan.Start.Suggested; test.expected != "" && strings.HasSuffix(test.expected, "provider") && (suggested == nil || suggested.Provider != "runpod") {
 			t.Fatalf("%s: the default cloud is not the suggested setup's: %+v", test.name, suggested)
+		}
+	}
+}
+
+// With no cloud named, each setup goes to the compatible cloud with the
+// lowest current listed hourly price for its GPU, so a price change moves it
+// and alternatives can sit on different clouds; the default names that cloud.
+func TestStartChoosesTheDefaultCloudByListedPrice(t *testing.T) {
+	plan := func(awsL4, awsH100 float64) Plan {
+		t.Helper()
+		planner := startPlanner(t)
+		planner.Providers = []Provider{{ID: "runpod", Label: "RunPod", State: "ready"}, {ID: "aws", Label: "AWS", State: "ready"}}
+		price := func(hourly float64) pricing.Estimate {
+			return pricing.Estimate{Currency: "USD", Hourly: hourly, CostScope: pricing.CostScopeInstanceTotal, Authority: pricing.PriceAuthorityProviderAPI, Source: "https://pricing.us-east-1.amazonaws.com", ObservedAt: planner.Now().Add(-time.Minute), StaleAfter: time.Hour}
+		}
+		planner.Prices[pricing.Request{Cloud: "aws", Region: "global", GPU: "NVIDIA L4", GPUCount: 1, Replicas: 1}] = price(awsL4)
+		planner.Prices[pricing.Request{Cloud: "aws", Region: "global", GPU: "NVIDIA H100 80GB HBM3", GPUCount: 1, Replicas: 1}] = price(awsH100)
+		result, err := planner.Plan(Request{Model: "qwen3-8b", Workload: chat(4, 500, 200)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	clouds := func(result Plan) map[string]string {
+		out := map[string]string{}
+		for _, setup := range append([]Setup{*result.Start.Suggested}, result.Start.Alternatives...) {
+			out[setup.GPU] = setup.Provider
+		}
+		if out["L4"] == "" || out["H100"] == "" {
+			t.Fatalf("the L4 and H100 setups are not both listed: %v", out)
+		}
+		return out
+	}
+	// RunPod lists L4 at $0.44 and H100 at $2.39.
+	cheaperAWS, dearerAWS := plan(.30, 3.10), plan(.60, 1.90)
+	for _, test := range []struct {
+		result Plan
+		l4     string
+	}{{cheaperAWS, "aws"}, {dearerAWS, "runpod"}} {
+		suggested := test.result.Start.Suggested
+		if !strings.Contains(strings.Join(test.result.Start.Workload.DefaultsApplied, ","), "provider") || suggested.Cost.PerMonth.Provider != suggested.Provider {
+			t.Fatalf("default cloud not named or not the priced one: %+v %+v", test.result.Start.Workload, suggested.Cost.PerMonth)
+		}
+		if suggested.GPU == "L4" && suggested.Provider != test.l4 {
+			t.Fatalf("L4 went to %q, want the lower listed price on %q", suggested.Provider, test.l4)
+		}
+	}
+	for gpu, cloud := range clouds(cheaperAWS) {
+		want := map[string]string{"L4": "aws", "H100": "runpod"}[gpu]
+		if want != "" && cloud != want {
+			t.Fatalf("%s went to %q, want %q (lowest listed price per GPU)", gpu, cloud, want)
+		}
+	}
+	for gpu, cloud := range clouds(dearerAWS) {
+		want := map[string]string{"L4": "runpod", "H100": "aws"}[gpu]
+		if want != "" && cloud != want {
+			t.Fatalf("%s went to %q, want %q (lowest listed price per GPU)", gpu, cloud, want)
 		}
 	}
 }

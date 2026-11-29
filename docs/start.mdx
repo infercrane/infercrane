@@ -52,7 +52,9 @@ other models. Each setup shows:
 
 The first lines repeat your workload, with every amount in one format (`$1,500.00`), and name each
 default that shaped the answer as the flag that sets it, with the value used. Leave out `--cloud`
-and each setup is priced on a cloud InferCrane chose; the answer names it:
+and each setup goes to the compatible cloud with the lowest current listed hourly price for its GPU,
+so alternatives can sit on different clouds and a price refresh can change the choice; the answer
+names the suggested setup's cloud:
 
 ```text
 For chat traffic: up to 4 requests at once, about 500 tokens in and 200 out, $1,500.00 a month.
