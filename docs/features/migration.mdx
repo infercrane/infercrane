@@ -132,6 +132,13 @@ curl -X POST "$INFERCRANE_URL/api/v1/endpoints/support-bot/bindings/primary/qual
 
 Both need paired per-prompt scores (`distribution`) for the bootstrap.
 
+While the run is open, each setup's quality step follows the signed verdict recorded for its
+revision: `passed` for PASS, `blocked` for BLOCK, and `inconclusive` for UNKNOWN. The score alone
+never decides it. Until a verdict is recorded, or when the run's verdicts cannot be read, the step
+is `inconclusive`: not known. Graded by InferCrane, the step shows the setup's share of graded
+prompts right; with your own evaluator, its score. The answer check's agreement limits (watch above
+5% different, block above 10%) do not apply to a migration.
+
 ## 4. Read the report
 
 `infercrane optimize report RUN` adds a **Your current API** section:

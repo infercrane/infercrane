@@ -28,6 +28,10 @@ type qualityEvidenceLookupStore interface {
 	QualityEvidenceByIDs(context.Context, string, []string) (map[string]domain.QualityEvidence, error)
 }
 
+type migrationVerdictLookupStore interface {
+	MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error)
+}
+
 // Quality step states for one candidate, as the run page and CLI show them.
 const (
 	qualityStatePending           = "pending"
@@ -80,6 +84,22 @@ type candidateQualityView struct {
 type campaignQualityInputs struct {
 	evidence        map[string]domain.QualityEvidence
 	evalSetUploaded *bool
+	// migration is set for a migration campaign, whose signed verdicts alone
+	// decide a finished candidate's step. verdicts is nil when they were not
+	// read: no verdict is then assumed, and the step reads as not known.
+	migration bool
+	verdicts  []domain.MigrationQualityVerdict
+}
+
+// verdictFor is the newest signed verdict for the candidate's run and
+// revision.
+func (inputs campaignQualityInputs) verdictFor(candidate domain.OptimizationCandidateRun) (domain.MigrationQualityVerdict, bool) {
+	for _, verdict := range inputs.verdicts {
+		if verdict.CandidateRunID == candidate.ID && verdict.RevisionID == candidate.RevisionID {
+			return verdict, true
+		}
+	}
+	return domain.MigrationQualityVerdict{}, false
 }
 
 // campaignQualityInputs reads, in one query, the evidence every listed
@@ -115,9 +135,32 @@ func (a API) campaignQualityInputs(ctx context.Context, tenant string, campaigns
 			}
 			inputs.evalSetUploaded = uploaded[digest]
 		}
+		if inputs.migration = migrationCampaign(campaign); inputs.migration && campaignJudged(campaign) {
+			if store, ok := a.Store.(migrationVerdictLookupStore); ok {
+				if rows, err := store.MigrationVerdictsForCampaign(ctx, tenant, campaign.ID); err == nil {
+					inputs.verdicts = append([]domain.MigrationQualityVerdict{}, rows...)
+				}
+			}
+		}
 		out[campaign.ID] = inputs
 	}
 	return out
+}
+
+func migrationCampaign(campaign domain.OptimizationCampaign) bool {
+	var proposal optimizer.Proposal
+	return json.Unmarshal([]byte(campaign.ProposalJSON), &proposal) == nil && proposal.Input.Migration != nil
+}
+
+// campaignJudged reports whether any candidate's check ended with evidence,
+// the only steps a verdict can decide.
+func campaignJudged(campaign domain.OptimizationCampaign) bool {
+	for _, candidate := range campaign.Candidates {
+		if candidate.QualityEvidenceID != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func campaignValidating(campaign domain.OptimizationCampaign) bool {
@@ -139,15 +182,22 @@ func candidateQuality(campaign domain.OptimizationCampaign, candidate domain.Opt
 		view.Suite, view.SuiteVersion, view.PromptCount = set.Name, set.SuiteVersion(), len(set.Prompts)
 	}
 	if candidate.QualityEvidenceID != "" {
-		if row, loaded := inputs.evidence[candidate.QualityEvidenceID]; loaded {
+		row, loaded := inputs.evidence[candidate.QualityEvidenceID]
+		if inputs.migration || (loaded && row.Evaluator == qualitycheck.GradedEvaluator) {
+			return migrationQuality(view, candidate, inputs)
+		}
+		if loaded {
 			return evidenceQuality(view, candidate, row)
 		}
 		// The deciding evidence was not read for this response, so only the
 		// candidate's own record says how the step ended.
 		view.EvidenceID = candidate.QualityEvidenceID
-		if candidate.FailureCode == optimizationcampaign.FailureQualityRejected {
+		switch candidate.FailureCode {
+		case optimizationcampaign.FailureQualityRejected:
 			view.State, view.Reason = qualityStateBlocked, "The answer check blocked this setup."
-		} else {
+		case optimizationcampaign.FailureQualityAnswersNotShownHeld:
+			view.State, view.Reason = qualityStateInconclusive, "The answer check could not show this setup's answers held, so it is not promoted."
+		default:
 			view.State, view.Reason = qualityStatePassed, "The answer check passed."
 		}
 		return view
@@ -255,6 +305,45 @@ func evidenceQuality(view candidateQualityView, candidate domain.OptimizationCan
 		view.State, view.Reason = qualityStateWatch, fmt.Sprintf("%s, inside the %.0f%% to %.0f%% watch band. Review the answers before rolling out.", matched, watch, block)
 	default:
 		view.State, view.Reason = qualityStatePassed, matched+"."
+	}
+	return view
+}
+
+// migrationQuality is a migration candidate's step once its check ended.
+// Only the signed verdict recorded for its run and revision says PASS, BLOCK
+// or UNKNOWN; the evidence row's score and passed flag never do. Without a
+// recorded verdict, or when the verdicts were not read, the step is not
+// known. The row, when read, adds what was measured: a graded row's share of
+// graded prompts right (not agreement with a reference, so the agreement
+// limits do not apply), or your own evaluator's score.
+func migrationQuality(view candidateQualityView, candidate domain.OptimizationCandidateRun, inputs campaignQualityInputs) candidateQualityView {
+	view.EvidenceID, view.Role = candidate.QualityEvidenceID, "candidate"
+	measured := ""
+	if row, loaded := inputs.evidence[candidate.QualityEvidenceID]; loaded {
+		score := row.Score
+		view.Source, view.Score, view.ReferenceRevisionID = row.Source, &score, row.ReferenceRevisionID
+		view.Suite, view.SuiteVersion, view.PromptCount, view.Evaluator = row.Suite, row.SuiteVersion, row.SampleCount, row.Evaluator
+		if view.Source == "" {
+			view.Source = domain.QualityEvidenceSourceCustomer
+		}
+		if row.Evaluator == qualitycheck.GradedEvaluator {
+			measured = fmt.Sprintf("%.1f%% of %d graded prompts right. ", row.Score*100, row.SampleCount)
+		} else {
+			measured = fmt.Sprintf("Your signed evaluation %s scored %.2f. ", row.Suite, row.Score)
+		}
+	}
+	verdict, recorded := inputs.verdictFor(candidate)
+	switch {
+	case inputs.verdicts == nil:
+		view.State, view.Reason = qualityStateInconclusive, measured+"The run's signed verdicts were not read for this response, so whether this setup's answers hold against the baseline is not known here. infercrane migrate verdicts "+candidate.CampaignID+" lists them."
+	case !recorded:
+		view.State, view.Reason = qualityStateInconclusive, measured+"No signed verdict is recorded for this setup's revision, so whether its answers hold against the baseline is not known."
+	case verdict.Verdict == releaseguard.QualityPass:
+		view.State, view.Reason = qualityStatePassed, measured+fmt.Sprintf("PASS against the baseline: the upper bound of the drop is within the %g%% margin.", verdict.MarginPercent)
+	case verdict.Verdict == releaseguard.QualityBlock:
+		view.State, view.Reason = qualityStateBlocked, measured+fmt.Sprintf("BLOCK against the baseline: the lower bound of the drop is above the %g%% margin, or the setup failed its suite.", verdict.MarginPercent)
+	default:
+		view.State, view.Reason = qualityStateInconclusive, measured+fmt.Sprintf("UNKNOWN against the baseline (%s): too few prompts, or the interval of the drop straddles the %g%% margin. A setup without a PASS verdict cannot be switched to.", verdict.Code, verdict.MarginPercent)
 	}
 	return view
 }
