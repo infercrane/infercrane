@@ -476,7 +476,7 @@ func Assemble(e Evidence) Report {
 	report.Monthly = monthly(proposal, proposalOK, kind, report.Metrics, e)
 	report.CurrentAPI = currentAPI(e, report)
 	report.Workload = workload(baseline, winner)
-	report.Candidates = candidateResults(campaign, objectiveMetric.Name, baseline, winner, arms, e.Quality)
+	report.Candidates = candidateResults(campaign, objectiveMetric.Name, baseline, winner, arms, e.Quality, e.CurrentAPI)
 	// A setup a technique made carries the technique and its result, the
 	// same view the campaign's candidate shows (CandidateTechnique).
 	for index := range report.Candidates {
@@ -1230,7 +1230,7 @@ func workload(baseline, winner *arm) Workload {
 	return result
 }
 
-func candidateResults(campaign domain.OptimizationCampaign, metric string, baseline, winner *arm, arms map[string]*arm, quality map[string]domain.QualityEvidence) []CandidateResult {
+func candidateResults(campaign domain.OptimizationCampaign, metric string, baseline, winner *arm, arms map[string]*arm, quality map[string]domain.QualityEvidence, currentAPI *CurrentAPIEvidence) []CandidateResult {
 	runs := append([]domain.OptimizationCandidateRun(nil), campaign.Candidates...)
 	sort.SliceStable(runs, func(i, j int) bool { return runs[i].Rank < runs[j].Rank })
 	out := make([]CandidateResult, 0, len(runs))
@@ -1247,7 +1247,7 @@ func candidateResults(campaign domain.OptimizationCampaign, metric string, basel
 				result.Role = "winner"
 			}
 		}
-		result.AnswerCheck = answerCheck(run, quality)
+		result.AnswerCheck = answerCheck(run, quality, currentAPI)
 		if current.bench == nil {
 			result.Reason = current.reason
 			out = append(out, result)

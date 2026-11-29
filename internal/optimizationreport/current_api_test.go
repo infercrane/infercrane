@@ -12,6 +12,7 @@ import (
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/modelapicatalog"
 	"github.com/infercrane/infercrane/internal/optimizer"
+	"github.com/infercrane/infercrane/internal/qualitycheck"
 	"github.com/infercrane/infercrane/internal/qualityevidence"
 	"github.com/infercrane/infercrane/internal/releaseguard"
 )
@@ -31,6 +32,46 @@ func migrationEvidence(t *testing.T, card *apibaseline.RateCard) Evidence {
 	encoded, _ := json.Marshal(shapes)
 	evidence.Replay.ShapeJSON = string(encoded)
 	return evidence
+}
+
+// Each setup's answer check in a migration report follows the signed verdict
+// recorded for its run and revision, as the run's quality step does. A graded
+// share right is never read by the agreement rule ("answers matched the
+// reference 89%; more than 10% different blocks a setup"), and without a
+// recorded verdict the check is unknown.
+func TestAMigrationSetupsAnswerCheckFollowsItsVerdict(t *testing.T) {
+	t.Parallel()
+	verdict := func(outcome, code, revision string) []domain.MigrationQualityVerdict {
+		return []domain.MigrationQualityVerdict{{ID: "verdict-1", CandidateRunID: "winner", BindingID: "binding-1", RevisionID: revision, Verdict: outcome, Code: code, MarginPercent: 5}}
+	}
+	for name, test := range map[string]struct {
+		verdicts []domain.MigrationQualityVerdict
+		passed   bool
+		want     string
+		says     string
+	}{
+		"PASS at 0.89 right":             {verdict(releaseguard.QualityPass, "quality_within_policy", "rev-winner"), true, releaseguard.QualityPass, "89.0% of 500 graded prompts right; PASS against the baseline: the upper bound of the drop is within the 5% margin"},
+		"PASS whatever the row's flag":   {verdict(releaseguard.QualityPass, "quality_within_policy", "rev-winner"), false, releaseguard.QualityPass, "PASS against the baseline"},
+		"BLOCK":                          {verdict(releaseguard.QualityBlock, "quality_bootstrap_regression", "rev-winner"), true, releaseguard.QualityBlock, "BLOCK against the baseline"},
+		"UNKNOWN":                        {verdict(releaseguard.QualityUnknown, "quality_bootstrap_insufficient", "rev-winner"), true, releaseguard.QualityUnknown, "UNKNOWN against the baseline (quality_bootstrap_insufficient)"},
+		"no verdict recorded":            {nil, true, releaseguard.QualityUnknown, "no signed verdict is recorded for this setup's revision, so whether its answers hold against the baseline is not known"},
+		"a verdict for another revision": {verdict(releaseguard.QualityPass, "quality_within_policy", "rev-old"), true, releaseguard.QualityUnknown, "no signed verdict is recorded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			evidence := migrationEvidence(t, rateCard())
+			evidence.Quality["quality-winner"] = domain.QualityEvidence{ID: "quality-winner", RevisionID: "rev-winner", Source: domain.QualityEvidenceSourceInferCrane, Evaluator: qualitycheck.GradedEvaluator,
+				Suite: "gsm8k-500", Score: 0.89, Passed: test.passed, SampleCount: 500}
+			evidence.CurrentAPI.Verdicts = test.verdicts
+			check := candidateByID(t, Assemble(evidence), "winner").AnswerCheck
+			if check == nil || check.Verdict != test.want || !strings.Contains(check.Reason, test.says) {
+				t.Fatalf("answer check %+v, want %s saying %q", check, test.want, test.says)
+			}
+			if check.WatchThresholdPercent != nil || check.BlockThresholdPercent != nil || check.RegressionPercent != nil || strings.Contains(check.Reason, "matched the reference") || check.Score == nil || check.Prompts != 500 {
+				t.Fatalf("a migration row read by the agreement rule: %+v", check)
+			}
+		})
+	}
 }
 
 func rateCard() *apibaseline.RateCard {

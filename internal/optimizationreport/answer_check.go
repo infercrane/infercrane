@@ -14,8 +14,14 @@ import (
 
 // answerCheck is one setup's own answer check, read from the evidence row it
 // recorded with the same rules the run applied when it gated the setup. It is
-// nil while the setup has not reached its check.
-func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.QualityEvidence) *AnswerCheck {
+// nil while the setup has not reached its check. current is set for a
+// migration campaign, whose signed verdicts decide a finished setup's check.
+func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.QualityEvidence, current *CurrentAPIEvidence) *AnswerCheck {
+	if run.QualityEvidenceID != "" {
+		if row, found := quality[run.QualityEvidenceID]; current != nil || (found && row.Evaluator == qualitycheck.GradedEvaluator) {
+			return migrationAnswerCheck(run, row, found, current)
+		}
+	}
 	check := &AnswerCheck{Verdict: releaseguard.QualityUnknown}
 	if run.QualityEvidenceID == "" {
 		switch {
@@ -85,6 +91,56 @@ func answerCheck(run domain.OptimizationCandidateRun, quality map[string]domain.
 		check.Reason = fmt.Sprintf("%s, inside the %.0f%% to %.0f%% watch band", matched, watch, block)
 	default:
 		check.Verdict, check.Reason = releaseguard.QualityPass, matched
+	}
+	return check
+}
+
+// migrationAnswerCheck is a migration setup's answer check, read as the run's
+// quality step reads it. Only the signed verdict recorded for its run and
+// revision says PASS, BLOCK or UNKNOWN; the row's score and passed flag never
+// do, and without a recorded verdict the check is unknown. The row, when
+// found, adds what was measured: a graded row's share of graded prompts right
+// (not agreement with a reference, so no agreement thresholds), or the
+// customer's evaluator score.
+func migrationAnswerCheck(run domain.OptimizationCandidateRun, row domain.QualityEvidence, found bool, current *CurrentAPIEvidence) *AnswerCheck {
+	check := &AnswerCheck{Verdict: releaseguard.QualityUnknown, EvidenceID: run.QualityEvidenceID}
+	measured := ""
+	if found {
+		score := row.Score
+		check.Score, check.Suite, check.Prompts, check.Source = &score, row.Suite, row.SampleCount, row.Source
+		if check.Source == "" {
+			check.Source = domain.QualityEvidenceSourceCustomer
+		}
+		if row.Evaluator == qualitycheck.GradedEvaluator {
+			measured = fmt.Sprintf("%.1f%% of %d graded prompts right; ", row.Score*100, row.SampleCount)
+		} else {
+			measured = fmt.Sprintf("the signed eval %s scored %.2f; ", row.Suite, row.Score)
+		}
+	}
+	var verdict *domain.MigrationQualityVerdict
+	if current != nil {
+		for index := range current.Verdicts {
+			if candidate := current.Verdicts[index]; candidate.CandidateRunID == run.ID && candidate.RevisionID == run.RevisionID {
+				verdict = &candidate
+				break
+			}
+		}
+	}
+	if verdict == nil {
+		check.Reason = measured + "no signed verdict is recorded for this setup's revision, so whether its answers hold against the baseline is not known"
+		return check
+	}
+	margin := "the margin"
+	if verdict.MarginPercent > 0 {
+		margin = fmt.Sprintf("the %g%% margin", verdict.MarginPercent)
+	}
+	switch verdict.Verdict {
+	case releaseguard.QualityPass:
+		check.Verdict, check.Reason = releaseguard.QualityPass, measured+"PASS against the baseline: the upper bound of the drop is within "+margin
+	case releaseguard.QualityBlock:
+		check.Verdict, check.Reason = releaseguard.QualityBlock, measured+"BLOCK against the baseline: the lower bound of the drop is above "+margin+", or the setup failed its suite"
+	default:
+		check.Reason = measured + fmt.Sprintf("UNKNOWN against the baseline (%s): too few prompts, or the interval of the drop straddles %s", verdict.Code, margin)
 	}
 	return check
 }
