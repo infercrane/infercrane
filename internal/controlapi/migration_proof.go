@@ -35,7 +35,7 @@ type migrationProofStore interface {
 	RecordBindingQualityEvidence(context.Context, string, string, string, domain.BindingQualityEvidence) (domain.BindingQualityEvidence, bool, error)
 	BindingQualityEvidence(context.Context, string, string, int) ([]domain.BindingQualityEvidence, error)
 	MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error)
-	StageMigration(context.Context, string, string, string, string, int, time.Duration) (store.MigrationStage, error)
+	StageMigration(context.Context, string, string, string, string, int, time.Duration, string) (store.MigrationStage, error)
 	MigrationBaselineAnswers(context.Context, string, string, string) (bool, error)
 	QualityEvalSet(context.Context, string, string) (domain.QualityEvalSet, error)
 	RecordRequest(context.Context, domain.InferenceRecord) error
@@ -382,6 +382,11 @@ func (a API) stageEndpointMigration(w http.ResponseWriter, r *http.Request) {
 		VerdictID         string `json:"verdict_id,omitempty"`
 		CanaryBasisPoints int    `json:"canary_basis_points,omitempty"`
 		WindowSeconds     int    `json:"window_seconds,omitempty"`
+		// ExpectedPlanID is the active plan the caller decided from. When
+		// the endpoint serves another, the step is refused and nothing
+		// changes. Optional: without it the step is taken against the plan
+		// the endpoint serves when the step reads it.
+		ExpectedPlanID string `json:"expected_plan_id,omitempty"`
 	}
 	if !decodeMutationBody(w, r, &request) {
 		return
@@ -398,9 +403,13 @@ func (a API) stageEndpointMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	stage, err := proofStore.StageMigration(r.Context(), actor.TenantID, r.PathValue("name"), request.Step, strings.TrimSpace(request.VerdictID), request.CanaryBasisPoints, time.Duration(request.WindowSeconds)*time.Second)
+	stage, err := proofStore.StageMigration(r.Context(), actor.TenantID, r.PathValue("name"), request.Step, strings.TrimSpace(request.VerdictID), request.CanaryBasisPoints, time.Duration(request.WindowSeconds)*time.Second, strings.TrimSpace(request.ExpectedPlanID))
 	if errors.Is(err, store.ErrMigrationRead) {
 		writeError(w, http.StatusInternalServerError, "internal", "the migration's state could not be read")
+		return
+	}
+	if code := migrationStepRefusal(err); code != "" {
+		writeError(w, http.StatusConflict, code, err.Error())
 		return
 	}
 	if writeEndpointMutationError(w, err) {
@@ -422,44 +431,62 @@ func (a API) stageEndpointMigration(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]any{"migration": map[string]any{"step": stage.Step, "activated": stage.Activated, "routing": routing, "plan": servingPlanResponse(stage.Plan), "evaluation": endpointGuardEvaluationResponse(stage.Evaluation)}})
 }
 
+// migrationStepRefusal is the error code of a step refused before it changed
+// anything, for a client to act on without reading the message: the endpoint
+// serves another plan than the step was taken from, or abandon from primary
+// would commit to the new model. A superseded PASS arrives as Release Guard's
+// evaluation, like any guard refusal. Any other refusal is a plain conflict.
+func migrationStepRefusal(err error) string {
+	switch {
+	case !errors.Is(err, domain.ErrConflict):
+		return ""
+	case errors.Is(err, domain.ErrMigrationPlanChanged):
+		return "migration_plan_changed"
+	case errors.Is(err, domain.ErrMigrationAbandonWouldCommit):
+		return "migration_abandon_would_commit"
+	}
+	return ""
+}
+
 // validMigrationCampaign checks a migration campaign's baseline before it is
 // stored: a closed API behind a traffic-managed external binding, or an open
 // model the endpoint already serves through a deployment binding the control
 // plane reaches; the workload fingerprint names a trace captured from that
-// endpoint, and the built-in check has a graded eval set.
-func (a API) validMigrationCampaign(w http.ResponseWriter, r *http.Request, tenant string, input optimizer.Request) bool {
+// endpoint, and the built-in check has a graded eval set. On success it
+// returns the baseline's kind, which the campaign records.
+func (a API) validMigrationCampaign(w http.ResponseWriter, r *http.Request, tenant string, input optimizer.Request) (string, bool) {
 	proofStore, ok := a.migrationProof(w)
 	if !ok {
-		return false
+		return "", false
 	}
 	migration := input.Migration
 	baseline, err := proofStore.MigrationBaseline(r.Context(), tenant, migration.Endpoint, migration.Binding)
 	if errors.Is(err, domain.ErrNotFound) {
 		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_not_found", "the migration endpoint has no binding by that name: name a closed API's external binding, or a deployment the endpoint serves")
-		return false
+		return "", false
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "migration baseline could not be resolved")
-		return false
+		return "", false
 	}
 	resolved, binding := baseline.Endpoint, baseline.Binding
 	switch {
 	case binding.Kind == "external" && binding.OwnershipMode != "traffic-managed":
 		// A closed API's refusal reads as it always has.
 		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_observe_only", "the closed API must route through InferCrane (traffic-managed) to be measured and switched")
-		return false
+		return "", false
 	case binding.Kind == "deployment" && (resolved.Endpoint.Residency == "customer-cloud" || binding.OwnershipMode == "agent-managed"):
 		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_agent_served", "a baseline served through an InferCrane agent in your own cloud is not covered yet: the control plane never reaches such a server")
-		return false
+		return "", false
 	case binding.Kind == "deployment" && binding.OwnershipMode != "traffic-managed" && binding.OwnershipMode != "lifecycle-managed":
 		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_observe_only", "the baseline deployment must route through InferCrane (traffic-managed or lifecycle-managed) to be measured and switched")
-		return false
+		return "", false
 	case binding.Kind == "deployment" && (baseline.Deployment.ActiveRevisionID == "" || strings.TrimSpace(baseline.Spec.Model) == ""):
 		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_not_serving", "the baseline deployment has no active revision to measure")
-		return false
+		return "", false
 	case binding.Kind == "deployment" && input.QualityCheck == optimizer.QualityCheckCustomer:
 		writeError(w, http.StatusUnprocessableEntity, "migration_baseline_customer_evidence", "a migration from an open model you serve is checked by InferCrane's graded check; your own evaluator's results for it are not supported yet")
-		return false
+		return "", false
 	}
 	if binding.Kind == "deployment" {
 		// The graded check asks a replica of the baseline's active revision;
@@ -468,42 +495,56 @@ func (a API) validMigrationCampaign(w http.ResponseWriter, r *http.Request, tena
 		ready, readyErr := proofStore.MigrationBaselineAnswers(r.Context(), tenant, baseline.Deployment.ID, baseline.Deployment.ActiveRevisionID)
 		if readyErr != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "the baseline's replicas could not be read")
-			return false
+			return "", false
 		}
 		if !ready {
 			writeError(w, http.StatusUnprocessableEntity, "migration_baseline_not_serving", "the baseline deployment has no ready replica to answer the graded check; start the run when it serves")
-			return false
+			return "", false
 		}
 	}
 	digest := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(input.WorkloadFingerprint)), "sha256:")
 	trace, err := proofStore.ReplayTraceByDigest(r.Context(), tenant, digest)
 	if err != nil || trace.EndpointID != resolved.Endpoint.ID || (trace.BindingID != "" && trace.BindingID != binding.ID) {
 		writeError(w, http.StatusUnprocessableEntity, "migration_workload_not_captured", "workload_fingerprint must name a trace captured from the migration endpoint's traffic")
-		return false
+		return "", false
 	}
 	if volume, volumeErr := replay.TraceTokenVolume(trace); volumeErr != nil || volume.Requests == 0 {
 		writeError(w, http.StatusUnprocessableEntity, "migration_workload_empty", "the captured trace holds no generation requests to replay")
-		return false
+		return "", false
 	}
 	if input.QualityCheck != optimizer.QualityCheckCustomer {
 		stored, setErr := proofStore.QualityEvalSet(r.Context(), tenant, input.QualityEvalSet)
 		if errors.Is(setErr, domain.ErrNotFound) {
 			writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_not_found", "upload the graded eval set before creating the migration")
-			return false
+			return "", false
 		}
 		if setErr != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "quality eval set could not be read")
-			return false
+			return "", false
 		}
 		set, decodeErr := qualitycheck.DecodeEvalSet([]byte(stored.Body))
 		if decodeErr != nil || !set.Graded() {
 			writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_not_graded", "a migration needs a graded eval set: grading exact_match, token_f1, or answer_line with expected answers")
-			return false
+			return "", false
 		}
 		if len(set.Prompts) < qualitycheck.MigrationBootstrapMinSamples {
 			writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_too_small", "a migration verdict needs at least 30 graded prompts")
-			return false
+			return "", false
 		}
 	}
-	return true
+	return migrationBaselineKind(binding.Kind), true
+}
+
+// migrationBaselineKind names a migration baseline's kind by its binding:
+// a closed API behind an external binding, or an open model the endpoint
+// serves through a deployment binding. Any other kind records nothing, and
+// the campaign's baseline kind then reads unknown.
+func migrationBaselineKind(bindingKind string) string {
+	switch bindingKind {
+	case "external":
+		return domain.MigrationBaselineClosedAPI
+	case "deployment":
+		return domain.MigrationBaselineDeployment
+	}
+	return ""
 }

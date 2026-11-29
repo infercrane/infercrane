@@ -4797,8 +4797,13 @@
             "minimum": 1,
             "type": "integer"
           },
+          "expected_plan_id": {
+            "description": "The active serving plan the caller decided from (the endpoint's active_serving_plan_id). When the endpoint serves another, the step is refused with migration_plan_changed (HTTP 409) and nothing changes; a step that another step overtook is refused the same way. Omitted, the step is taken against the plan the endpoint serves when it is read.",
+            "maxLength": 255,
+            "type": "string"
+          },
           "step": {
-            "description": "canary, primary (the baseline as fallback), and rollback (the baseline alone) apply to any baseline. finish (the owned deployment alone; rollback ends) and abandon (the baseline alone if it is ready, otherwise the owned deployment alone on its PASS verdict) apply to a deployment baseline only.",
+            "description": "canary, primary (the baseline as fallback), and rollback (the baseline alone) apply to any baseline. finish (the owned deployment alone; rollback ends) and abandon (the baseline alone if it is ready, otherwise the owned deployment alone on its PASS verdict) apply to a deployment baseline only. From primary, abandon while the baseline cannot serve is refused with migration_abandon_would_commit (HTTP 409), and nothing changes: finish commits to the new model.",
             "enum": [
               "canary",
               "primary",
@@ -4809,7 +4814,7 @@
             "type": "string"
           },
           "verdict_id": {
-            "description": "The signed PASS migration verdict a canary rests on; primary uses the canary's when omitted.",
+            "description": "The signed PASS migration verdict a canary rests on; primary uses the canary's when omitted. A PASS that a BLOCK or UNKNOWN for the same run and revision supersedes is refused by Release Guard with reason migration_verdict_superseded, in the usual 409 migration body.",
             "type": "string"
           },
           "window_seconds": {
@@ -11148,8 +11153,17 @@
           },
           "migration": {
             "additionalProperties": false,
-            "description": "Present for a migration Proof: the closed API the setups are compared with and would replace.",
+            "description": "Present for a migration Proof: the baseline the setups are compared with and would replace.",
             "properties": {
+              "baseline_kind": {
+                "description": "Recorded when the run was created: closed_api for a closed API behind an external binding, deployment for an open model the endpoint already serves. unknown for a run created before the kind was recorded; it is not read from the binding, which may have changed since.",
+                "enum": [
+                  "closed_api",
+                  "deployment",
+                  "unknown"
+                ],
+                "type": "string"
+              },
               "binding": {
                 "type": "string"
               },
@@ -11171,7 +11185,8 @@
               "endpoint",
               "binding",
               "dialect",
-              "max_quality_regression_percent"
+              "max_quality_regression_percent",
+              "baseline_kind"
             ],
             "type": "object"
           },
