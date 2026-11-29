@@ -72,7 +72,7 @@ func (s *Store) CreateOptimizationCampaign(ctx context.Context, campaign domain.
 		if lookupErr != nil {
 			return campaign, false, lookupErr
 		}
-		if existing.InputDigest != requested.InputDigest || existing.ModelIdentity != requested.ModelIdentity || existing.Objective != requested.Objective || existing.Source != requested.Source || existing.Intent != requested.Intent || existing.TargetDeployment != requested.TargetDeployment || existing.TargetEndpoint != requested.TargetEndpoint || existing.AgentID != requested.AgentID || !semanticJSONEqual(existing.ProposalJSON, requested.ProposalJSON) || len(existing.Candidates) != len(candidates) {
+		if !optimizationcampaign.SameRequest(existing, requested, len(candidates)) {
 			return existing, false, domain.ErrConflict
 		}
 		return existing, false, nil
@@ -141,6 +141,28 @@ func boundedJSON(value string) bool {
 
 func (s *Store) OptimizationCampaign(ctx context.Context, tenant, id string) (domain.OptimizationCampaign, error) {
 	return s.optimizationCampaign(ctx, `tenant_id=? AND id=?`, tenant, id)
+}
+
+// RetriedOptimizationCampaign returns the run this request's idempotency key
+// already made, when the request is the same one (optimizationcampaign.
+// SameRequest, as CreateOptimizationCampaign decides it): found is then true.
+// A key that made a run for another request is domain.ErrConflict, and a key
+// that made none is found false.
+func (s *Store) RetriedOptimizationCampaign(ctx context.Context, requested domain.OptimizationCampaign, setups int) (domain.OptimizationCampaign, bool, error) {
+	if requested.TenantID == "" {
+		requested.TenantID = "global"
+	}
+	existing, err := s.OptimizationCampaignByIdempotencyKey(ctx, requested.TenantID, requested.IdempotencyKey)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.OptimizationCampaign{}, false, nil
+	}
+	if err != nil {
+		return domain.OptimizationCampaign{}, false, err
+	}
+	if !optimizationcampaign.SameRequest(existing, requested, setups) {
+		return existing, false, domain.ErrConflict
+	}
+	return existing, true, nil
 }
 
 func (s *Store) OptimizationCampaignByIdempotencyKey(ctx context.Context, tenant, key string) (domain.OptimizationCampaign, error) {

@@ -164,6 +164,8 @@ func TestDataCommandListsInspectsRegistersAndDeletes(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"dataset":`+view+`,"created":true}`)
+		case r.Method == http.MethodDelete && r.URL.Query().Get("with_upload") == "true":
+			_, _ = io.WriteString(w, `{"removed":{"registration":true,"uploaded_copy":true},"still_referenced_by":{"runs_awaiting_approval":1,"runs_in_progress":0,"stay_optimized_policies":2}}`)
 		case r.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -200,6 +202,17 @@ func TestDataCommandListsInspectsRegistersAndDeletes(t *testing.T) {
 	deleted, err := captureStdout(t, func() error { return dataCommand(context.Background(), cfg, []string{"delete", digest}) })
 	if err != nil || !strings.Contains(deleted, "delete them where you keep them") {
 		t.Fatalf("delete = %q err=%v", deleted, err)
+	}
+	// With the upload, the copy goes too and the command says what still
+	// names the set.
+	withUpload, err := captureStdout(t, func() error {
+		return dataCommand(context.Background(), cfg, []string{"delete", "--with-upload", digest})
+	})
+	if err != nil || !strings.Contains(withUpload, "and its copy uploaded to InferCrane deleted") || !strings.Contains(withUpload, "1 runs awaiting approval, 0 runs in progress, 2 Stay optimized policies") {
+		t.Fatalf("delete --with-upload = %q err=%v", withUpload, err)
+	}
+	if err = dataCommand(context.Background(), cfg, []string{"list", "--with-upload"}); err == nil || !strings.Contains(err.Error(), "data delete only") {
+		t.Fatalf("--with-upload outside delete: %v", err)
 	}
 	if err = dataCommand(context.Background(), cfg, []string{"list", "extra"}); err == nil {
 		t.Fatal("a stray argument must be refused")

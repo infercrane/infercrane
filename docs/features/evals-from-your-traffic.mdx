@@ -137,6 +137,12 @@ is a new set with a new digest, because the version defaults to the build's date
 it). Deleting a registration and registering the set again starts a new retention window, counted
 from the new registration.
 
+A registered set past its expiry is refused when a plan or run names it
+(`quality_eval_set_expired`). This includes sets that had already expired before a control plane with
+this check was deployed: from that deploy on, new runs naming them are refused, while runs made
+earlier keep reading. To use such a set again, delete its registration and register it again with a
+new expiry; registering it again alone keeps the first expiry.
+
 ## What a result can and cannot say
 
 - The set says whether answers stay right on the requests you graded. Requests you did not grade are

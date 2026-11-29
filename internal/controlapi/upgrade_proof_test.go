@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/integration"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 	"github.com/infercrane/infercrane/internal/spec"
@@ -195,5 +197,74 @@ func TestProposalDeclaredSetupIsCheckedLikeADeclaration(t *testing.T) {
 	}
 	if refused := proposalDeclaredSetup(optimizer.Proposal{}, ""); refused != "" {
 		t.Fatalf("no declaration: %q", refused)
+	}
+}
+
+// registeredUpgradeStore is the agent's endpoint store that also reads Data
+// registrations and answers retries by the store's rule.
+type registeredUpgradeStore struct {
+	*upgradeProofStore
+	registered map[string]domain.Dataset
+}
+
+func (s *registeredUpgradeStore) Dataset(_ context.Context, _, digest string) (domain.Dataset, error) {
+	item, ok := s.registered[digest]
+	if !ok {
+		return domain.Dataset{}, domain.ErrNotFound
+	}
+	return item, nil
+}
+
+func (s *registeredUpgradeStore) RetriedOptimizationCampaign(_ context.Context, requested domain.OptimizationCampaign, setups int) (domain.OptimizationCampaign, bool, error) {
+	if s.campaign.ID == "" || s.campaign.IdempotencyKey != requested.IdempotencyKey {
+		return domain.OptimizationCampaign{}, false, nil
+	}
+	if !optimizationcampaign.SameRequest(s.campaign, requested, setups) {
+		return s.campaign, false, domain.ErrConflict
+	}
+	return s.campaign, true, nil
+}
+
+// A run on an agent's endpoint is a retry once its agent is read: made while
+// its eval set was kept, its retried create returns it after the set
+// expired, before the set is checked again.
+func TestARetriedAgentRunReturnsItAfterItsSetExpired(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("e", 64)
+	current := upgradeSpec(t, "kubernetes", "NVIDIA-L4")
+	proposed, err := optimizer.Upgraded(current, "0.34.0", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := optimizer.UpgradeSetups(optimizer.UpgradeComparison{Current: current, Proposed: proposed, Endpoint: "support-bot", Objective: "throughput", QualityEvalSet: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := time.Now().UTC().Add(time.Hour)
+	store := &registeredUpgradeStore{upgradeProofStore: &upgradeProofStore{fakeOptimizationCampaignStore: &fakeOptimizationCampaignStore{fakeStore: &fakeStore{}}, agent: domain.Agent{ID: "agent-1", State: "active"}},
+		registered: map[string]domain.Dataset{digest: {ContentDigest: digest, Name: "support-tasks", Kind: "task_set", ExpiresAt: &kept, Manifest: json.RawMessage(`{"uses":["evaluation"]}`)}}}
+	registry, err := integration.V1Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := (API{Store: store, APIKey: "secret", OptimizationCosts: fakeOptimizationCosts{}, Integrations: registry.Snapshot()}).Handler()
+	create := func(body map[string]any) *httptest.ResponseRecorder {
+		encoded, _ := json.Marshal(body)
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/campaigns", strings.NewReader(string(encoded)))
+		request.Header.Set("Authorization", "Bearer secret")
+		request.Header.Set("Idempotency-Key", "agent-run")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	body := map[string]any{"proposal": proposal, "intent": "evolve_endpoint", "target_endpoint": "support-bot"}
+	if response := create(body); response.Code != http.StatusCreated {
+		t.Fatalf("the run while its set was kept: %d %s", response.Code, response.Body.String())
+	}
+	expired := time.Now().UTC().Add(-time.Hour)
+	item := store.registered[digest]
+	item.ExpiresAt = &expired
+	store.registered[digest] = item
+	if response := create(body); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"created":false`) || !strings.Contains(response.Body.String(), `"id":"campaign-1"`) {
+		t.Fatalf("its retry after the set expired: %d %s", response.Code, response.Body.String())
 	}
 }

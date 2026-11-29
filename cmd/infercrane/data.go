@@ -16,7 +16,7 @@ import (
 	"github.com/infercrane/infercrane/internal/dataset"
 )
 
-const dataUsage = "usage: infercrane data list | inspect DIGEST | register MANIFEST | delete DIGEST [--output human|json]"
+const dataUsage = "usage: infercrane data list | inspect DIGEST | register MANIFEST | delete DIGEST [--with-upload] [--output human|json]"
 
 type datasetView struct {
 	ContentDigest      string          `json:"content_digest"`
@@ -40,8 +40,12 @@ func dataCommand(ctx context.Context, cfg config.Config, args []string) error {
 	action := args[0]
 	fs := newFlagSet("data " + action)
 	output := fs.String("output", "human", "human or json")
+	withUpload := fs.Bool("with-upload", false, "delete also removes the set's copy uploaded to InferCrane")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
+	}
+	if *withUpload && action != "delete" {
+		return errors.New("--with-upload applies to data delete only")
 	}
 	if err := validateOutput(*output); err != nil {
 		return err
@@ -75,6 +79,9 @@ func dataCommand(ctx context.Context, cfg config.Config, args []string) error {
 			return errors.New(dataUsage)
 		}
 		path := "/api/v1/datasets/" + url.PathEscape(fs.Arg(0))
+		if action == "delete" && *withUpload {
+			return deleteDatasetWithUpload(ctx, cfg, path, fs.Arg(0), *output)
+		}
 		if action == "delete" {
 			if err := controlJSON(ctx, cfg, http.MethodDelete, path, "", nil, nil); err != nil {
 				return err
@@ -167,4 +174,33 @@ func indentJSON(raw json.RawMessage) string {
 	}
 	pretty, _ := json.MarshalIndent(value, "  ", "  ")
 	return "  " + strings.TrimSpace(string(pretty))
+}
+
+// deleteDatasetWithUpload deletes a registration and the set's copy uploaded
+// to InferCrane in one step, and says what still names the set: those runs
+// and policies wait until it is uploaded again.
+func deleteDatasetWithUpload(ctx context.Context, cfg config.Config, path, digest, output string) error {
+	var response struct {
+		Removed struct {
+			Registration bool `json:"registration"`
+			UploadedCopy bool `json:"uploaded_copy"`
+		} `json:"removed"`
+		StillReferencedBy struct {
+			RunsAwaitingApproval  int `json:"runs_awaiting_approval"`
+			RunsInProgress        int `json:"runs_in_progress"`
+			StayOptimizedPolicies int `json:"stay_optimized_policies"`
+		} `json:"still_referenced_by"`
+	}
+	if err := controlJSON(ctx, cfg, http.MethodDelete, path+"?with_upload=true", "", nil, &response); err != nil {
+		return err
+	}
+	if output == "json" {
+		return printJSON(map[string]any{"content_digest": digest, "removed": response.Removed, "still_referenced_by": response.StillReferencedBy})
+	}
+	fmt.Printf("Registration %s and its copy uploaded to InferCrane deleted. The set's files are yours: delete them where you keep them.\n", digest)
+	references := response.StillReferencedBy
+	if total := references.RunsAwaitingApproval + references.RunsInProgress + references.StayOptimizedPolicies; total > 0 {
+		fmt.Printf("Still naming the set: %d runs awaiting approval, %d runs in progress, %d Stay optimized policies. They wait until the set is uploaded again; finished runs keep their verdicts.\n", references.RunsAwaitingApproval, references.RunsInProgress, references.StayOptimizedPolicies)
+	}
+	return nil
 }
