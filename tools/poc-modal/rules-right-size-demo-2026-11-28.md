@@ -167,5 +167,22 @@ A sleeping laptop, a reboot or a killed client ends the run. Before running it a
   when this file's sha256 was `3f97cd42c142f8ec3cd3d62b964721e5dc3eae2dcd90a31830fc69df480e268f`.
   The note at the top that these files stay on a local branch is now history. "Rung 1" above is
   an earlier experiment (training a smaller model from the 8B's answers) that did not pass its
-  own bar and is not claimed here; its own records stay unpublished. Nothing else changed after
-  launch.
+  own bar and is not claimed here; its own records stay unpublished.
+- **29 Nov 2026, after the run: the traffic's shaping differed from "Traffic" above.** That row
+  says inputs are capped at 6,000 tokens and answers at 1,024. The run used the harness's Mooncake
+  shape, which halves every input before the 6,000-token cap and caps answers at 512. The 1,024 is
+  the graded check's answer limit ("Requests in the graded check"), which the run kept. The traffic
+  shaped only the captured workload the 4B's speed was measured on, which no gate reads.
+- **29 Nov 2026, after the run: a stopped driver did not stop the servers.** "Before launch" item 4
+  says a lease that is not renewed for 180 seconds stops its server, naming "a stopped driver". The
+  pods renew their leases through the broker, which runs in its own session, and the driver had no
+  handler for TERM or HUP. So a driver killed outright would have left the servers up until the
+  broker's cap or the Modal timeout stopped them. This run's driver was not stopped. The harness has
+  since been changed so that the driver stops every server on TERM, HUP and INT, and the broker stops
+  every server and exits when its driver is gone.
+- **29 Nov 2026, after the run: the switch gate was read in part.** "Switch behaves" asks for a
+  canary of at most 5%. The driver (step 6 above) checked that the plan was weighted and cited the
+  verdict; it did not read the plan's weights, and no traffic went through the canary. The harness
+  reads the weights since.
+
+Nothing else changed after launch.
