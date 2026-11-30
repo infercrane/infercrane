@@ -4574,6 +4574,10 @@
                   }
                 ],
                 "description": "The deployment's unfinished deploy, cancelled in the same transaction that queued the deletion. Absent when there was none. Another unfinished operation, or a deploy a worker is running right now, refuses the deletion with unresolved_operation (HTTP 409)."
+              },
+              "retried_stalled_delete": {
+                "description": "true when the deployment's earlier delete had already withdrawn it and then failed or was cancelled, and this request queued a new cleanup operation with the same kind. Absent when the Idempotency-Key replays an earlier request: the response then returns that request's operation as it is, with created false.",
+                "type": "boolean"
               }
             },
             "type": "object"
@@ -9003,9 +9007,11 @@
             "type": "string"
           },
           "reservation_id": {
+            "description": "The usage reservation a settlement closes. A hosted Model API settlement names a hosted reservation, prefixed model_usage_ (the same ID that GET /requests/{id} reports for the call); an external binding settlement names a managed usage reservation, prefixed usage_. The two come from different tables, so read the prefix, not only the presence of this field.",
             "type": "string"
           },
           "spend_reservation_id": {
+            "description": "The compute spend reservation a settlement closes, for managed deployments and sandboxes.",
             "type": "string"
           },
           "tenant_id": {
@@ -22701,6 +22707,20 @@
             "required": true,
             "schema": {
               "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "true removes replicas whose provider has no replica backend registered in this control plane from InferCrane's records only. Nothing at that provider is touched, so any resource left there must be deleted there; the finished operation's result lists those replicas under records_only. Replicas on a registered provider are still deleted at the provider and verified absent. Without it, such a replica fails the deletion with provider_backend_unavailable. A replica with no recorded provider is never forgotten (provider_backend_ambiguous). Refused with HTTP 400 for a serverless deployment, whose cleanup runs through its serverless backend. Only true and false are accepted (HTTP 400 otherwise).",
+            "in": "query",
+            "name": "forget_unreachable",
+            "required": false,
+            "schema": {
+              "default": "false",
+              "enum": [
+                "true",
+                "false"
+              ],
               "type": "string"
             }
           },

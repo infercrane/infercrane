@@ -1112,3 +1112,53 @@ func TestStartupStageDurationsPreserveOnlyObservedBoundaries(t *testing.T) {
 		t.Fatalf("unobserved stage was fabricated: %#v", stages)
 	}
 }
+
+func TestDeleteOfReplicaOnUnregisteredProviderSaysNothingWasTouched(t *testing.T) {
+	store := &fakeCloudStore{deployment: domain.Deployment{ID: "deployment-1", Name: "qwen"}, replica: domain.Replica{ID: "replica-1", DeploymentID: "deployment-1", Provider: "retired-adapter", ExternalKey: "deployment-1-r0", ProviderResourceID: "cluster-r0", LifecycleState: "running"}}
+	provider := &fakeReplicaProvider{}
+	operation := domain.Operation{ID: "operation-1", LeaseOwner: "worker", LeaseGeneration: 1, RequestJSON: `{"deployment_id":"deployment-1","name":"qwen","tenant_id":"global"}`}
+	handler := QualifiedCloudHandlers(store, provider, fakeInspector{})[DeleteKind]
+	_, err := handler(context.Background(), operation)
+	var failure operations.Failure
+	if !errors.As(err, &failure) || failure.Code != "provider_backend_unavailable" || failure.Retryable {
+		t.Fatalf("failure=%+v err=%v", failure, err)
+	}
+	for _, want := range []string{"Nothing at the provider was touched", "infercrane delete qwen --forget-unreachable --yes"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not say %q", err, want)
+		}
+	}
+	if provider.deleteCalls != 0 || store.replica.LifecycleState == "deleted" || store.deleted {
+		t.Fatalf("refused delete changed state: delete_calls=%d replica=%#v deleted=%t", provider.deleteCalls, store.replica, store.deleted)
+	}
+
+	operation.RequestJSON = `{"deployment_id":"deployment-1","name":"qwen","tenant_id":"global","forget_unreachable":true}`
+	result, err := handler(context.Background(), operation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider.deleteCalls != 0 || store.replica.LifecycleState != "deleted" || !store.deleted {
+		t.Fatalf("records-only delete: delete_calls=%d replica=%#v deleted=%t", provider.deleteCalls, store.replica, store.deleted)
+	}
+	var decoded struct {
+		Deleted           bool               `json:"deleted"`
+		RecordsOnly       []ForgottenReplica `json:"records_only"`
+		ProviderUntouched string             `json:"provider_untouched"`
+	}
+	if err = json.Unmarshal([]byte(result), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.Deleted || len(decoded.RecordsOnly) != 1 || decoded.RecordsOnly[0] != (ForgottenReplica{Ordinal: 0, Provider: "retired-adapter", ProviderResourceID: "cluster-r0", ExternalKey: "deployment-1-r0"}) || !strings.Contains(decoded.ProviderUntouched, "nothing at the provider was touched") {
+		t.Fatalf("result=%s", result)
+	}
+}
+
+func TestForgetUnreachableStillDeletesReplicasOnARegisteredProvider(t *testing.T) {
+	store := &fakeCloudStore{deployment: domain.Deployment{ID: "deployment-1", Name: "qwen"}, replica: domain.Replica{ID: "replica-1", DeploymentID: "deployment-1", ExternalKey: "deployment-1-r0", ProviderResourceID: "infercrane-deployment-1-r0", LifecycleState: "running"}}
+	provider := &fakeReplicaProvider{observation: provision.Observation{Exists: true, State: "running"}}
+	operation := domain.Operation{ID: "operation-1", LeaseOwner: "worker", LeaseGeneration: 1, RequestJSON: `{"deployment_id":"deployment-1","name":"qwen","tenant_id":"global","forget_unreachable":true}`}
+	result, err := QualifiedCloudHandlers(store, provider, fakeInspector{})[DeleteKind](context.Background(), operation)
+	if err != nil || provider.deleteCalls != 1 || store.replica.LifecycleState != "deleted" || !store.deleted || result != `{"deleted":true}` {
+		t.Fatalf("delete_calls=%d replica=%#v deleted=%t result=%s err=%v", provider.deleteCalls, store.replica, store.deleted, result, err)
+	}
+}

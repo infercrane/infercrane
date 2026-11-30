@@ -2565,8 +2565,9 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 	wait := fs.Bool("wait", false, "wait for provider cleanup")
 	waitTimeout := fs.Duration("wait-timeout", 0, "stop waiting after this duration; provider cleanup continues")
 	idempotencyKey := fs.String("idempotency-key", "", "safe retry key")
+	forgetUnreachable := fs.Bool("forget-unreachable", false, "remove replicas on a provider this control plane cannot reach from InferCrane's records only")
 	output := fs.String("output", "human", "human or json")
-	name, err := parseSubjectFlags(fs, args, 0, "usage: infercrane delete DEPLOYMENT [--plan | --yes] [--wait] [--output human|json]")
+	name, err := parseSubjectFlags(fs, args, 0, "usage: infercrane delete DEPLOYMENT [--plan | --yes] [--wait] [--forget-unreachable] [--output human|json]")
 	if err != nil {
 		return err
 	}
@@ -2577,6 +2578,9 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 		return errors.New("--wait-timeout must be non-negative and requires --wait")
 	}
 	actions := []string{"withdraw deployment from new routing", "delete every provider resource and verify inventory absence", "delete the endpoint InferCrane created for the deployment unless another backend is bound to it", "release the deployment name so it can be deployed again"}
+	if *forgetUnreachable {
+		actions = []string{"withdraw deployment from new routing", "delete every provider resource on a provider this control plane can reach, and verify inventory absence", "remove replicas on a provider this control plane cannot reach from InferCrane's records only; nothing at that provider is touched, so delete what is left there yourself", "delete the endpoint InferCrane created for the deployment unless another backend is bound to it", "release the deployment name so it can be deployed again"}
+	}
 	if *planOnly {
 		if *output == "json" {
 			encoded, _ := json.MarshalIndent(map[string]any{"deployment": name, "actions": actions}, "", "  ")
@@ -2604,7 +2608,11 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 		Operation          domain.Operation  `json:"operation"`
 		CancelledOperation *domain.Operation `json:"cancelled_operation"`
 	}
-	if err := controlJSON(ctx, cfg, http.MethodDelete, "/api/v1/deployments/"+url.PathEscape(name), *idempotencyKey, nil, &response); err != nil {
+	deletePath := "/api/v1/deployments/" + url.PathEscape(name)
+	if *forgetUnreachable {
+		deletePath += "?forget_unreachable=true"
+	}
+	if err := controlJSON(ctx, cfg, http.MethodDelete, deletePath, *idempotencyKey, nil, &response); err != nil {
 		return fmt.Errorf("%w; safe retry key: %s", err, *idempotencyKey)
 	}
 	if response.CancelledOperation != nil && *output == "human" {
@@ -2629,8 +2637,41 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 		fmt.Println(string(encoded))
 	} else if *output == "human" {
 		fmt.Printf("Deployment  %s\nOperation   %s\nStatus      %s\nRetry key   %s\n", name, response.Operation.ID, outputTheme(*output).badge(response.Operation.Status), *idempotencyKey)
+		if *forgetUnreachable && response.Operation.Status == "succeeded" {
+			var finished struct {
+				Result json.RawMessage `json:"result"`
+			}
+			if err := controlJSON(ctx, cfg, http.MethodGet, "/api/v1/operations/"+url.PathEscape(response.Operation.ID), "", nil, &finished); err == nil {
+				fmt.Print(forgottenReplicasText(finished.Result))
+			}
+		}
 	}
 	return nil
+}
+
+// forgottenReplicasText says which replicas a delete removed from
+// InferCrane's records only, and that nothing at their provider was touched.
+// It is empty when the delete touched every provider it needed.
+func forgottenReplicasText(resultJSON []byte) string {
+	var result struct {
+		RecordsOnly []struct {
+			Ordinal            int    `json:"ordinal"`
+			Provider           string `json:"provider"`
+			ProviderResourceID string `json:"provider_resource_id"`
+			ExternalKey        string `json:"external_key"`
+		} `json:"records_only"`
+	}
+	if json.Unmarshal(resultJSON, &result) != nil || len(result.RecordsOnly) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\nRemoved from InferCrane's records only. Nothing at the provider was touched for:\n")
+	for _, replica := range result.RecordsOnly {
+		resource := emptyAs(replica.ProviderResourceID, emptyAs(replica.ExternalKey, "unknown resource"))
+		fmt.Fprintf(&b, "  replica %d on %s: %s\n", replica.Ordinal, emptyAs(replica.Provider, "an unrecorded provider"), resource)
+	}
+	b.WriteString("Check that provider and delete anything still running there yourself.\n")
+	return b.String()
 }
 
 func controlJSON(ctx context.Context, cfg config.Config, method, path, idempotencyKey string, requestBody, responseBody any) error {
@@ -3760,8 +3801,16 @@ func requestCommand(ctx context.Context, cfg config.Config, args []string) error
 	if err != nil {
 		return fmt.Errorf("decode inference response body: %w", err)
 	}
+	// The gateway's own request ID finds this call again with
+	// infercrane request inspect. It goes to stderr in human output so the
+	// answer on stdout stays clean for pipes.
+	requestID := strings.TrimSpace(response.Header.Get("X-Request-ID"))
 	if *stream {
-		return printStream(responseBody)
+		if err = printStream(responseBody); err != nil {
+			return err
+		}
+		printRequestID(requestID)
+		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(responseBody, 8<<20))
 	if err != nil {
@@ -3783,6 +3832,11 @@ func requestCommand(ctx context.Context, cfg config.Config, args []string) error
 		if err = json.Unmarshal(data, &complete); err != nil {
 			return fmt.Errorf("decode inference JSON: %w", err)
 		}
+		if object, isObject := complete.(map[string]any); isObject && requestID != "" {
+			// The upstream "id" belongs to the model server; this is
+			// InferCrane's, the one request inspect and Activity find.
+			object["infercrane_request_id"] = requestID
+		}
 		out, _ := json.MarshalIndent(complete, "", "  ")
 		fmt.Println(string(out))
 		return nil
@@ -3794,13 +3848,24 @@ func requestCommand(ctx context.Context, cfg config.Config, args []string) error
 		}
 		out, _ := json.MarshalIndent(complete, "", "  ")
 		fmt.Println(string(out))
+		printRequestID(requestID)
 		return nil
 	}
 	if len(result.Choices) == 0 {
 		return errors.New("inference response contained no choices")
 	}
 	fmt.Println(result.Choices[0].Message.Content)
+	printRequestID(requestID)
 	return nil
+}
+
+// printRequestID names the gateway request ID on stderr, with the command
+// that finds the call again.
+func printRequestID(requestID string) {
+	if requestID == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\nRequest ID  %s  (infercrane request inspect %s)\n", requestID, requestID)
 }
 
 func decodedInferenceBody(body io.Reader) (io.Reader, error) {
@@ -3833,8 +3898,28 @@ func requestInspectCommand(ctx context.Context, cfg config.Config, args []string
 	if *output == "json" {
 		return printJSON(response)
 	}
+	if response["kind"] == "hosted_model_api" {
+		fmt.Print(hostedRequestInspectionText(response))
+		return nil
+	}
 	fmt.Printf("Request        %s\n\nResolution\n  Logical model  %v\n  Endpoint       %v\n  Environment    %v\n  Binding        %v\n  Deployment     %s\n  Revision       %s\n  Target         %s\n  Provider       %v\n  Runtime        %v\n\nTiming\n  Queue          %s\n  TTFT           %s\n  Generation     %s\n  Total          %s\n\nUsage\n  Input          %s\n  Output         %s\n  Streaming      %v\n\nOutcome\n  Status         %v\n  Retries        %v\n  Fallback       %s\n  Error          %s\n\nPrivacy\n  Content        not recorded\n", response["request_id"], response["logical_model"], response["endpoint"], response["environment"], response["binding"], inspectionValue(response["deployment"]), inspectionValue(response["revision"]), inspectionValue(response["target"]), response["provider"], response["runtime"], inspectionMetric(response["queue_ms"], "ms"), inspectionMetric(response["ttft_ms"], "ms"), inspectionMetric(response["generation_ms"], "ms"), inspectionMetric(response["latency_ms"], "ms"), inspectionMetric(response["input_tokens"], "tokens"), inspectionMetric(response["output_tokens"], "tokens"), response["streaming"], response["status_code"], response["retry_count"], inspectionValue(response["fallback_reason"]), inspectionValue(response["error_type"]))
 	return nil
+}
+
+// hostedRequestInspectionText is the human view of a hosted Model API call.
+// The request log has no row for it, so it shows the billing record and says
+// what is not recorded.
+func hostedRequestInspectionText(response map[string]any) string {
+	charged := "not charged yet"
+	if value, ok := response["charged_microusd"].(float64); ok {
+		charged = fmt.Sprintf("%.6f USD", value/1_000_000)
+	} else if response["billing_state"] == "released" {
+		charged = "not charged"
+	}
+	return fmt.Sprintf("Request        %s\nKind           hosted Model API call\nModel          %s\n\nBilling\n  State          %s\n  Charged        %s\n  Input          %s\n  Output         %s\n\nTiming\n  Reserved       %s\n  Sent           %s\n  First byte     %s\n\nNot recorded\n  The request log has no entry for hosted Model API calls. Status code,\n  latency, time to first token, and routing are not recorded for them.\n\nPrivacy\n  Content        not recorded\n",
+		inspectionValue(response["request_id"]), inspectionValue(response["model"]), inspectionValue(response["billing_state"]), charged,
+		inspectionMetric(response["input_tokens"], "tokens"), inspectionMetric(response["output_tokens"], "tokens"),
+		inspectionValue(response["reserved_at"]), inspectionValue(response["sent_at"]), inspectionValue(response["response_started_at"]))
 }
 
 func inspectionValue(value any) string {
@@ -5346,7 +5431,20 @@ func controlHTTPClient(cfg config.Config, timeout time.Duration) (*http.Client, 
 		}
 		transport.TLSClientConfig = tlsConfig
 	}
-	return &http.Client{Transport: transport, Timeout: timeout}, nil
+	return &http.Client{Transport: cliUserAgent{next: transport}, Timeout: timeout}, nil
+}
+
+// cliUserAgent names this CLI and its version on every control-plane call
+// that does not name itself, so a signed-in CLI session records the version
+// that last used it, not only the one that signed in.
+type cliUserAgent struct{ next http.RoundTripper }
+
+func (c cliUserAgent) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Header.Get("User-Agent") == "" {
+		request = request.Clone(request.Context())
+		request.Header.Set("User-Agent", clilogin.UserAgent(version))
+	}
+	return c.next.RoundTrip(request)
 }
 
 func serverTLSConfig(cfg config.Config) (*tls.Config, error) {

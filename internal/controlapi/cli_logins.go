@@ -30,7 +30,7 @@ type cliLoginStore interface {
 // writes at most once per Gap per key, and never runs on the inference path.
 type CLISessionUsage struct {
 	Store interface {
-		TouchCLISession(context.Context, string, time.Time, time.Duration) error
+		TouchCLISession(context.Context, string, string, time.Time, time.Duration) error
 	}
 	Gap time.Duration
 	Now func() time.Time
@@ -41,9 +41,17 @@ type CLISessionUsage struct {
 
 const cliSessionUsageMaxTracked = 10_000
 
-func (u *CLISessionUsage) Touch(ctx context.Context, id string) {
+// Touch records that the CLI session id was used, by the CLI version its
+// User-Agent names when it names one. Each session is written at most once
+// per Gap, whatever version it names, so a client that varies its User-Agent
+// cannot turn every request into a write.
+func (u *CLISessionUsage) Touch(ctx context.Context, id, userAgent string) {
 	if u == nil || u.Store == nil || id == "" {
 		return
+	}
+	clientVersion := ""
+	if version, ok := clilogin.VersionFromUserAgent(userAgent); ok {
+		clientVersion = clilogin.ClientVersion(version)
 	}
 	now := time.Now().UTC()
 	if u.Now != nil {
@@ -65,7 +73,7 @@ func (u *CLISessionUsage) Touch(ctx context.Context, id string) {
 	u.mu.Unlock()
 	touchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	_ = u.Store.TouchCLISession(touchCtx, id, now, gap)
+	_ = u.Store.TouchCLISession(touchCtx, id, clientVersion, now, gap)
 }
 
 func (a API) now() time.Time {

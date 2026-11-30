@@ -143,7 +143,7 @@ func loginCommand(ctx context.Context, args []string) error {
 		hostname = "unknown device"
 	}
 	var started cliLoginStartResponse
-	client := clilogin.Client{DeviceName: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Version: "infercrane " + version}
+	client := clilogin.Client{DeviceName: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Version: clilogin.ClientVersion(version)}
 	if err = controlJSON(ctx, target, http.MethodPost, "/api/v1/cli/logins", "", client, &started); err != nil {
 		return fmt.Errorf("start sign-in: %w", err)
 	}

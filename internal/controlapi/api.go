@@ -2870,7 +2870,7 @@ func (a API) requestInspection(w http.ResponseWriter, r *http.Request) {
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
 	item, err := store.RequestInspectionForTenant(r.Context(), actor.TenantID, r.PathValue("id"))
 	if errors.Is(err, domain.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "request was not found")
+		a.hostedRequestInspection(w, r, actor.TenantID)
 		return
 	}
 	if err != nil {
@@ -2928,6 +2928,43 @@ func (a API) diagnoseEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "endpoint.doctor", ResourceType: "endpoint", ResourceName: r.PathValue("name"), Outcome: "succeeded"})
 	writeJSON(w, http.StatusOK, map[string]any{"data": data, "deterministic": true})
+}
+
+type hostedRequestStore interface {
+	HostedModelAPIRequestForTenant(context.Context, string, string) (domain.HostedModelAPIRequest, error)
+}
+
+// hostedRequestInspection answers request inspection for a hosted Model API
+// call. Hosted calls have no request log row; their billing record is what
+// InferCrane keeps, and the response says what that record does not hold.
+func (a API) hostedRequestInspection(w http.ResponseWriter, r *http.Request, tenant string) {
+	hosted, ok := a.Store.(hostedRequestStore)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "request was not found")
+		return
+	}
+	item, err := hosted.HostedModelAPIRequestForTenant(r.Context(), tenant, r.PathValue("id"))
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "request was not found in the request log or among hosted Model API calls")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "request evidence could not be read")
+		return
+	}
+	writeJSON(w, http.StatusOK, hostedRequestInspectionResponse(item))
+}
+
+func hostedRequestInspectionResponse(item domain.HostedModelAPIRequest) map[string]any {
+	return map[string]any{
+		"request_id": item.RequestID, "kind": "hosted_model_api", "model": item.Model, "billing_state": item.State,
+		"reserved_at": item.ReservedAt, "sent_at": item.TransmittedAt, "response_started_at": item.ResponseStartedAt, "updated_at": item.UpdatedAt,
+		"input_tokens": item.InputTokens, "output_tokens": item.OutputTokens, "charged_microusd": item.ChargedMicrousd,
+		"request_log":      "not_recorded",
+		"not_recorded":     []string{"status_code", "latency", "ttft", "routing", "supplier"},
+		"note":             "Hosted Model API calls are recorded by their billing record only. Status code, latency, time to first token, and routing are not recorded for them.",
+		"content_recorded": false,
+	}
 }
 
 func requestInspectionResponse(item domain.RequestInspection) map[string]any {
@@ -5939,17 +5976,25 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key is required and must not exceed 128 characters")
 		return
 	}
+	forgetUnreachable := false
+	if raw, present := r.URL.Query()["forget_unreachable"]; present {
+		if len(raw) != 1 || (raw[0] != "true" && raw[0] != "false") {
+			writeError(w, http.StatusBadRequest, "invalid_request", "forget_unreachable must be true or false")
+			return
+		}
+		forgetUnreachable = raw[0] == "true"
+	}
 	principal := r.Context().Value(identityKey{}).(domain.Principal)
 	resolved, err := a.Store.ResolveForTenant(r.Context(), principal.TenantID, r.PathValue("name"))
 	if errors.Is(err, domain.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		a.resubmitStalledDeploymentDelete(w, r, principal, key, forgetUnreachable)
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "deployment lookup failed")
 		return
 	}
-	request := workflows.DeleteRequest{DeploymentID: resolved.Deployment.ID, Name: resolved.Deployment.Name, Actor: principal.Name, TenantID: principal.TenantID}
+	request := workflows.DeleteRequest{DeploymentID: resolved.Deployment.ID, Name: resolved.Deployment.Name, Actor: principal.Name, TenantID: principal.TenantID, ForgetUnreachable: forgetUnreachable}
 	encoded, _ := json.Marshal(request)
 	deleteKind := workflows.DeleteKind
 	for _, target := range resolved.Targets {
@@ -5962,6 +6007,10 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 	// still needs the serverless cleanup.
 	if open, openErr := a.Store.ActiveOperationForResource(r.Context(), principal.TenantID, "deployment", resolved.Deployment.Name); openErr == nil && open.Kind == workflows.ServerlessConvergeKind {
 		deleteKind = workflows.ServerlessDeleteKind
+	}
+	if forgetUnreachable && deleteKind == workflows.ServerlessDeleteKind {
+		writeForgetUnreachableServerless(w)
+		return
 	}
 	deletion, err := a.Store.SubmitDeploymentDeleteCancelling(r.Context(), principal.TenantID, resolved.Deployment.Name, resolved.Deployment.ID, domain.Operation{Kind: deleteKind, IdempotencyKey: key, RequestJSON: string(encoded)}, workflows.DeleteCancelsKinds())
 	var open *store.OpenOperationError
@@ -5985,6 +6034,67 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", "/api/v1/operations/"+deletion.Operation.ID)
 	writeJSON(w, http.StatusAccepted, response)
+}
+
+type stalledDeploymentDeleteStore interface {
+	StalledDeploymentDeleteForTenant(context.Context, string, string, []string) (store.StalledDeploymentDelete, error)
+	ResubmitDeploymentDelete(context.Context, string, string, string, domain.Operation) (store.DeploymentDeletion, error)
+}
+
+// resubmitStalledDeploymentDelete retries the delete of a deployment whose
+// earlier delete was accepted but failed or was cancelled. Routing was
+// withdrawn then, so the deployment no longer resolves by name; only its
+// cleanup is queued again, with the same operation kind.
+func (a API) resubmitStalledDeploymentDelete(w http.ResponseWriter, r *http.Request, principal domain.Principal, key string, forgetUnreachable bool) {
+	stalledStore, ok := a.Store.(stalledDeploymentDeleteStore)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		return
+	}
+	name := r.PathValue("name")
+	stalled, err := stalledStore.StalledDeploymentDeleteForTenant(r.Context(), principal.TenantID, name, []string{workflows.DeleteKind, workflows.ServerlessDeleteKind})
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "deployment lookup failed")
+		return
+	}
+	if forgetUnreachable && stalled.Kind == workflows.ServerlessDeleteKind {
+		writeForgetUnreachableServerless(w)
+		return
+	}
+	request := workflows.DeleteRequest{DeploymentID: stalled.DeploymentID, Name: name, Actor: principal.Name, TenantID: principal.TenantID, ForgetUnreachable: forgetUnreachable}
+	encoded, _ := json.Marshal(request)
+	deletion, err := stalledStore.ResubmitDeploymentDelete(r.Context(), principal.TenantID, name, stalled.DeploymentID, domain.Operation{Kind: stalled.Kind, IdempotencyKey: key, RequestJSON: string(encoded)})
+	if errors.Is(err, domain.ErrConflict) {
+		writeError(w, http.StatusConflict, "conflict", err.Error())
+		return
+	}
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "deletion could not be submitted")
+		return
+	}
+	w.Header().Set("Location", "/api/v1/operations/"+deletion.Operation.ID)
+	response := map[string]any{"operation": operationResponse(deletion.Operation), "created": deletion.Created}
+	if deletion.Created {
+		// A replayed Idempotency-Key returns the operation it named, which
+		// may be the failed delete itself; only a new operation is a retry.
+		response["retried_stalled_delete"] = true
+	}
+	writeJSON(w, http.StatusAccepted, response)
+}
+
+// writeForgetUnreachableServerless refuses forget_unreachable for a
+// serverless delete: its cleanup runs through the serverless backend that
+// created the endpoint and never forgets anything.
+func writeForgetUnreachableServerless(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, "invalid_request", "forget_unreachable applies only to replica deployments; this deployment is deleted through its serverless backend, which forget_unreachable does not change")
 }
 
 // unresolvedOperationMessage says why a delete left the deployment's
@@ -7730,7 +7840,7 @@ func (a API) auth(action authz.Action, next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if principal.Kind == clilogin.PrincipalKind {
-			a.CLISessionUsage.Touch(r.Context(), principal.ID)
+			a.CLISessionUsage.Touch(r.Context(), principal.ID, r.Header.Get("User-Agent"))
 		}
 		if !authz.AllowedScoped(authz.Role(principal.Role), principal.Scopes, action) {
 			writeError(w, http.StatusForbidden, "forbidden", "principal is not allowed to perform this action")

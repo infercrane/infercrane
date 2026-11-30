@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -239,6 +240,36 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 	}
 	if _, err = s.ModelAPISupplierCOGS(ctx, customer, reservation.ID); err == nil {
 		t.Fatal("customer tenant read private supplier COGS")
+	}
+
+	// The customer billing ledger shows the hosted settlement next to the
+	// credit, so the listed entries add up to the wallet balance.
+	ledger, err := s.ManagedWalletLedger(ctx, customer, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ledger) != 2 || ledger[0].Kind != "settlement" || ledger[0].ReservationID != reservation.ID ||
+		ledger[0].SpendReservationID != "" || ledger[0].AmountMicrousd != -settled.ActualMicrousd || ledger[0].TenantID != customer ||
+		ledger[1].Kind != "credit" {
+		t.Fatalf("customer ledger does not list the hosted settlement: %+v", ledger)
+	}
+	// Request inspection finds the call by the gateway request ID, for this
+	// tenant only.
+	hostedRequest, err := s.HostedModelAPIRequestForTenant(ctx, customer, "cogs-request-"+suffix)
+	if err != nil || hostedRequest.State != "settled" || hostedRequest.Model != product.ID || hostedRequest.ChargedMicrousd == nil ||
+		*hostedRequest.ChargedMicrousd != settled.ActualMicrousd || hostedRequest.InputTokens == nil || *hostedRequest.InputTokens != inputTokens ||
+		hostedRequest.TransmittedAt == nil {
+		t.Fatalf("hosted request=%+v err=%v", hostedRequest, err)
+	}
+	if _, err = s.HostedModelAPIRequestForTenant(ctx, operator, "cogs-request-"+suffix); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another tenant found the hosted request: %v", err)
+	}
+	ledgerWallet, err := s.ManagedWallet(ctx, customer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := ledger[0].AmountMicrousd + ledger[1].AmountMicrousd; sum != ledgerWallet.BalanceMicrousd {
+		t.Fatalf("ledger sum %d does not equal wallet balance %d", sum, ledgerWallet.BalanceMicrousd)
 	}
 
 	walletBefore, err := s.ManagedWallet(ctx, customer)

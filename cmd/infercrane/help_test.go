@@ -32,7 +32,7 @@ func TestRootHelpShowsEverydaySectionsAndHidesOperatorTools(t *testing.T) {
 		"Same model. Less compute. Proven on your own traffic.",
 		"Not signed in. Run infercrane login to start.",
 		"Get started:", "Deployments:", "Optimize:", "Observe:", "Configuration:", "Options:",
-		"  deploy ", "  optimize ", "  login ",
+		"  deploy ", "  optimize ", "  login ", "  report ", "  data ",
 		"infercrane help --all",
 		cliDocsURL,
 	} {
@@ -54,7 +54,7 @@ func TestRootHelpShowsEverydaySectionsAndHidesOperatorTools(t *testing.T) {
 			everyday++
 		}
 	}
-	if everyday > 30 {
+	if everyday > 32 {
 		t.Errorf("%d everyday commands; keep the first screen short", everyday)
 	}
 }

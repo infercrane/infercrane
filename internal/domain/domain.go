@@ -792,6 +792,18 @@ type AdoptedWorkload struct {
 	CreatedAt, UpdatedAt                          time.Time
 }
 
+// HostedModelAPIRequest is what InferCrane records about one hosted Model API
+// call: its billing reservation, found by the gateway's request ID. It holds
+// no content and no supplier identity. Hosted calls have no request log row,
+// so routing, status code, latency, and time to first token are not recorded.
+type HostedModelAPIRequest struct {
+	RequestID, Model, State          string
+	InputTokens, OutputTokens        *int
+	ChargedMicrousd                  *int64
+	ReservedAt, UpdatedAt            time.Time
+	TransmittedAt, ResponseStartedAt *time.Time
+}
+
 type RequestInspection struct {
 	InferenceRecord
 	LogicalModel, Environment, Endpoint, ServingPlan, Binding string `json:"-"`

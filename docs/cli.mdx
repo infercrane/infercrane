@@ -12,7 +12,9 @@ The CLI talks to the authenticated control-plane API and never opens PostgreSQL 
 ## Help
 
 `infercrane` or `infercrane help` lists the everyday commands in five sections: Get started,
-Deployments, Optimize, Observe, and Configuration. `infercrane help --all` adds the operator tools in
+Deployments, Optimize, Observe, and Configuration. Optimize includes `report` (what was tried, and
+signed Proof Reports) and `data` (the evaluation and training sets you keep). `infercrane help --all`
+adds the operator tools in
 three more: More serving tools, Evidence and measurement, and Platform administration, and lists
 Older commands last. Every command
 runs and completes in the shell either way; the split only keeps the first screen short.
@@ -977,8 +979,10 @@ infercrane request search-production --protocol embeddings --message "Document t
 infercrane request coder-production --protocol responses --message "Review this function"
 ```
 
-`--output json` returns the OpenAI-compatible choices and usage object for non-streaming requests.
-The command uses the configured endpoint and credential; applications can continue to use any
+`--output json` returns the OpenAI-compatible choices and usage object for non-streaming requests,
+with `infercrane_request_id` added: the gateway's `X-Request-ID`. The upstream `id` belongs to the
+model server and is not an InferCrane request ID. In human and streaming output, the request ID is
+printed on stderr after the answer, so the answer on stdout stays clean for pipes. The command uses the configured endpoint and credential; applications can continue to use any
 OpenAI-compatible SDK directly. `--protocol` accepts `chat`, `responses`, `embeddings`,
 `completions`, or `batch`; the endpoint must explicitly qualify the selected surface.
 
@@ -989,6 +993,11 @@ prompt or output content:
 infercrane request inspect req_123
 infercrane request inspect req_123 --output json
 ```
+
+A hosted Model API call has no request log entry. Inspect finds it by its billing record instead
+(`kind: "hosted_model_api"`): the model, billing state, amount charged, tokens, and when it was
+reserved, sent, and started answering. It says that status code, latency, time to first token, and
+routing are not recorded for hosted calls (`request_log: "not_recorded"`).
 
 ## Stable endpoints
 
@@ -1388,7 +1397,7 @@ infercrane orphans
 `delete` without `--yes` shows the plan and asks you to type the deployment name instead. A deploy
 that never finished does not block `delete`: it cancels that deploy first and says so. Another
 unfinished operation, or a deploy a worker is running at that moment, refuses the delete and names
-the operation. See [lifecycle](/features/lifecycle#delete-a-deploy-that-never-finished). After a paid test, also verify the provider inventory reaches zero. Deletion also removes the endpoint InferCrane created for the deployment, unless another backend is bound to it. Once the operation finishes, the name can be deployed again.
+the operation. See [lifecycle](/features/lifecycle#delete-a-deploy-that-never-finished). Running `delete` again retries a delete whose cleanup failed. `--forget-unreachable` removes replicas on a provider this control plane has no backend for from InferCrane's records only, touches nothing at that provider, and lists what may be left there; see [lifecycle](/features/lifecycle#delete-a-deployment-on-a-provider-this-control-plane-cannot-reach). After a paid test, also verify the provider inventory reaches zero. Deletion also removes the endpoint InferCrane created for the deployment, unless another backend is bound to it. Once the operation finishes, the name can be deployed again.
 
 ## Tenant administration
 
