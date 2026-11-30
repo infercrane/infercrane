@@ -12,7 +12,9 @@ The CLI talks to the authenticated control-plane API and never opens PostgreSQL 
 ## Help
 
 `infercrane` or `infercrane help` lists the everyday commands in five sections: Get started,
-Deployments, Optimize, Observe, and Configuration. `infercrane help --all` adds the operator tools in
+Deployments, Optimize, Observe, and Configuration. Optimize includes `report` (what was tried, and
+signed Proof Reports) and `data` (the evaluation and training sets you keep). `infercrane help --all`
+adds the operator tools in
 three more: More serving tools, Evidence and measurement, and Platform administration, and lists
 Older commands last. Every command
 runs and completes in the shell either way; the split only keeps the first screen short.
