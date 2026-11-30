@@ -233,7 +233,7 @@ func computeProviderInventory(cfg config.Config, configuredSkyPilotProviders []c
 	return providers
 }
 
-var version = "2.2.0"
+var version = "2.3.0"
 
 const controlPlaneProtocolMin, controlPlaneProtocolMax = 1, 2
 
