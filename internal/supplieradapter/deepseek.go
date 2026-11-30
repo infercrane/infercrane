@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -41,12 +40,19 @@ func NewDeepSeekAdapter(client *http.Client) *DeepSeekAdapter {
 
 func (*DeepSeekAdapter) Name() string { return DeepSeekAdapterName }
 
+func (*DeepSeekAdapter) ValidateRequest(request Request) error {
+	if err := validateDeepSeekRequest(request); err != nil {
+		return refuseRequest(err)
+	}
+	return nil
+}
+
 func (a *DeepSeekAdapter) BuildRequest(ctx context.Context, target Target, request Request, credentials CredentialResolver) (*http.Request, error) {
 	if err := validateDeepSeekTarget(target); err != nil {
 		return nil, invalidRequest(err.Error())
 	}
 	if err := validateDeepSeekRequest(request); err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, refuseRequest(err)
 	}
 	if credentials == nil {
 		return nil, internalBeforeTransmission("supplier credential resolver is unavailable", nil)
@@ -68,22 +74,32 @@ func (a *DeepSeekAdapter) BuildRequest(ctx context.Context, target Target, reque
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
+	// DeepSeek documents top_p, stop, and both penalties. It has no seed,
+	// which the OpenAI contract makes best effort only, so it is not sent.
 	payload := struct {
-		Model         string          `json:"model"`
-		Messages      []wireMessage   `json:"messages"`
-		MaxTokens     int             `json:"max_tokens"`
-		Temperature   *float64        `json:"temperature,omitempty"`
-		Stream        bool            `json:"stream"`
-		StreamOptions map[string]bool `json:"stream_options,omitempty"`
-		Thinking      struct {
+		Model            string          `json:"model"`
+		Messages         []wireMessage   `json:"messages"`
+		MaxTokens        int             `json:"max_tokens"`
+		Temperature      *float64        `json:"temperature,omitempty"`
+		TopP             *float64        `json:"top_p,omitempty"`
+		Stop             []string        `json:"stop,omitempty"`
+		PresencePenalty  *float64        `json:"presence_penalty,omitempty"`
+		FrequencyPenalty *float64        `json:"frequency_penalty,omitempty"`
+		Stream           bool            `json:"stream"`
+		StreamOptions    map[string]bool `json:"stream_options,omitempty"`
+		Thinking         struct {
 			Type string `json:"type"`
 		} `json:"thinking"`
 	}{
-		Model:       DeepSeekV4FlashModelID,
-		MaxTokens:   *request.MaxOutputTokens,
-		Temperature: request.Temperature,
-		Stream:      request.Stream,
-		Messages:    make([]wireMessage, 0, len(request.Messages)),
+		Model:            DeepSeekV4FlashModelID,
+		MaxTokens:        *request.MaxOutputTokens,
+		Temperature:      request.Temperature,
+		TopP:             request.TopP,
+		Stop:             request.Stop,
+		PresencePenalty:  penaltyOrNil(request.PresencePenalty),
+		FrequencyPenalty: penaltyOrNil(request.FrequencyPenalty),
+		Stream:           request.Stream,
+		Messages:         make([]wireMessage, 0, len(request.Messages)),
 	}
 	payload.Thinking.Type = "disabled"
 	if request.Stream {
@@ -301,34 +317,10 @@ func validateDeepSeekTarget(target Target) error {
 	return nil
 }
 
+var deepSeekTextChatLimits = textChatLimits{maxOutputTokens: DeepSeekMVPMaxOutputTokens, maxTemperature: 2, maxStop: MaxStopSequences, penalties: true}
+
 func validateDeepSeekRequest(request Request) error {
-	if err := request.Validate(); err != nil {
-		return err
-	}
-	if request.Operation != OperationChatCompletions {
-		return errors.New("DeepSeek MVP supports Chat Completions only")
-	}
-	if request.ModelID == "" {
-		return errors.New("public model id is required")
-	}
-	if request.MaxOutputTokens == nil || *request.MaxOutputTokens > DeepSeekMVPMaxOutputTokens {
-		return fmt.Errorf("max output tokens must be set and cannot exceed %d for the MVP", DeepSeekMVPMaxOutputTokens)
-	}
-	if len(request.Messages) > 256 {
-		return errors.New("DeepSeek MVP accepts at most 256 messages")
-	}
-	if len(request.Tools) != 0 || len(request.ResponseFormat) != 0 {
-		return errors.New("DeepSeek MVP does not yet accept tools or response formats")
-	}
-	for index, message := range request.Messages {
-		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" {
-			return fmt.Errorf("message %d has an unsupported role", index)
-		}
-		if message.Name != "" || len(message.Content) != 1 || message.Content[0].Type != "text" || strings.TrimSpace(message.Content[0].Text) == "" || message.Content[0].ImageURL != "" {
-			return fmt.Errorf("message %d must contain exactly one non-empty text part and no name", index)
-		}
-	}
-	return nil
+	return validateTextChatRequest(request, deepSeekTextChatLimits)
 }
 
 func invalidRequest(message string) *Error {
