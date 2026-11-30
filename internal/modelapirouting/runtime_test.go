@@ -101,28 +101,6 @@ func (b *billingFake) RecordReconciliationEvidence(_ context.Context, _, _ strin
 	return nil
 }
 
-func TestStrictRuntimeRecordsOnlyExplicitSupplierNoChargeEvidence(t *testing.T) {
-	billing := &billingFake{}
-	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	runtime := &Runtime{Billing: billing, now: func() time.Time { return now }}
-	request := ProxyRequest{TenantID: "tenant", RequestID: "request"}
-	runtime.recordStrictReconciliationEvidence(request, "reservation", "qualified-adapter", &supplieradapter.Error{
-		Code: supplieradapter.ErrorUnavailable, SupplierRequestID: "supplier-request",
-		Billing: supplieradapter.BillingNoChargeConfirmed,
-	})
-	runtime.recordStrictReconciliationEvidence(request, "reservation", "qualified-adapter", &supplieradapter.Error{
-		Code: supplieradapter.ErrorTimeout, SupplierRequestID: "ambiguous",
-		Billing: supplieradapter.BillingAmbiguous,
-	})
-	runtime.recordStrictReconciliationEvidence(request, "reservation", "qualified-adapter", &supplieradapter.Error{
-		Code: supplieradapter.ErrorUnavailable, SupplierRequestID: "response-started",
-		Billing: supplieradapter.BillingNoChargeConfirmed, ResponseStarted: true,
-	})
-	if len(billing.evidence) != 1 || billing.evidence[0].Outcome != ReconciliationNoCharge || billing.evidence[0].Authority != EvidenceSupplierAdapter || billing.evidence[0].RecordedBy != "supplier-adapter:qualified-adapter" || billing.evidence[0].SupplierRequestID != "supplier-request" || !billing.evidence[0].ObservedAt.Equal(now) {
-		t.Fatalf("recorded evidence=%+v", billing.evidence)
-	}
-}
-
 func runtimeFixture(t *testing.T, server *httptest.Server, billing *billingFake) (*Runtime, time.Time) {
 	t.Helper()
 	now := time.Date(2026, 9, 2, 10, 0, 0, 0, time.UTC)

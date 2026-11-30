@@ -281,6 +281,23 @@ Check `error.code == "insufficient_balance"` rather than the message. Add credit
 the dashboard; retrying before that returns the same answer. `infercrane request` prints the message
 and that next step on one line each and exits non-zero.
 
+### What a failed request costs
+
+The hold for a request returns to your available balance when the request ends. If the request
+fails, you pay only for output you could have received:
+
+| What happened | What you pay |
+| --- | --- |
+| The model provider refused the request or failed before answering (`400`, `429`, `502`, `503`, `504`) | Nothing. The hold returns within seconds |
+| A buffered answer failed before any of it reached you | Nothing |
+| A stream broke before any text | Nothing |
+| You disconnected before the answer finished | The tokens the model provider reports. InferCrane keeps reading its answer for up to 5 minutes after you leave to learn the count |
+| A stream broke after some text, without a usage report | One output token per text chunk the model produced before the break, and no input tokens |
+
+A hold InferCrane cannot resolve, for example after a restart, is released without charge two
+hours after the request started. Five requests failing at once briefly hold the same amount as five
+running requests, so retry with backoff rather than in a tight loop.
+
 <Info>
 Inference prompts and responses are not retained for model training. See the
 [privacy policy](https://infercrane.com/privacy) for the current service and subprocessors boundary.

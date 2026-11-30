@@ -193,6 +193,16 @@ export class ControlApi {
     return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
   }
 
+  listModelAPIUsageHolds(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/admin/model-api/usage-reservations';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  resolveModelAPIUsageHold(id: string, body: JsonValue): Promise<Record<string, JsonValue>> {
+    const requestPath = `/admin/model-api/usage-reservations/${encodeURIComponent(id)}/resolution`;
+    return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
   recordModelAPIUsageReconciliationEvidence(id: string, body: JsonValue): Promise<Record<string, JsonValue>> {
     const requestPath = `/admin/model-api/usage-reservations/${encodeURIComponent(id)}/evidence`;
     return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;

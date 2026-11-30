@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -168,5 +169,90 @@ func TestSupplierUsageResolverRegistryFailsClosedWithoutExactSupplierResolver(t 
 	_, err = registry.ResolveModelAPIUsage(context.Background(), modelapirouting.Reservation{ID: "reservation", TenantID: "tenant", Supplier: "supplier-b"})
 	if !errors.Is(err, ErrUsageNotReady) {
 		t.Fatalf("unsupported supplier did not fail closed: %v", err)
+	}
+}
+
+// expiringUsageStore adds hold expiry to the fake store.
+type expiringUsageStore struct {
+	*usageReconcileStore
+	withEvidence map[string]bool
+	cutoffs      []time.Time
+	expired      []string
+}
+
+func (s *expiringUsageStore) ExpiredModelAPIUsageHolds(_ context.Context, cutoff time.Time, _ int) ([]modelapirouting.Reservation, error) {
+	s.cutoffs = append(s.cutoffs, cutoff)
+	var rows []modelapirouting.Reservation
+	for _, row := range s.pending {
+		open := row.State == "reserved" || row.State == "transmitted" || row.State == "response_started" || row.State == "pending_reconciliation"
+		if open && !row.CreatedAt.After(cutoff) && !s.withEvidence[row.ID] {
+			rows = append(rows, row)
+		}
+	}
+	return rows, nil
+}
+
+func (s *expiringUsageStore) ExpireModelAPIUsageHold(_ context.Context, tenant, id string, cutoff time.Time, resolution string) (bool, error) {
+	for index := range s.pending {
+		row := &s.pending[index]
+		if row.TenantID == tenant && row.ID == id && !row.CreatedAt.After(cutoff) && row.State != "released" && row.State != "settled" {
+			row.State, row.Resolution = "released", resolution
+			s.expired = append(s.expired, id)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func TestModelAPIUsageReconcilerExpiresHoldsWithoutEvidence(t *testing.T) {
+	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	base := &usageReconcileStore{pending: []modelapirouting.Reservation{
+		{ID: "september", TenantID: "tenant", State: "pending_reconciliation", CreatedAt: now.Add(-67 * 24 * time.Hour), UpdatedAt: now.Add(-67 * 24 * time.Hour)},
+		{ID: "crashed-before-send", TenantID: "tenant", State: "reserved", CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)},
+		{ID: "recent", TenantID: "tenant", State: "pending_reconciliation", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour)},
+		{ID: "evidence-waiting", TenantID: "tenant", State: "pending_reconciliation", CreatedAt: now.Add(-5 * time.Hour), UpdatedAt: now.Add(-5 * time.Hour)},
+	}}
+	store := &expiringUsageStore{usageReconcileStore: base, withEvidence: map[string]bool{"evidence-waiting": true}}
+	telemetry := &ModelAPIUsageTelemetry{}
+	var logs bytes.Buffer
+	reconciler := ModelAPIUsageReconciler{Store: store, Telemetry: telemetry, Logger: slog.New(slog.NewTextHandler(&logs, nil)), now: func() time.Time { return now },
+		Resolver: usageResolverFunc(func(context.Context, modelapirouting.Reservation) (ModelAPIUsageEvidence, error) {
+			return ModelAPIUsageEvidence{}, ErrUsageNotReady
+		})}
+	if err := reconciler.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(store.expired, ",") != "september,crashed-before-send" {
+		t.Fatalf("expired=%v, want the two holds older than %s without evidence", store.expired, DefaultModelAPIUsageHoldExpiry)
+	}
+	if len(store.cutoffs) != 1 || !store.cutoffs[0].Equal(now.Add(-DefaultModelAPIUsageHoldExpiry)) {
+		t.Fatalf("cutoffs=%v", store.cutoffs)
+	}
+	if len(base.settled) != 0 {
+		t.Fatalf("expiry charged a hold: %v", base.settled)
+	}
+	var metrics bytes.Buffer
+	telemetry.WritePrometheus(&metrics)
+	if !strings.Contains(metrics.String(), "infercrane_model_api_reconciliation_expired_total 2\n") {
+		t.Fatalf("metrics=%s", metrics.String())
+	}
+	if !strings.Contains(logs.String(), "hosted model API hold released") || !strings.Contains(logs.String(), "outcome=expired") || !strings.Contains(logs.String(), "reservation_id=september") {
+		t.Fatalf("logs=%s", logs.String())
+	}
+	if err := reconciler.Once(context.Background()); err != nil || len(store.expired) != 2 {
+		t.Fatalf("replay expired=%v err=%v", store.expired, err)
+	}
+}
+
+func TestModelAPIUsageReconcilerHoldExpiryIsConfigurable(t *testing.T) {
+	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	base := &usageReconcileStore{pending: []modelapirouting.Reservation{{ID: "old", TenantID: "tenant", State: "pending_reconciliation", CreatedAt: now.Add(-20 * time.Minute)}}}
+	store := &expiringUsageStore{usageReconcileStore: base}
+	reconciler := ModelAPIUsageReconciler{Store: store, HoldExpiry: 15 * time.Minute, now: func() time.Time { return now },
+		Resolver: usageResolverFunc(func(context.Context, modelapirouting.Reservation) (ModelAPIUsageEvidence, error) {
+			return ModelAPIUsageEvidence{}, ErrUsageNotReady
+		})}
+	if err := reconciler.Once(context.Background()); err != nil || len(store.expired) != 1 {
+		t.Fatalf("expired=%v err=%v", store.expired, err)
 	}
 }
