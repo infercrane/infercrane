@@ -19,9 +19,8 @@ what you have today.
 <Note>
 On the hosted service, RunPod is the one cloud you can connect yourself. AWS, Google Cloud, and
 Kubernetes are set up with InferCrane's help, or on a
-[control plane you run yourself](/integrations/kubernetes-install). The dashboard's Start page says
-whether prepaid GPUs are open to your workspace; when they are not, running your own model needs
-your own RunPod account.
+[control plane you run yourself](/integrations/kubernetes-install). Prepaid GPUs are not open on the
+hosted service yet, so running your own model there needs your own RunPod account.
 </Note>
 
 ## Words this page uses
@@ -122,8 +121,10 @@ RunPod bills you for the GPU from the moment it starts until you delete the depl
     infercrane deploy start.yaml --compute-connection my-runpod --wait
     ```
 
-    Without `--compute-connection`, the hosted service refuses the deployment with
-    `compute_connection_required`, because it never runs your model on an account that is not yours.
+    `infercrane start` ends with this command and names your connection. Without
+    `--compute-connection`, the hosted service refuses the deployment with
+    `compute_connection_required` and says to connect your RunPod account, because it never runs
+    your model on an account that is not yours.
 
     How long the first start takes is not estimated. It depends on RunPod's stock of that GPU and on
     downloading the model's weights; `infercrane plan` reports both as unknown.
