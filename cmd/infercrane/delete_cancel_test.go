@@ -67,7 +67,24 @@ func TestDeleteForgetUnreachableSaysWhatWasLeftAtTheProvider(t *testing.T) {
 	output, err = captureStdout(t, func() error {
 		return deleteAPICommand(context.Background(), cfg, []string{"qwen", "--plan", "--forget-unreachable"})
 	})
-	if err != nil || !strings.Contains(output, "nothing at that provider is touched") {
+	if err != nil || !strings.Contains(output, "nothing at that provider is touched") || !strings.Contains(output, "a live deployment is refused with nothing changed") {
 		t.Fatalf("plan output=%q err=%v", output, err)
+	}
+}
+
+func TestDeleteForgetUnreachableOnALiveDeploymentReportsTheRefusal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.RawQuery != "forget_unreachable=true" {
+			t.Fatalf("unexpected %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+		}
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":{"category":"conflict","code":"forget_requires_stalled_delete","message":"Nothing was changed. qwen is a live deployment, and forget_unreachable applies only to a deployment whose delete already failed.","retryable":false}}`))
+	}))
+	defer server.Close()
+	_, err := captureStdout(t, func() error {
+		return deleteAPICommand(context.Background(), config.Config{ControlURL: server.URL, APIKey: "secret"}, []string{"qwen", "--yes", "--forget-unreachable", "--idempotency-key", "delete-1"})
+	})
+	if err == nil || !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Fatalf("err=%v", err)
 	}
 }

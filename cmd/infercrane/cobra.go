@@ -664,7 +664,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 		boolFlag("yes", "confirm destructive deletion")
 		boolFlag("wait", "follow provider cleanup")
 		stringFlag("idempotency-key", "", "stable safe-retry key")
-		boolFlag("forget-unreachable", "remove replicas on a provider this control plane cannot reach from InferCrane's records only, without touching the provider")
+		boolFlag("forget-unreachable", "only after a delete failed with provider_backend_unavailable: remove replicas on a provider this control plane cannot reach from InferCrane's records, without touching the provider")
 	case "benchmark":
 		intFlag("requests", 100, "request count")
 		intFlag("concurrency", 10, "concurrent requests")

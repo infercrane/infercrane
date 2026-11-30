@@ -162,9 +162,17 @@ created by another build or configuration of InferCrane can name a provider that
 here. Its delete then fails with `provider_backend_unavailable`, and the message says that nothing at
 the provider was touched.
 
-To remove such a deployment from InferCrane's records, delete it with `--forget-unreachable`:
+Delete first; forget only after that delete has failed. `--forget-unreachable` acts only on a
+deployment whose delete already failed or was cancelled. It never touches a live deployment: the
+name may by then belong to a new deployment that reuses it, and a normal delete would remove that
+deployment's compute. A live name is refused with `forget_requires_stalled_delete` (HTTP 409) and
+nothing is changed.
 
 ```bash
+# 1. A normal delete. It fails with provider_backend_unavailable for such a deployment.
+infercrane delete mistral-7b-instruct-production --yes --wait
+
+# 2. Only then, remove it from InferCrane's records.
 infercrane delete mistral-7b-instruct-production --plan --forget-unreachable
 infercrane delete mistral-7b-instruct-production --yes --wait --forget-unreachable
 ```

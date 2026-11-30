@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/infercrane/infercrane/internal/domain"
@@ -63,21 +64,53 @@ func decodedDeleteRequest(t *testing.T, operation domain.Operation) workflows.De
 	return request
 }
 
-func TestDeleteCarriesForgetUnreachableIntoTheOperation(t *testing.T) {
+// Forgetting never touches a live deployment: the name may belong to a new
+// deployment that reuses it, whose compute a normal delete would remove.
+func TestForgetUnreachableOnALiveDeploymentChangesNothing(t *testing.T) {
 	fake := &fakeStore{created: true}
 	response := deleteDeploymentAt(t, fake, "/api/v1/deployments/qwen?forget_unreachable=true")
-	if response.Code != http.StatusAccepted || !decodedDeleteRequest(t, fake.operation).ForgetUnreachable {
+	if response.Code != http.StatusConflict || fake.operation.ID != "" || fake.operation.Kind != "" {
 		t.Fatalf("response=%d %s operation=%#v", response.Code, response.Body.String(), fake.operation)
 	}
+	var body struct {
+		Error struct{ Code, Message string } `json:"error"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error.Code != "forget_requires_stalled_delete" || !strings.Contains(body.Error.Message, "Nothing was changed") || !strings.Contains(body.Error.Message, "infercrane delete qwen --yes") || !strings.Contains(body.Error.Message, "provider_backend_unavailable") {
+		t.Fatalf("body=%s", response.Body.String())
+	}
 	fake = &fakeStore{created: true}
-	if response = deleteDeploymentAt(t, fake, "/api/v1/deployments/qwen"); response.Code != http.StatusAccepted || decodedDeleteRequest(t, fake.operation).ForgetUnreachable {
-		t.Fatalf("plain delete forgot unreachable replicas: %s", fake.operation.RequestJSON)
+	if response = deleteDeploymentAt(t, fake, "/api/v1/deployments/qwen?forget_unreachable=false"); response.Code != http.StatusAccepted || decodedDeleteRequest(t, fake.operation).ForgetUnreachable {
+		t.Fatalf("plain delete: response=%d operation=%s", response.Code, fake.operation.RequestJSON)
 	}
 	for _, value := range []string{"yes", "1", ""} {
 		fake = &fakeStore{created: true}
 		if response = deleteDeploymentAt(t, fake, "/api/v1/deployments/qwen?forget_unreachable="+value); response.Code != http.StatusBadRequest || fake.operation.ID != "" {
 			t.Fatalf("forget_unreachable=%q: response=%d %s", value, response.Code, response.Body.String())
 		}
+	}
+}
+
+// liveAndStalledStore resolves "qwen" to a live deployment while an older
+// deployment of the same name has a stalled delete: the name was reused.
+type liveAndStalledStore struct {
+	*stalledDeleteStore
+}
+
+func (s *liveAndStalledStore) ResolveForTenant(context.Context, string, string) (domain.ResolvedDeployment, error) {
+	return domain.ResolvedDeployment{Deployment: domain.Deployment{ID: "deployment-new", Name: "qwen"}}, nil
+}
+
+func TestForgetUnreachableAfterTheNameWasReusedChangesNothing(t *testing.T) {
+	reused := &liveAndStalledStore{stalledDeleteStore: &stalledDeleteStore{fakeStore: &fakeStore{created: true}, stalled: store.StalledDeploymentDelete{DeploymentID: "deployment-old", Kind: workflows.DeleteKind}}}
+	response := deleteDeploymentAt(t, reused, "/api/v1/deployments/qwen?forget_unreachable=true")
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "forget_requires_stalled_delete") {
+		t.Fatalf("response=%d %s", response.Code, response.Body.String())
+	}
+	if reused.resubmitted.ID != "" || reused.fakeStore.operation.ID != "" || reused.lookupKinds != nil {
+		t.Fatalf("reused name was acted on: resubmitted=%#v submitted=%#v lookup=%v", reused.resubmitted, reused.fakeStore.operation, reused.lookupKinds)
 	}
 }
 
@@ -132,10 +165,5 @@ func TestForgetUnreachableIsRefusedForServerlessDeletes(t *testing.T) {
 	}
 	if response := deleteDeploymentAt(t, stalled, "/api/v1/deployments/qwen"); response.Code != http.StatusAccepted || stalled.resubmitted.Kind != workflows.ServerlessDeleteKind {
 		t.Fatalf("stalled serverless retry without the flag: response=%d %s", response.Code, response.Body.String())
-	}
-	cancelled := domain.Operation{ID: "deploy-1", Kind: workflows.ServerlessConvergeKind, Status: "cancelled"}
-	fake := &fakeStore{created: true, deleteCancelled: &cancelled, activeOperation: domain.Operation{ID: "deploy-1", Kind: workflows.ServerlessConvergeKind, Status: "waiting"}}
-	if response := deleteDeploymentAt(t, fake, "/api/v1/deployments/qwen?forget_unreachable=true"); response.Code != http.StatusBadRequest || fake.operation.ID != "" {
-		t.Fatalf("serverless: response=%d %s operation=%#v", response.Code, response.Body.String(), fake.operation)
 	}
 }
