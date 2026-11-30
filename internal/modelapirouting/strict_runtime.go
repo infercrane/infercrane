@@ -1,7 +1,6 @@
 package modelapirouting
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,59 +14,6 @@ import (
 	"github.com/infercrane/infercrane/internal/supplieradapter"
 )
 
-type strictChatPayload struct {
-	Model       string              `json:"model"`
-	Messages    []strictChatMessage `json:"messages"`
-	MaxTokens   *int                `json:"max_tokens"`
-	Temperature *float64            `json:"temperature,omitempty"`
-	Stream      bool                `json:"stream,omitempty"`
-}
-
-// strictDefaultMaxOutputTokens keeps an omitted OpenAI-compatible max_tokens
-// request bounded before reservation and supplier transmission. It matches the
-// smallest currently qualified hosted route limit (the provisional Qwen
-// serverless recipe), so the public default remains portable across targets.
-const strictDefaultMaxOutputTokens = 512
-
-type strictChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-func normalizeStrictRequest(request ProxyRequest) (supplieradapter.Request, error) {
-	body, err := json.Marshal(request.Payload)
-	if err != nil {
-		return supplieradapter.Request{}, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	var payload strictChatPayload
-	if err = decoder.Decode(&payload); err != nil {
-		return supplieradapter.Request{}, err
-	}
-	if decoder.Decode(&struct{}{}) != io.EOF {
-		return supplieradapter.Request{}, errors.New("request must contain one JSON object")
-	}
-	if request.Operation != "chat" || payload.Model != request.ProductID {
-		return supplieradapter.Request{}, errors.New("request operation or public model does not match the strict route")
-	}
-	if payload.MaxTokens == nil {
-		maximum := strictDefaultMaxOutputTokens
-		payload.MaxTokens = &maximum
-	}
-	normalized := supplieradapter.Request{
-		ID: request.RequestID, Operation: supplieradapter.OperationChatCompletions, ModelID: request.ProductID,
-		MaxOutputTokens: payload.MaxTokens, Temperature: payload.Temperature, Stream: payload.Stream,
-		Messages: make([]supplieradapter.Message, 0, len(payload.Messages)),
-	}
-	for _, message := range payload.Messages {
-		normalized.Messages = append(normalized.Messages, supplieradapter.Message{
-			Role: message.Role, Content: []supplieradapter.ContentPart{{Type: "text", Text: message.Content}},
-		})
-	}
-	return normalized, normalized.Validate()
-}
-
 type scopedCredentialResolver struct {
 	resolver RuntimeCredentialResolver
 	operator string
@@ -80,7 +26,8 @@ func (r scopedCredentialResolver) Resolve(ctx context.Context, reference string)
 	return r.resolver.ResolveHostedModelCredential(ctx, r.operator, reference)
 }
 
-func (rt *Runtime) serveStrictCandidate(w http.ResponseWriter, r *http.Request, request ProxyRequest, lease Lease, candidate Candidate, reservation Reservation, adapter supplieradapter.Adapter, normalized supplieradapter.Request, now func() time.Time) {
+func (rt *Runtime) serveStrictCandidate(w http.ResponseWriter, r *http.Request, request ProxyRequest, lease Lease, candidate Candidate, reservation Reservation, adapter supplieradapter.Adapter, strict strictRequest, now func() time.Time) {
+	normalized := strict.adapter
 	target := supplieradapter.Target{
 		Supplier: candidate.Supplier, BaseURL: candidate.Endpoint, SupplierModelID: candidate.SupplierModelID,
 		Region: "global", CredentialReference: candidate.CredentialReference,
@@ -124,7 +71,7 @@ func (rt *Runtime) serveStrictCandidate(w http.ResponseWriter, r *http.Request, 
 		rt.Logger.Error("mark strict hosted response start", "request_id", request.RequestID, "reservation_id", reservation.ID, "error", err)
 	}
 	if normalized.Stream {
-		rt.serveStrictStream(w, r, request, reservation.ID, candidate.ID, response, adapter)
+		rt.serveStrictStream(w, r, request, reservation.ID, candidate.ID, response, adapter, strict.includeUsage)
 		return
 	}
 	rt.serveStrictBuffered(w, r, request, reservation.ID, candidate.ID, response, adapter)
@@ -162,7 +109,12 @@ func (rt *Runtime) serveStrictBuffered(w http.ResponseWriter, r *http.Request, r
 	}
 }
 
-func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, request ProxyRequest, reservationID, candidateID string, upstream *http.Response, adapter supplieradapter.Adapter) {
+// serveStrictStream relays the supplier stream. Settlement always uses the
+// supplier's own usage. The caller sees usage only when it set
+// stream_options.include_usage, and then as OpenAI defines it: one last chunk
+// with no choices, before [DONE]. A stream that ends without supplier usage
+// then ends without [DONE], so the caller does not mistake it for complete.
+func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, request ProxyRequest, reservationID, candidateID string, upstream *http.Response, adapter supplieradapter.Adapter, includeUsage bool) {
 	status := upstream.StatusCode
 	stream, err := adapter.OpenStream(r.Context(), upstream)
 	if err != nil {
@@ -182,11 +134,21 @@ func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, req
 	w.WriteHeader(http.StatusOK)
 	controller := http.NewResponseController(w)
 	usage := Usage{StatusCode: status}
+	var finalUsage *supplieradapter.Usage
 	var copyErr error
 	for {
 		event, nextErr := stream.Next(r.Context())
 		if errors.Is(nextErr, io.EOF) {
-			_, copyErr = io.WriteString(w, "data: [DONE]\n\n")
+			if includeUsage {
+				if finalUsage == nil {
+					copyErr = errors.New("supplier stream ended without usage")
+					break
+				}
+				copyErr = writeStreamEvent(w, request, supplieradapter.StreamEvent{Type: supplieradapter.StreamEventUsage, Usage: finalUsage})
+			}
+			if copyErr == nil {
+				_, copyErr = io.WriteString(w, "data: [DONE]\n\n")
+			}
 			if copyErr == nil {
 				copyErr = controller.Flush()
 			}
@@ -198,13 +160,13 @@ func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, req
 		}
 		if event.Usage != nil {
 			usage = routingUsage(status, *event.Usage)
+			held := *event.Usage
+			finalUsage, event.Usage = &held, nil
 		}
-		body, encodeErr := publicStreamEvent(request.RequestID, request.publicModelID(), event)
-		if encodeErr != nil {
-			copyErr = encodeErr
-			break
+		if event.Type == supplieradapter.StreamEventUsage {
+			continue
 		}
-		if _, copyErr = fmt.Fprintf(w, "data: %s\n\n", body); copyErr != nil {
+		if copyErr = writeStreamEvent(w, request, event); copyErr != nil {
 			break
 		}
 		if copyErr = controller.Flush(); copyErr != nil {
@@ -223,6 +185,15 @@ func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, req
 	if copyErr != nil && rt.Logger != nil {
 		rt.Logger.Error("strict hosted model API stream incomplete", "request_id", request.RequestID, "reservation_id", reservationID, "error", copyErr)
 	}
+}
+
+func writeStreamEvent(w io.Writer, request ProxyRequest, event supplieradapter.StreamEvent) error {
+	body, err := publicStreamEvent(request.RequestID, request.publicModelID(), event)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "data: %s\n\n", body)
+	return err
 }
 
 // recordStrictReconciliationEvidence consumes only an adapter's explicit
@@ -273,16 +244,32 @@ func (rt *Runtime) settleStrict(request ProxyRequest, reservationID string, usag
 	}
 }
 
+// strictContractMessage answers a refusal that is not about one request field,
+// such as a supplier rejecting a request InferCrane accepted.
+const strictContractMessage = "Request is outside the qualified model contract"
+
+// writeStrictRefusal answers a request refused before reservation.
+func writeStrictRefusal(w http.ResponseWriter, request ProxyRequest, err error) {
+	if message, field, ok := strictRefusal(err, request); ok {
+		writeOpenAIError(w, http.StatusBadRequest, message, "invalid_request_error", "", field)
+		return
+	}
+	writeError(w, http.StatusBadRequest, strictContractMessage, "invalid_request_error")
+}
+
 func (rt *Runtime) writeStrictError(w http.ResponseWriter, request ProxyRequest, reservationID string, err error) {
 	var supplierErr *supplieradapter.Error
 	if !errors.As(err, &supplierErr) {
 		writeError(w, http.StatusServiceUnavailable, "Inference upstream is unavailable", "server_error")
 		return
 	}
-	status, errorType, message := http.StatusServiceUnavailable, "upstream_error", "Inference upstream is unavailable"
+	status, errorType, message, param := http.StatusServiceUnavailable, "upstream_error", "Inference upstream is unavailable", ""
 	switch supplierErr.Code {
 	case supplieradapter.ErrorInvalidRequest:
-		status, errorType, message = http.StatusBadRequest, "invalid_request_error", "Request is outside the qualified model contract"
+		status, errorType, message = http.StatusBadRequest, "invalid_request_error", strictContractMessage
+		if fieldMessage, field, ok := strictRefusal(err, request); ok {
+			message, param = fieldMessage, field
+		}
 	case supplieradapter.ErrorRateLimited:
 		status, message = http.StatusTooManyRequests, "Inference capacity is temporarily limited"
 	case supplieradapter.ErrorProtocol:
@@ -293,7 +280,7 @@ func (rt *Runtime) writeStrictError(w http.ResponseWriter, request ProxyRequest,
 	if rt.Logger != nil {
 		rt.Logger.Warn("strict hosted model API request failed", "request_id", request.RequestID, "reservation_id", reservationID, "code", supplierErr.Code, "supplier_request_id", supplierErr.SupplierRequestID)
 	}
-	writeError(w, status, message, errorType)
+	writeOpenAIError(w, status, message, errorType, "", param)
 }
 
 func routingUsage(status int, usage supplieradapter.Usage) Usage {

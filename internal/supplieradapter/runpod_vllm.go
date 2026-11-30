@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -50,12 +49,19 @@ func NewRunPodVLLMAdapter(client *http.Client) *RunPodVLLMAdapter {
 
 func (*RunPodVLLMAdapter) Name() string { return RunPodVLLMAdapterName }
 
+func (*RunPodVLLMAdapter) ValidateRequest(request Request) error {
+	if err := validateRunPodVLLMRequest(request); err != nil {
+		return refuseRequest(err)
+	}
+	return nil
+}
+
 func (a *RunPodVLLMAdapter) BuildRequest(ctx context.Context, target Target, request Request, credentials CredentialResolver) (*http.Request, error) {
 	if err := validateRunPodVLLMTarget(target); err != nil {
 		return nil, runPodInvalidRequest(err.Error())
 	}
 	if err := validateRunPodVLLMRequest(request); err != nil {
-		return nil, runPodInvalidRequest(err.Error())
+		return nil, refuseRequest(err)
 	}
 	if credentials == nil {
 		return nil, runPodInternalBeforeTransmission("supplier credential resolver is unavailable", nil)
@@ -70,27 +76,7 @@ func (a *RunPodVLLMAdapter) BuildRequest(ctx context.Context, target Target, req
 		return nil, runPodInternalBeforeTransmission("supplier credential is invalid", nil)
 	}
 
-	type wireMessage struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
-	}
-	payload := struct {
-		Model         string          `json:"model"`
-		Messages      []wireMessage   `json:"messages"`
-		MaxTokens     int             `json:"max_tokens"`
-		Temperature   *float64        `json:"temperature,omitempty"`
-		Stream        bool            `json:"stream"`
-		StreamOptions map[string]bool `json:"stream_options,omitempty"`
-	}{
-		Model: target.SupplierModelID, Messages: make([]wireMessage, 0, len(request.Messages)),
-		MaxTokens: *request.MaxOutputTokens, Temperature: request.Temperature, Stream: request.Stream,
-	}
-	if request.Stream {
-		payload.StreamOptions = map[string]bool{"include_usage": true}
-	}
-	for _, message := range request.Messages {
-		payload.Messages = append(payload.Messages, wireMessage{Role: message.Role, Content: message.Content[0].Text})
-	}
+	payload := runPodSamplingPayload(target.SupplierModelID, request)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, runPodInternalBeforeTransmission("supplier request could not be encoded", err)
@@ -332,31 +318,47 @@ func validateRunPodVLLMTarget(target Target) error {
 	return nil
 }
 
+// runPodTextChat is the OpenAI-compatible engine wire body. vLLM and SGLang
+// both accept every OpenAI sampling field, so each set field is sent.
+type runPodTextChat struct {
+	Model            string              `json:"model"`
+	Messages         []runPodWireMessage `json:"messages"`
+	MaxTokens        int                 `json:"max_tokens"`
+	Temperature      *float64            `json:"temperature,omitempty"`
+	TopP             *float64            `json:"top_p,omitempty"`
+	Stop             []string            `json:"stop,omitempty"`
+	Seed             *int64              `json:"seed,omitempty"`
+	PresencePenalty  *float64            `json:"presence_penalty,omitempty"`
+	FrequencyPenalty *float64            `json:"frequency_penalty,omitempty"`
+	Stream           bool                `json:"stream"`
+	StreamOptions    map[string]bool     `json:"stream_options,omitempty"`
+}
+
+type runPodWireMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// runPodSamplingPayload expects a request that passed validation.
+func runPodSamplingPayload(model string, request Request) runPodTextChat {
+	payload := runPodTextChat{
+		Model: model, Messages: make([]runPodWireMessage, 0, len(request.Messages)),
+		MaxTokens: *request.MaxOutputTokens, Temperature: request.Temperature, TopP: request.TopP, Stop: request.Stop,
+		Seed: request.Seed, PresencePenalty: request.PresencePenalty, FrequencyPenalty: request.FrequencyPenalty, Stream: request.Stream,
+	}
+	if request.Stream {
+		payload.StreamOptions = map[string]bool{"include_usage": true}
+	}
+	for _, message := range request.Messages {
+		payload.Messages = append(payload.Messages, runPodWireMessage{Role: message.Role, Content: message.Content[0].Text})
+	}
+	return payload
+}
+
+var runPodVLLMTextChatLimits = textChatLimits{maxOutputTokens: RunPodVLLMMaxOutputTokens, maxTemperature: 2, maxStop: MaxStopSequences, penalties: true}
+
 func validateRunPodVLLMRequest(request Request) error {
-	if err := request.Validate(); err != nil {
-		return err
-	}
-	if request.Operation != OperationChatCompletions {
-		return errors.New("RunPod vLLM MVP supports Chat Completions only")
-	}
-	if request.MaxOutputTokens == nil || *request.MaxOutputTokens > RunPodVLLMMaxOutputTokens {
-		return fmt.Errorf("max output tokens must be set and cannot exceed %d for the MVP", RunPodVLLMMaxOutputTokens)
-	}
-	if len(request.Messages) > 256 {
-		return errors.New("RunPod vLLM MVP accepts at most 256 messages")
-	}
-	if len(request.Tools) != 0 || len(request.ResponseFormat) != 0 {
-		return errors.New("RunPod vLLM MVP does not yet accept tools or response formats")
-	}
-	for index, message := range request.Messages {
-		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" {
-			return fmt.Errorf("message %d has an unsupported role", index)
-		}
-		if message.Name != "" || len(message.Content) != 1 || message.Content[0].Type != "text" || strings.TrimSpace(message.Content[0].Text) == "" || message.Content[0].ImageURL != "" {
-			return fmt.Errorf("message %d must contain exactly one non-empty text part and no name", index)
-		}
-	}
-	return nil
+	return validateTextChatRequest(request, runPodVLLMTextChatLimits)
 }
 
 func validRunPodFinishReason(value string) bool {

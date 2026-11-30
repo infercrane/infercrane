@@ -197,27 +197,62 @@ The first qualified product is `qwen3.8-27b` with:
 | Context window | 32,768 tokens |
 | Maximum generated output | 2,048 tokens |
 | API | Chat completions, streaming |
-| Application behavior | Tool calling, structured output, reasoning |
+| Application behavior | Text chat. Tools and structured output are refused; see [Request fields](#request-fields) |
 
 These are serving limits for the current InferCrane release, not the maximum capabilities stated by
 the base model publisher.
 
 ## Stream tokens
 
-Set `stream: true` and consume standard server sent events. The final chunk includes normal OpenAI
-compatible completion metadata.
+Set `stream: true` and consume standard server sent events. Add
+`stream_options: {"include_usage": true}` to receive one last chunk, before `data: [DONE]`, with an
+empty `choices` array and the token usage of the request. That usage is the model supplier's own
+count, the same count your balance is charged for. Without `include_usage` the stream carries no
+usage, as in OpenAI's API. A stream that ends without `data: [DONE]` is incomplete; retry it.
 
 ```python
 stream = client.chat.completions.create(
     model="qwen3.8-27b",
     messages=[{"role": "user", "content": "Explain prefix caching."}],
     stream=True,
+    stream_options={"include_usage": True},
 )
 
 for chunk in stream:
-    text = chunk.choices[0].delta.content
-    if text:
-        print(text, end="", flush=True)
+    if chunk.choices and chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="", flush=True)
+    if chunk.usage:
+        print(f"\n{chunk.usage.prompt_tokens} in, {chunk.usage.completion_tokens} out")
+```
+
+The OpenAI SDKs, LangChain's `ChatOpenAI`, and the Vercel AI SDK's OpenAI and OpenAI-compatible
+providers work unchanged with these settings.
+
+## Request fields
+
+Hosted models accept the OpenAI chat completions fields below. A field that is `null` counts as
+omitted.
+
+| Field | Accepted values |
+| --- | --- |
+| `model`, `messages` | Required. `content` is a string or an array of `text` parts, which are joined with a newline. Roles are `system`, `developer` (treated as `system`), `user`, and `assistant`. |
+| `max_tokens` or `max_completion_tokens` | A positive integer up to the model's output limit, 512 when omitted. Set either one, or both with the same value. |
+| `temperature` | 0 to 2. GLM models accept at most 1. |
+| `top_p` | Greater than 0, at most 1. GLM models accept at least 0.01. |
+| `stop` | A string or an array of up to 4 strings. GLM models accept one. |
+| `presence_penalty`, `frequency_penalty` | -2 to 2. GLM models accept only 0. |
+| `seed` | An integer. Models that support it receive it. The others ignore it, which OpenAI's contract allows: a seed is best effort only. |
+| `n` | 1 |
+| `stream`, `stream_options.include_usage` | Booleans. See [Stream tokens](#stream-tokens). |
+| `user` | A string. Accepted and not sent to the model supplier. |
+
+Any other field is refused with `400 Bad Request`, before anything is reserved or sent to a
+supplier. That includes `tools`, `tool_choice`, `response_format`, `logprobs`, `logit_bias`, `n`
+greater than 1, image and audio content, and message `name` or `tool_calls`. The error names the
+field in `message` and in `param`:
+
+```json
+{"error": {"message": "Field 'tools' is not supported for glm-5.3-flash", "type": "invalid_request_error", "param": "tools", "code": null}}
 ```
 
 ## Handle capacity safely
