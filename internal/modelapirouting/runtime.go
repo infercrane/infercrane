@@ -83,6 +83,13 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 			return
 		}
 		strict, err = normalizeStrictRequest(request)
+		if err == nil {
+			// Per-model limits are checked before anything is reserved, so
+			// a refusal never depends on the caller's balance.
+			if validator, ok := strictAdapter.(supplieradapter.RequestValidator); ok {
+				err = validator.ValidateRequest(strict.adapter)
+			}
+		}
 		if err != nil {
 			writeStrictRefusal(w, request, err)
 			return

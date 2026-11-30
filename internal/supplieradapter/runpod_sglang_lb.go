@@ -40,6 +40,13 @@ func NewRunPodSGLangLBAdapter(client *http.Client) *RunPodSGLangLBAdapter {
 
 func (*RunPodSGLangLBAdapter) Name() string { return RunPodSGLangLBAdapterName }
 
+func (*RunPodSGLangLBAdapter) ValidateRequest(request Request) error {
+	if err := validateRunPodSGLangLBRequest(request); err != nil {
+		return refuseRequest(err)
+	}
+	return nil
+}
+
 func (a *RunPodSGLangLBAdapter) BuildRequest(ctx context.Context, target Target, request Request, credentials CredentialResolver) (*http.Request, error) {
 	if err := validateRunPodSGLangLBTarget(target); err != nil {
 		return nil, runPodInvalidRequest(err.Error())

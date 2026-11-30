@@ -227,7 +227,7 @@ func strictNumber(field string, value any) (*float64, error) {
 func strictPositiveInt(field string, value any) (*int, error) {
 	number, ok := value.(float64)
 	if !ok || number != math.Trunc(number) || number < 1 || number > math.MaxInt32 {
-		return nil, refuseField(field, "must be a positive integer")
+		return nil, refuseField(field, "must be a positive integer up to %d", math.MaxInt32)
 	}
 	converted := int(number)
 	return &converted, nil
@@ -290,11 +290,17 @@ func strictStreamOptions(value any) (bool, error) {
 }
 
 // strictRefusal renders a refused request field as an OpenAI-shaped message,
-// for example "Field 'tools' is not supported for glm-5.3-flash".
-func strictRefusal(err error, publicModel string) (message, param string, ok bool) {
+// for example "Field 'tools' is not supported for glm-5.3-flash". Adapters
+// name the output bound max_tokens; a caller that sent only
+// max_completion_tokens is told about the field it sent.
+func strictRefusal(err error, request ProxyRequest) (message, param string, ok bool) {
 	var fieldErr *supplieradapter.FieldError
 	if !errors.As(err, &fieldErr) || fieldErr.Field == "" {
 		return "", "", false
 	}
-	return fmt.Sprintf("Field '%s' %s for %s", fieldErr.Field, fieldErr.Reason, publicModel), fieldErr.Field, true
+	field := fieldErr.Field
+	if field == "max_tokens" && request.Payload["max_tokens"] == nil && request.Payload["max_completion_tokens"] != nil {
+		field = "max_completion_tokens"
+	}
+	return fmt.Sprintf("Field '%s' %s for %s", field, fieldErr.Reason, request.publicModelID()), field, true
 }

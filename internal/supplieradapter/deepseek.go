@@ -40,6 +40,13 @@ func NewDeepSeekAdapter(client *http.Client) *DeepSeekAdapter {
 
 func (*DeepSeekAdapter) Name() string { return DeepSeekAdapterName }
 
+func (*DeepSeekAdapter) ValidateRequest(request Request) error {
+	if err := validateDeepSeekRequest(request); err != nil {
+		return refuseRequest(err)
+	}
+	return nil
+}
+
 func (a *DeepSeekAdapter) BuildRequest(ctx context.Context, target Target, request Request, credentials CredentialResolver) (*http.Request, error) {
 	if err := validateDeepSeekTarget(target); err != nil {
 		return nil, invalidRequest(err.Error())

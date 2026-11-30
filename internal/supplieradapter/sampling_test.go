@@ -155,3 +155,10 @@ func TestRequestValidationNamesOutOfRangeSamplingFields(t *testing.T) {
 		t.Fatalf("empty stop error=%v", err)
 	}
 }
+
+var (
+	_ RequestValidator = (*ZAIAdapter)(nil)
+	_ RequestValidator = (*DeepSeekAdapter)(nil)
+	_ RequestValidator = (*RunPodVLLMAdapter)(nil)
+	_ RequestValidator = (*RunPodSGLangLBAdapter)(nil)
+)
