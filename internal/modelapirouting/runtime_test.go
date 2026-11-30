@@ -270,7 +270,7 @@ func TestStrictRuntimeRewritesSSEAndSettlesTerminalUsageOnce(t *testing.T) {
 	recorder := &flushingRecorder{ResponseRecorder: httptest.NewRecorder()}
 	runtime.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), strictProxyRequest(true))
 	body := recorder.Body.String()
-	if recorder.Code != http.StatusOK || calls != 1 || recorder.flushes < 4 || !strings.Contains(body, `"model":"deepseek-v4-flash"`) || !strings.Contains(body, "data: [DONE]") || strings.Contains(body, "private-id") {
+	if recorder.Code != http.StatusOK || calls != 1 || recorder.flushes < 3 || !strings.Contains(body, `"model":"deepseek-v4-flash"`) || !strings.Contains(body, "data: [DONE]") || strings.Contains(body, "private-id") || strings.Contains(body, "usage") {
 		t.Fatalf("status=%d calls=%d flushes=%d body=%s", recorder.Code, calls, recorder.flushes, body)
 	}
 	if len(billing.settlements) != 1 || *billing.settlements[0].InputTokens != 17 || *billing.settlements[0].OutputTokens != 3 {

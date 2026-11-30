@@ -421,6 +421,14 @@ type Adapter interface {
 	Probe(ctx context.Context, target Target, credentials CredentialResolver) (Observation, error)
 }
 
+// RequestValidator is implemented by adapters that can check a request
+// against their qualified contract without a target or credentials. The
+// gateway calls it before reserving balance; BuildRequest still enforces the
+// same contract. A refused field is reachable as *FieldError.
+type RequestValidator interface {
+	ValidateRequest(request Request) error
+}
+
 func oneOf(value string, allowed ...string) bool {
 	for _, item := range allowed {
 		if value == item {

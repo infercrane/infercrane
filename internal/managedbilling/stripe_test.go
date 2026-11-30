@@ -58,7 +58,7 @@ func TestStripeCheckoutReturnURLsKeepBaseQueryAndLiteralSessionTemplate(t *testi
 	if strings.Contains(success, "%7B") || strings.Count(success, "session_id=") != 1 {
 		t.Fatalf("success URL must carry exactly one literal session template: %s", success)
 	}
-	if cancel != "https://console.infercrane.com/usage?checkout=cancelled&session_id=stale&view=billing" {
+	if cancel != "https://console.infercrane.com/usage?checkout=cancelled&view=billing" {
 		t.Fatalf("cancel URL=%s", cancel)
 	}
 }

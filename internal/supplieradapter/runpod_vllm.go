@@ -49,6 +49,13 @@ func NewRunPodVLLMAdapter(client *http.Client) *RunPodVLLMAdapter {
 
 func (*RunPodVLLMAdapter) Name() string { return RunPodVLLMAdapterName }
 
+func (*RunPodVLLMAdapter) ValidateRequest(request Request) error {
+	if err := validateRunPodVLLMRequest(request); err != nil {
+		return refuseRequest(err)
+	}
+	return nil
+}
+
 func (a *RunPodVLLMAdapter) BuildRequest(ctx context.Context, target Target, request Request, credentials CredentialResolver) (*http.Request, error) {
 	if err := validateRunPodVLLMTarget(target); err != nil {
 		return nil, runPodInvalidRequest(err.Error())

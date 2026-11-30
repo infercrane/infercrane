@@ -207,8 +207,8 @@ the base model publisher.
 Set `stream: true` and consume standard server sent events. Add
 `stream_options: {"include_usage": true}` to receive one last chunk, before `data: [DONE]`, with an
 empty `choices` array and the token usage of the request. That usage is the model supplier's own
-count, the same count your balance is charged for. Without `include_usage`, the usage rides on the
-chunk that carries `finish_reason`.
+count, the same count your balance is charged for. Without `include_usage` the stream carries no
+usage, as in OpenAI's API. A stream that ends without `data: [DONE]` is incomplete; retry it.
 
 ```python
 stream = client.chat.completions.create(

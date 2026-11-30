@@ -180,7 +180,7 @@ func TestStrictRouteServesMainstreamOpenAIClientStreams(t *testing.T) {
 	}
 }
 
-func TestStrictRouteWithoutIncludeUsageKeepsUsageOnTheFinishChunk(t *testing.T) {
+func TestStrictRouteWithoutIncludeUsageSendsNoUsage(t *testing.T) {
 	billing := &billingFake{}
 	upstream := &capturedUpstream{}
 	runtime := zaiStrictRuntimeFixture(t, billing, upstream.transport(t))
@@ -191,9 +191,10 @@ func TestStrictRouteWithoutIncludeUsageKeepsUsageOnTheFinishChunk(t *testing.T) 
 	if recorder.Code != http.StatusOK || !done || len(chunks) != 2 {
 		t.Fatalf("status=%d chunks=%v", recorder.Code, chunks)
 	}
-	choices, _ := chunks[1]["choices"].([]any)
-	if len(choices) != 1 || chunks[1]["usage"] == nil {
-		t.Fatalf("finish chunk=%v", chunks[1])
+	for _, chunk := range chunks {
+		if choices, _ := chunk["choices"].([]any); len(choices) != 1 || chunk["usage"] != nil {
+			t.Fatalf("chunk=%v: usage is sent only to a caller that asks for it", chunk)
+		}
 	}
 	if len(billing.settlements) != 1 || *billing.settlements[0].OutputTokens != 2 {
 		t.Fatalf("settlements=%#v", billing.settlements)
@@ -242,9 +243,6 @@ func TestStrictRouteRefusalsNameTheField(t *testing.T) {
 	const user = `{"role":"user","content":"Hello"}`
 	tests := []struct {
 		name, body, field, message string
-		// reserved marks refusals that only the supplier adapter can make,
-		// after reservation; they must release it without transmitting.
-		reserved bool
 	}{
 		{name: "tools", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"tools":[{"type":"function","function":{"name":"f","parameters":{}}}]}`, field: "tools", message: "Field 'tools' is not supported for glm-5.3-flash"},
 		{name: "empty tools", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"tools":[]}`, field: "tools", message: "Field 'tools' is not supported for glm-5.3-flash"},
@@ -258,13 +256,17 @@ func TestStrictRouteRefusalsNameTheField(t *testing.T) {
 		{name: "tool role", body: `{"model":"glm-5.3-flash","messages":[` + user + `,{"role":"tool","content":"42"}]}`, field: "messages[1].role", message: "Field 'messages[1].role' must be system, developer, user, or assistant for glm-5.3-flash"},
 		{name: "message name", body: `{"model":"glm-5.3-flash","messages":[{"role":"user","content":"Hello","name":"ana"}]}`, field: "messages[0].name", message: "Field 'messages[0].name' is not supported for glm-5.3-flash"},
 		{name: "stream option", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"stream":true,"stream_options":{"include_usage":true,"continuous_usage_stats":true}}`, field: "stream_options.continuous_usage_stats", message: "Field 'stream_options.continuous_usage_stats' is not supported for glm-5.3-flash"},
-		{name: "fractional max tokens", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"max_tokens":12.5}`, field: "max_tokens", message: "Field 'max_tokens' must be a positive integer for glm-5.3-flash"},
+		{name: "fractional max tokens", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"max_tokens":12.5}`, field: "max_tokens", message: "Field 'max_tokens' must be a positive integer up to 2147483647 for glm-5.3-flash"},
 		{name: "conflicting bounds", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"max_tokens":10,"max_completion_tokens":20}`, field: "max_completion_tokens", message: "Field 'max_completion_tokens' must equal max_tokens when both are set for glm-5.3-flash"},
 		{name: "top p range", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"top_p":1.5}`, field: "top_p", message: "Field 'top_p' must be greater than 0 and at most 1 for glm-5.3-flash"},
 		{name: "missing messages", body: `{"model":"glm-5.3-flash"}`, field: "messages", message: "Field 'messages' must contain at least one message for glm-5.3-flash"},
-		{name: "supplier penalty", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"presence_penalty":0.5}`, field: "presence_penalty", message: "Field 'presence_penalty' is not supported for glm-5.3-flash", reserved: true},
-		{name: "supplier stop count", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"stop":["a","b"]}`, field: "stop", message: "Field 'stop' accepts at most 1 sequence for glm-5.3-flash", reserved: true},
-		{name: "supplier temperature", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"temperature":1.5}`, field: "temperature", message: "Field 'temperature' must be at most 1 for glm-5.3-flash", reserved: true},
+		{name: "model penalty", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"presence_penalty":0.5}`, field: "presence_penalty", message: "Field 'presence_penalty' is not supported for glm-5.3-flash"},
+		{name: "model stop count", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"stop":["a","b"]}`, field: "stop", message: "Field 'stop' accepts at most 1 sequence for glm-5.3-flash"},
+		{name: "model temperature", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"temperature":1.5}`, field: "temperature", message: "Field 'temperature' must be at most 1 for glm-5.3-flash"},
+		{name: "model top p", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"top_p":0.001}`, field: "top_p", message: "Field 'top_p' must be at least 0.01 for glm-5.3-flash"},
+		{name: "blank content", body: `{"model":"glm-5.3-flash","messages":[{"role":"user","content":"  "}]}`, field: "messages[0].content", message: "Field 'messages[0].content' must not be empty for glm-5.3-flash"},
+		{name: "model output limit by the field sent", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"max_completion_tokens":40000}`, field: "max_completion_tokens", message: "Field 'max_completion_tokens' must be at most 32768 for glm-5.3-flash"},
+		{name: "model output limit", body: `{"model":"glm-5.3-flash","messages":[` + user + `],"max_tokens":40000}`, field: "max_tokens", message: "Field 'max_tokens' must be at most 32768 for glm-5.3-flash"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -285,13 +287,74 @@ func TestStrictRouteRefusalsNameTheField(t *testing.T) {
 			if strings.Contains(strings.ToLower(recorder.Body.String()), "z.ai") {
 				t.Fatalf("refusal names the supplier: %s", recorder.Body.String())
 			}
-			reservations := 0
-			if test.reserved {
-				reservations = 1
-			}
-			if len(billing.requests) != reservations || billing.released != reservations || billing.transmitted != 0 || len(billing.settlements) != 0 {
+			if len(billing.requests) != 0 || billing.transmitted != 0 || len(billing.settlements) != 0 {
 				t.Fatalf("reservations=%d released=%d transmitted=%d settlements=%d", len(billing.requests), billing.released, billing.transmitted, len(billing.settlements))
 			}
 		})
+	}
+}
+
+// A refused field is answered as such even when the balance is empty: every
+// refusal happens before the reservation.
+func TestStrictRouteRefusesFieldBeforeCheckingBalance(t *testing.T) {
+	billing := &billingFake{reserveErr: ErrInsufficientPrepaidBalance}
+	runtime := zaiStrictRuntimeFixture(t, billing, routingRoundTripperFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("a refused request reached the supplier")
+		return nil, errors.New("unreachable")
+	}))
+	recorder := httptest.NewRecorder()
+	runtime.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), zaiProxyRequest(t, `{"model":"glm-5.3-flash","messages":[{"role":"user","content":"Hello"}],"temperature":1.5}`))
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "Field 'temperature'") || len(billing.requests) != 0 {
+		t.Fatalf("status=%d reservations=%d body=%s", recorder.Code, len(billing.requests), recorder.Body.String())
+	}
+}
+
+func deepSeekStreamTransport(stream string) http.RoundTripper {
+	return routingRoundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream)), Request: request}, nil
+	})
+}
+
+// DeepSeek sends usage in its own chunk after the finish chunk.
+func TestStrictRouteIncludeUsageWithSeparateSupplierUsageChunk(t *testing.T) {
+	stream := "data: {\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n" +
+		"data: {\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: {\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":3}}\n\n" +
+		"data: [DONE]\n\n"
+	billing := &billingFake{}
+	runtime := strictRuntimeFixture(t, billing, deepSeekStreamTransport(stream), &hostedCredentialFake{credential: []byte("supplier-secret")})
+	request := strictProxyRequest(true)
+	request.Payload["stream_options"] = map[string]any{"include_usage": true}
+	recorder := &flushingRecorder{ResponseRecorder: httptest.NewRecorder()}
+	runtime.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), request)
+	chunks, done := sseChunks(t, recorder.Body.String())
+	if recorder.Code != http.StatusOK || !done || len(chunks) != 3 {
+		t.Fatalf("status=%d done=%v chunks=%v", recorder.Code, done, chunks)
+	}
+	usage, _ := chunks[2]["usage"].(map[string]any)
+	if choices, _ := chunks[2]["choices"].([]any); len(choices) != 0 || usage["prompt_tokens"] != float64(17) || usage["completion_tokens"] != float64(3) {
+		t.Fatalf("final chunk=%v", chunks[2])
+	}
+	if len(billing.settlements) != 1 || *billing.settlements[0].InputTokens != 17 || *billing.settlements[0].OutputTokens != 3 {
+		t.Fatalf("settlements=%#v", billing.settlements)
+	}
+}
+
+// A caller that asked for usage never gets a complete-looking stream without
+// it; the request settles without token counts and stays for reconciliation.
+func TestStrictRouteIncludeUsageStreamWithoutSupplierUsageIsIncomplete(t *testing.T) {
+	stream := "data: {\"model\":\"deepseek-v4-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	billing := &billingFake{}
+	runtime := strictRuntimeFixture(t, billing, deepSeekStreamTransport(stream), &hostedCredentialFake{credential: []byte("supplier-secret")})
+	request := strictProxyRequest(true)
+	request.Payload["stream_options"] = map[string]any{"include_usage": true}
+	recorder := &flushingRecorder{ResponseRecorder: httptest.NewRecorder()}
+	runtime.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), request)
+	if strings.Contains(recorder.Body.String(), "[DONE]") || !strings.Contains(recorder.Body.String(), `"content":"hi"`) {
+		t.Fatalf("body=%s", recorder.Body.String())
+	}
+	if len(billing.settlements) != 1 || billing.settlements[0].InputTokens != nil || billing.settlements[0].OutputTokens != nil {
+		t.Fatalf("settlements=%#v", billing.settlements)
 	}
 }

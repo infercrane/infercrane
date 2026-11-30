@@ -91,6 +91,7 @@ func (s Stripe) CreateCheckoutSession(ctx context.Context, tenant, fundingIntent
 	cancel := *base
 	cancelQuery := cancel.Query()
 	cancelQuery.Set("checkout", "cancelled")
+	cancelQuery.Del("session_id")
 	cancel.RawQuery = cancelQuery.Encode()
 
 	params := &stripe.CheckoutSessionCreateParams{

@@ -53,6 +53,13 @@ func NewZAIAdapter(client *http.Client) *ZAIAdapter {
 
 func (*ZAIAdapter) Name() string { return ZAIAdapterName }
 
+func (*ZAIAdapter) ValidateRequest(request Request) error {
+	if err := validateZAIRequest(request); err != nil {
+		return refuseRequest(err)
+	}
+	return nil
+}
+
 func (a *ZAIAdapter) BuildRequest(ctx context.Context, target Target, request Request, credentials CredentialResolver) (*http.Request, error) {
 	if err := validateZAITarget(target); err != nil {
 		return nil, zaiInvalidRequest(err.Error())

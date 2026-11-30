@@ -110,9 +110,10 @@ func (rt *Runtime) serveStrictBuffered(w http.ResponseWriter, r *http.Request, r
 }
 
 // serveStrictStream relays the supplier stream. Settlement always uses the
-// supplier's own usage. With includeUsage the usage is held back from content
-// chunks and sent last, in a chunk with no choices, as OpenAI's
-// stream_options.include_usage defines.
+// supplier's own usage. The caller sees usage only when it set
+// stream_options.include_usage, and then as OpenAI defines it: one last chunk
+// with no choices, before [DONE]. A stream that ends without supplier usage
+// then ends without [DONE], so the caller does not mistake it for complete.
 func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, request ProxyRequest, reservationID, candidateID string, upstream *http.Response, adapter supplieradapter.Adapter, includeUsage bool) {
 	status := upstream.StatusCode
 	stream, err := adapter.OpenStream(r.Context(), upstream)
@@ -138,7 +139,11 @@ func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, req
 	for {
 		event, nextErr := stream.Next(r.Context())
 		if errors.Is(nextErr, io.EOF) {
-			if finalUsage != nil {
+			if includeUsage {
+				if finalUsage == nil {
+					copyErr = errors.New("supplier stream ended without usage")
+					break
+				}
 				copyErr = writeStreamEvent(w, request, supplieradapter.StreamEvent{Type: supplieradapter.StreamEventUsage, Usage: finalUsage})
 			}
 			if copyErr == nil {
@@ -155,12 +160,10 @@ func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, req
 		}
 		if event.Usage != nil {
 			usage = routingUsage(status, *event.Usage)
-			if includeUsage {
-				held := *event.Usage
-				finalUsage, event.Usage = &held, nil
-			}
+			held := *event.Usage
+			finalUsage, event.Usage = &held, nil
 		}
-		if includeUsage && event.Type == supplieradapter.StreamEventUsage {
+		if event.Type == supplieradapter.StreamEventUsage {
 			continue
 		}
 		if copyErr = writeStreamEvent(w, request, event); copyErr != nil {
@@ -247,7 +250,7 @@ const strictContractMessage = "Request is outside the qualified model contract"
 
 // writeStrictRefusal answers a request refused before reservation.
 func writeStrictRefusal(w http.ResponseWriter, request ProxyRequest, err error) {
-	if message, field, ok := strictRefusal(err, request.publicModelID()); ok {
+	if message, field, ok := strictRefusal(err, request); ok {
 		writeOpenAIError(w, http.StatusBadRequest, message, "invalid_request_error", "", field)
 		return
 	}
@@ -264,7 +267,7 @@ func (rt *Runtime) writeStrictError(w http.ResponseWriter, request ProxyRequest,
 	switch supplierErr.Code {
 	case supplieradapter.ErrorInvalidRequest:
 		status, errorType, message = http.StatusBadRequest, "invalid_request_error", strictContractMessage
-		if fieldMessage, field, ok := strictRefusal(err, request.publicModelID()); ok {
+		if fieldMessage, field, ok := strictRefusal(err, request); ok {
 			message, param = fieldMessage, field
 		}
 	case supplieradapter.ErrorRateLimited:
