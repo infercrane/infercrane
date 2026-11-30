@@ -1987,7 +1987,7 @@ func deployAPICommand(ctx context.Context, cfg config.Config, operationKind stri
 	modelSecret := fs.String("model-secret", "", "saved secret ID with the Hugging Face token for a private or gated model; your provider receives it natively")
 	modelRevisionFlag := fs.String("model-revision", "", "commit of a Hugging Face model, or the sha256 manifest digest of imported s3:// or gs:// weights")
 	adapterFlag := fs.String("adapter", "", "serve a LoRA adapter: NAME=OWNER/REPO@COMMIT or NAME=s3://BUCKET/PREFIX@sha256:DIGEST")
-	infercraneCloud := fs.Bool("infercrane-cloud", false, "deploy on InferCrane Cloud, paid from prepaid credits")
+	infercraneCloud := fs.Bool("infercrane-cloud", false, "deploy on InferCrane's prepaid GPUs, paid from prepaid credits; not open on the hosted service yet, where a deployment needs --compute-connection")
 	stopAfter := fs.Duration("stop-after", time.Hour, "with --infercrane-cloud: stop the deployment after this long (15m to 24h)")
 	output := fs.String("output", "human", "human or json")
 	if err := fs.Parse(args[1:]); err != nil {

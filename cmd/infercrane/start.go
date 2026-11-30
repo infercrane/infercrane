@@ -100,9 +100,9 @@ func startCommand(ctx context.Context, cfg config.Config, args []string) error {
 	printStart(start)
 	switch {
 	case *specPath != "":
-		fmt.Printf("\nDeploymentSpec: %s\nNext: infercrane deploy %s --wait\n", *specPath, *specPath)
+		fmt.Printf("\nDeploymentSpec: %s\n%s\n", *specPath, deployNextStep(ctx, cfg, *specPath, start.Suggested.DeploymentDraft.Cloud).lines(""))
 	case start != nil && start.Suggested != nil && start.Suggested.DeploymentDraft != nil:
-		fmt.Printf("\nNext: add --spec start.yaml, then infercrane deploy start.yaml --wait\n")
+		fmt.Printf("\n%s\n", deployNextStep(ctx, cfg, "start.yaml", start.Suggested.DeploymentDraft.Cloud).lines("add --spec start.yaml"))
 	case start != nil && start.Suggested == nil && model != "" && !intentplan.HasStartingSetup(model):
 		fmt.Printf("\n%s\n", withoutStartingSetup(model))
 	}

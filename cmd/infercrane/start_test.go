@@ -21,6 +21,13 @@ import (
 // connected and its L4 and H100 priced.
 func startServer(t *testing.T, received *intentplan.Request) *httptest.Server {
 	t.Helper()
+	return startServerFor(t, received, operatorWorkspace)
+}
+
+// startServerFor is startServer for a given workspace: who is signed in and
+// what compute it has, which decides the deploy command `start` ends with.
+func startServerFor(t *testing.T, received *intentplan.Request, workspace testWorkspace) *httptest.Server {
+	t.Helper()
 	registry, err := integration.V1Catalog()
 	if err != nil {
 		t.Fatal(err)
@@ -35,6 +42,9 @@ func startServer(t *testing.T, received *intentplan.Request) *httptest.Server {
 			{Cloud: "runpod", Region: "global", GPU: "NVIDIA H100 80GB HBM3", GPUCount: 1, Replicas: 1}: price(2.39),
 		}}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if workspace.answer(w, r) {
+			return
+		}
 		if r.URL.Path != "/api/v1/planning/intents" || r.Method != http.MethodPost {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 		}
