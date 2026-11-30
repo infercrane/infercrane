@@ -17,21 +17,47 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start"><strong>Quick start</strong></a>
+  <a href="#try-it"><strong>Try it</strong></a>
   · <a href="#results-and-receipts">Results and receipts</a>
   · <a href="docs/integrations/kubernetes-install.mdx">Run it on your GPU cluster</a>
   · <a href="https://docs.infercrane.com">Documentation</a>
 </p>
 
-InferCrane is the platform for running the AI you own: start an open model in your own cloud,
-serve it with less compute on the same GPUs, prove every change on your own traffic, and keep it
-that way as models, engines and GPUs change.
+InferCrane runs open-weight models in your own cloud and proves every serving change on your own
+GPUs and traffic before your users see it.
 
-Use it when you serve open-weight models on GPUs you control, or want to leave a closed API for
-them, and every change to the model, engine or settings has to be shown safe before your users see
-it.
+## Try it
+
+Sign in to the hosted service and get a starting setup for your workload. Planning starts no
+machine and reserves no capacity.
+
+```bash
+brew install infercrane/tap/infercrane
+infercrane login
+infercrane start
+```
+
+With no flags, `start` plans for chat traffic, 8 requests at once, about 1,024 tokens in and 256
+out, and names each default it used. Set your own with `--peak`, `--input-tokens`,
+`--output-tokens` and `--budget` ([Start from your workload](docs/start.mdx)). In a browser, use
+[console.infercrane.com](https://console.infercrane.com). To try it with no sign-in, run the
+[local tour](#quick-start).
+
+## The receipt
+
+Through the product's migration Proof, Qwen3-4B passed against Qwen3-8B on 500 GSM8K items: the
+95% interval for the drop was −1.53% to +3.65%, inside the default 5% margin. The run checked
+answer quality only; speed and cost were not compared
+([receipt](docs/testing/qwen3-8b-to-4b-migration-l4-2026-11-29.md)). Every other result, with its
+disclosures, is under [Results and receipts](#results-and-receipts).
 
 ## What it does
+
+InferCrane is the platform for running the AI you own: start an open model in your own cloud,
+serve it with less compute on the same GPUs, prove every change on your own traffic, and keep it
+that way as models, engines and GPUs change. Use it when you serve open-weight models on GPUs you
+control, or want to leave a closed API for them, and every change to the model, engine or settings
+has to be shown safe before your users see it.
 
 | Job | Works today | Planned |
 |---|---|---|
@@ -49,7 +75,7 @@ they are, drives load with [AIPerf](https://github.com/ai-dynamo/aiperf), and si
 
 ## Quick start
 
-No GPU, cloud account or sign-in. Three commands start a local control plane with a fake engine,
+The local tour needs no GPU, cloud account or sign-in. Three commands start a local control plane with a fake engine,
 send a request through it, have Release Guard refuse an unready candidate, check that production
 traffic didn't move, and remove everything:
 
@@ -80,7 +106,7 @@ quality.
 <p align="center">
   <img alt="InferCrane plans a model deployment and persists its durable operation" src="docs/images/product/github-product-demo.gif" width="960">
   <br>
-  <sub>Measure side by side · confirm on fresh servers · check the answers · roll out with a fallback</sub>
+  <sub>Each setup on its own server · confirm on fresh servers · check the answers · roll out with a fallback</sub>
 </p>
 
 ## Results and receipts
@@ -95,7 +121,7 @@ server's results.
 | The model publisher's documented speculation setting served **32.1% more output** than its plain command at 32 requests at once, and **33.1% more** on two fresh servers. A copy of the current setup measured −0.1% and was rejected as no measurable difference. p95 time to first token was 31.4% worse on the fresh servers. ([receipt](docs/testing/qwen38-27b-fp8-h100-campaign-2026-11-23.md)) | Qwen3.8-27B FP8, one NVIDIA H100 per setup, short real-text chat; 23 Nov 2026 | Measured by the product's judge; proposed, not activated |
 | FP8 weights with an FP8 KV cache served **62% to 159% more output** than vLLM's defaults, but scored 85.07% against 86.17% on 1,000 graded tasks (−1.10 points, interval −2.20 to −0.002), so the change was **refused**. ([receipt](docs/testing/qwen3-8b-fp8-l4-confirmation-2026-11-26.md); published FP8 checkpoints: [receipt](docs/testing/qwen3-8b-fp8-checkpoints-l4-2026-11-26.md)) | Qwen3-8B on NVIDIA L4, three fresh servers per setup; vLLM 0.34.0; 26 Nov 2026 | Refused by the run's rules, written before it started; InferCrane's 1-point rule reads it the same way |
 | Qwen3-4B passed the migration Proof against Qwen3-8B on 500 GSM8K items. Answer quality only: speed and cost were not compared. ([receipt](docs/testing/qwen3-8b-to-4b-migration-l4-2026-11-29.md)) | Qwen3-8B and Qwen3-4B on NVIDIA L4, one server each; vLLM 0.34.0; 29 Nov 2026 | Passed under the run's rules, written before it started; one task set |
-| A September screen measured **1.72×** from one speculation setting, on synthetic prompts that repeat one sentence. Re-run on real text with three fresh servers per setup, the same change ranged from 22% slower to 68% faster, and the publisher's documented setup was faster than September's in every case. ([receipt](docs/testing/qwen38-27b-fp8-h200-rerun-2026-11-23.md)) | Qwen3.8-27B FP8 on NVIDIA H200; vLLM 0.34.0 and SGLang 0.5.20; 23 Nov 2026 | **Withdrawn** and re-measured |
+| A September screen of one speculation setting, on synthetic prompts that repeat one sentence, is withdrawn. Re-run on real text with three fresh servers per setup, the same change ranged from 22% slower to 68% faster, and the publisher's documented setup was faster than September's in every case. ([receipt](docs/testing/qwen38-27b-fp8-h200-rerun-2026-11-23.md)) | Qwen3.8-27B FP8 on NVIDIA H200; vLLM 0.34.0 and SGLang 0.5.20; 23 Nov 2026 | **Withdrawn** and re-measured |
 
 What the trained-draft result does and doesn't cover:
 - Each speedup is the smaller of two H100s' measurements, each beyond a measured noise floor under
