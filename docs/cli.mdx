@@ -977,8 +977,10 @@ infercrane request search-production --protocol embeddings --message "Document t
 infercrane request coder-production --protocol responses --message "Review this function"
 ```
 
-`--output json` returns the OpenAI-compatible choices and usage object for non-streaming requests.
-The command uses the configured endpoint and credential; applications can continue to use any
+`--output json` returns the OpenAI-compatible choices and usage object for non-streaming requests,
+with `infercrane_request_id` added: the gateway's `X-Request-ID`. The upstream `id` belongs to the
+model server and is not an InferCrane request ID. In human and streaming output, the request ID is
+printed on stderr after the answer, so the answer on stdout stays clean for pipes. The command uses the configured endpoint and credential; applications can continue to use any
 OpenAI-compatible SDK directly. `--protocol` accepts `chat`, `responses`, `embeddings`,
 `completions`, or `batch`; the endpoint must explicitly qualify the selected surface.
 
@@ -989,6 +991,11 @@ prompt or output content:
 infercrane request inspect req_123
 infercrane request inspect req_123 --output json
 ```
+
+A hosted Model API call has no request log entry. Inspect finds it by its billing record instead
+(`kind: "hosted_model_api"`): the model, billing state, amount charged, tokens, and when it was
+reserved, sent, and started answering. It says that status code, latency, time to first token, and
+routing are not recorded for hosted calls (`request_log: "not_recorded"`).
 
 ## Stable endpoints
 

@@ -2870,7 +2870,7 @@ func (a API) requestInspection(w http.ResponseWriter, r *http.Request) {
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
 	item, err := store.RequestInspectionForTenant(r.Context(), actor.TenantID, r.PathValue("id"))
 	if errors.Is(err, domain.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "request was not found")
+		a.hostedRequestInspection(w, r, actor.TenantID)
 		return
 	}
 	if err != nil {
@@ -2928,6 +2928,43 @@ func (a API) diagnoseEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "endpoint.doctor", ResourceType: "endpoint", ResourceName: r.PathValue("name"), Outcome: "succeeded"})
 	writeJSON(w, http.StatusOK, map[string]any{"data": data, "deterministic": true})
+}
+
+type hostedRequestStore interface {
+	HostedModelAPIRequestForTenant(context.Context, string, string) (domain.HostedModelAPIRequest, error)
+}
+
+// hostedRequestInspection answers request inspection for a hosted Model API
+// call. Hosted calls have no request log row; their billing record is what
+// InferCrane keeps, and the response says what that record does not hold.
+func (a API) hostedRequestInspection(w http.ResponseWriter, r *http.Request, tenant string) {
+	hosted, ok := a.Store.(hostedRequestStore)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "request was not found")
+		return
+	}
+	item, err := hosted.HostedModelAPIRequestForTenant(r.Context(), tenant, r.PathValue("id"))
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "request was not found in the request log or among hosted Model API calls")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "request evidence could not be read")
+		return
+	}
+	writeJSON(w, http.StatusOK, hostedRequestInspectionResponse(item))
+}
+
+func hostedRequestInspectionResponse(item domain.HostedModelAPIRequest) map[string]any {
+	return map[string]any{
+		"request_id": item.RequestID, "kind": "hosted_model_api", "model": item.Model, "billing_state": item.State,
+		"reserved_at": item.ReservedAt, "sent_at": item.TransmittedAt, "response_started_at": item.ResponseStartedAt, "updated_at": item.UpdatedAt,
+		"input_tokens": item.InputTokens, "output_tokens": item.OutputTokens, "charged_microusd": item.ChargedMicrousd,
+		"request_log":      "not_recorded",
+		"not_recorded":     []string{"status_code", "latency", "ttft", "routing", "supplier"},
+		"note":             "Hosted Model API calls are recorded by their billing record only. Status code, latency, time to first token, and routing are not recorded for them.",
+		"content_recorded": false,
+	}
 }
 
 func requestInspectionResponse(item domain.RequestInspection) map[string]any {

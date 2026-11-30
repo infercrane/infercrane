@@ -47,7 +47,9 @@ infercrane explain rollout qwen-prod
 
 The request ID comes from the inference response's `X-Request-Id` header. Request Inspector ties it
 to the logical endpoint, serving plan, binding, deployment, revision, selected target, latency,
-tokens, retry, and fallback evidence where the upstream exposes those boundaries. See the complete
+tokens, retry, and fallback evidence where the upstream exposes those boundaries. For a hosted Model
+API call, which has no request log entry, it shows the call's billing record and says what is not
+recorded. See the complete
 [Request Inspector field contract](/features/adoption-diagnostics#inspect-one-request); prompt and
 output content are not persisted.
 

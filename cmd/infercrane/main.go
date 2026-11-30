@@ -3801,8 +3801,16 @@ func requestCommand(ctx context.Context, cfg config.Config, args []string) error
 	if err != nil {
 		return fmt.Errorf("decode inference response body: %w", err)
 	}
+	// The gateway's own request ID finds this call again with
+	// infercrane request inspect. It goes to stderr in human output so the
+	// answer on stdout stays clean for pipes.
+	requestID := strings.TrimSpace(response.Header.Get("X-Request-ID"))
 	if *stream {
-		return printStream(responseBody)
+		if err = printStream(responseBody); err != nil {
+			return err
+		}
+		printRequestID(requestID)
+		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(responseBody, 8<<20))
 	if err != nil {
@@ -3824,6 +3832,11 @@ func requestCommand(ctx context.Context, cfg config.Config, args []string) error
 		if err = json.Unmarshal(data, &complete); err != nil {
 			return fmt.Errorf("decode inference JSON: %w", err)
 		}
+		if object, isObject := complete.(map[string]any); isObject && requestID != "" {
+			// The upstream "id" belongs to the model server; this is
+			// InferCrane's, the one request inspect and Activity find.
+			object["infercrane_request_id"] = requestID
+		}
 		out, _ := json.MarshalIndent(complete, "", "  ")
 		fmt.Println(string(out))
 		return nil
@@ -3835,13 +3848,24 @@ func requestCommand(ctx context.Context, cfg config.Config, args []string) error
 		}
 		out, _ := json.MarshalIndent(complete, "", "  ")
 		fmt.Println(string(out))
+		printRequestID(requestID)
 		return nil
 	}
 	if len(result.Choices) == 0 {
 		return errors.New("inference response contained no choices")
 	}
 	fmt.Println(result.Choices[0].Message.Content)
+	printRequestID(requestID)
 	return nil
+}
+
+// printRequestID names the gateway request ID on stderr, with the command
+// that finds the call again.
+func printRequestID(requestID string) {
+	if requestID == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\nRequest ID  %s  (infercrane request inspect %s)\n", requestID, requestID)
 }
 
 func decodedInferenceBody(body io.Reader) (io.Reader, error) {
@@ -3874,8 +3898,28 @@ func requestInspectCommand(ctx context.Context, cfg config.Config, args []string
 	if *output == "json" {
 		return printJSON(response)
 	}
+	if response["kind"] == "hosted_model_api" {
+		fmt.Print(hostedRequestInspectionText(response))
+		return nil
+	}
 	fmt.Printf("Request        %s\n\nResolution\n  Logical model  %v\n  Endpoint       %v\n  Environment    %v\n  Binding        %v\n  Deployment     %s\n  Revision       %s\n  Target         %s\n  Provider       %v\n  Runtime        %v\n\nTiming\n  Queue          %s\n  TTFT           %s\n  Generation     %s\n  Total          %s\n\nUsage\n  Input          %s\n  Output         %s\n  Streaming      %v\n\nOutcome\n  Status         %v\n  Retries        %v\n  Fallback       %s\n  Error          %s\n\nPrivacy\n  Content        not recorded\n", response["request_id"], response["logical_model"], response["endpoint"], response["environment"], response["binding"], inspectionValue(response["deployment"]), inspectionValue(response["revision"]), inspectionValue(response["target"]), response["provider"], response["runtime"], inspectionMetric(response["queue_ms"], "ms"), inspectionMetric(response["ttft_ms"], "ms"), inspectionMetric(response["generation_ms"], "ms"), inspectionMetric(response["latency_ms"], "ms"), inspectionMetric(response["input_tokens"], "tokens"), inspectionMetric(response["output_tokens"], "tokens"), response["streaming"], response["status_code"], response["retry_count"], inspectionValue(response["fallback_reason"]), inspectionValue(response["error_type"]))
 	return nil
+}
+
+// hostedRequestInspectionText is the human view of a hosted Model API call.
+// The request log has no row for it, so it shows the billing record and says
+// what is not recorded.
+func hostedRequestInspectionText(response map[string]any) string {
+	charged := "not charged yet"
+	if value, ok := response["charged_microusd"].(float64); ok {
+		charged = fmt.Sprintf("%.6f USD", value/1_000_000)
+	} else if response["billing_state"] == "released" {
+		charged = "not charged"
+	}
+	return fmt.Sprintf("Request        %s\nKind           hosted Model API call\nModel          %s\n\nBilling\n  State          %s\n  Charged        %s\n  Input          %s\n  Output         %s\n\nTiming\n  Reserved       %s\n  Sent           %s\n  First byte     %s\n\nNot recorded\n  The request log has no entry for hosted Model API calls. Status code,\n  latency, time to first token, and routing are not recorded for them.\n\nPrivacy\n  Content        not recorded\n",
+		inspectionValue(response["request_id"]), inspectionValue(response["model"]), inspectionValue(response["billing_state"]), charged,
+		inspectionMetric(response["input_tokens"], "tokens"), inspectionMetric(response["output_tokens"], "tokens"),
+		inspectionValue(response["reserved_at"]), inspectionValue(response["sent_at"]), inspectionValue(response["response_started_at"]))
 }
 
 func inspectionValue(value any) string {

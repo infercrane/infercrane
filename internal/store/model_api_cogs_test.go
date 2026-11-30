@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -251,6 +252,17 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 		ledger[0].SpendReservationID != "" || ledger[0].AmountMicrousd != -settled.ActualMicrousd || ledger[0].TenantID != customer ||
 		ledger[1].Kind != "credit" {
 		t.Fatalf("customer ledger does not list the hosted settlement: %+v", ledger)
+	}
+	// Request inspection finds the call by the gateway request ID, for this
+	// tenant only.
+	hostedRequest, err := s.HostedModelAPIRequestForTenant(ctx, customer, "cogs-request-"+suffix)
+	if err != nil || hostedRequest.State != "settled" || hostedRequest.Model != product.ID || hostedRequest.ChargedMicrousd == nil ||
+		*hostedRequest.ChargedMicrousd != settled.ActualMicrousd || hostedRequest.InputTokens == nil || *hostedRequest.InputTokens != inputTokens ||
+		hostedRequest.TransmittedAt == nil {
+		t.Fatalf("hosted request=%+v err=%v", hostedRequest, err)
+	}
+	if _, err = s.HostedModelAPIRequestForTenant(ctx, operator, "cogs-request-"+suffix); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another tenant found the hosted request: %v", err)
 	}
 	ledgerWallet, err := s.ManagedWallet(ctx, customer)
 	if err != nil {
