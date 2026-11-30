@@ -241,6 +241,25 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 		t.Fatal("customer tenant read private supplier COGS")
 	}
 
+	// The customer billing ledger shows the hosted settlement next to the
+	// credit, so the listed entries add up to the wallet balance.
+	ledger, err := s.ManagedWalletLedger(ctx, customer, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ledger) != 2 || ledger[0].Kind != "settlement" || ledger[0].ReservationID != reservation.ID ||
+		ledger[0].SpendReservationID != "" || ledger[0].AmountMicrousd != -settled.ActualMicrousd || ledger[0].TenantID != customer ||
+		ledger[1].Kind != "credit" {
+		t.Fatalf("customer ledger does not list the hosted settlement: %+v", ledger)
+	}
+	ledgerWallet, err := s.ManagedWallet(ctx, customer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := ledger[0].AmountMicrousd + ledger[1].AmountMicrousd; sum != ledgerWallet.BalanceMicrousd {
+		t.Fatalf("ledger sum %d does not equal wallet balance %d", sum, ledgerWallet.BalanceMicrousd)
+	}
+
 	walletBefore, err := s.ManagedWallet(ctx, customer)
 	if err != nil {
 		t.Fatal(err)

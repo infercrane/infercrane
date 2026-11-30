@@ -545,7 +545,14 @@ func (s *Store) ManagedWalletLedger(ctx context.Context, tenant string, limit in
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.QueryContext(ctx, `SELECT id,tenant_id,COALESCE(reservation_id,''),COALESCE(spend_reservation_id,''),kind,currency,amount_microusd,description,created_at FROM managed_wallet_ledger WHERE tenant_id=? ORDER BY created_at DESC,id DESC LIMIT ?`, tenant, limit)
+	// Hosted Model API settlements debit the same wallet but are journaled in
+	// model_api_usage_ledger. The customer ledger includes them so that
+	// credits, refunds, and settlements always add up to the wallet balance.
+	rows, err := s.QueryContext(ctx, `SELECT id,tenant_id,reservation_id,spend_reservation_id,kind,currency,amount_microusd,description,created_at FROM (
+SELECT id,tenant_id,COALESCE(reservation_id,'') AS reservation_id,COALESCE(spend_reservation_id,'') AS spend_reservation_id,kind,currency,amount_microusd,description,created_at FROM managed_wallet_ledger WHERE tenant_id=?
+UNION ALL
+SELECT id,customer_tenant_id,reservation_id,'',kind,currency,amount_microusd,description,created_at FROM model_api_usage_ledger WHERE customer_tenant_id=?
+) entries ORDER BY created_at DESC,id DESC LIMIT ?`, tenant, tenant, limit)
 	if err != nil {
 		return nil, err
 	}
