@@ -44,7 +44,18 @@ type Runtime struct {
 	Adapters    *supplieradapter.Registry
 	Credentials RuntimeCredentialResolver
 	Circuit     CandidateCircuit
-	now         func() time.Time
+	// ReconcileNow, when set, asks the usage reconciler to run soon. It is
+	// called after a request records hold evidence and must not block.
+	ReconcileNow func()
+	// Limiter bounds each workspace's hosted request rate and concurrency in
+	// memory. Nil means no limit.
+	Limiter *WorkspaceLimiter
+	// Telemetry counts refusals, supplier errors, and hold outcomes.
+	Telemetry *Telemetry
+	// ClientGoneDrain bounds how long a strict supplier answer is read after
+	// the caller disconnects. Zero means DefaultClientGoneDrain.
+	ClientGoneDrain time.Duration
+	now             func() time.Time
 }
 
 func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request ProxyRequest) {
@@ -58,6 +69,7 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 		if errors.Is(err, ErrUnauthorized) {
 			status, errorType, message = http.StatusForbidden, "permission_error", "API key is not entitled to this model"
 		}
+		rt.refuse(request, RefusalNotEntitled, "status", status)
 		writeError(w, status, message, errorType)
 		return
 	}
@@ -91,9 +103,31 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 			}
 		}
 		if err != nil {
+			_, field, _ := strictRefusal(err, request)
+			rt.refuse(request, RefusalInvalidRequest, "field", field)
 			writeStrictRefusal(w, request, err)
 			return
 		}
+	}
+	if rt.Limiter != nil {
+		release, retryAfter, reason, admitted := rt.Limiter.Acquire(request.TenantID, rt.currentTime())
+		if !admitted {
+			refusal := RefusalRateLimited
+			message := "Too many requests for this workspace. Retry after the time in Retry-After."
+			if reason == LimitReasonConcurrency {
+				refusal = RefusalConcurrencyLimited
+				message = "Too many requests in progress for this workspace. Retry when one finishes."
+			}
+			rt.refuse(request, refusal, "retry_after_seconds", int(retryAfter.Round(time.Second)/time.Second))
+			w.Header().Set("Retry-After", strconv.Itoa(int((retryAfter+time.Second-1)/time.Second)))
+			writeOpenAIError(w, http.StatusTooManyRequests, message, "rate_limit_error", "rate_limit_exceeded", "")
+			return
+		}
+		defer release()
+		// A caller that hangs up frees its slot at once; the supplier answer
+		// may still be drained to settle the request.
+		stopWatch := context.AfterFunc(r.Context(), release)
+		defer stopWatch()
 	}
 
 	now := time.Now
@@ -112,6 +146,7 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 	reservation, err := rt.Billing.Reserve(r.Context(), reservationRequest)
 	if err != nil {
 		if errors.Is(err, ErrInsufficientPrepaidBalance) {
+			rt.refuse(request, RefusalInsufficientBalance)
 			writeCodedError(w, http.StatusPaymentRequired, InsufficientBalanceMessage, "billing_error", InsufficientBalanceCode)
 			return
 		}
@@ -176,8 +211,11 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 		settlementContext, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		_, _ = rt.Billing.Settle(settlementContext, request.TenantID, reservation.ID, Usage{})
 		cancel()
+		rt.releaseUndelivered(request, reservation.ID, openAICompatibleAdapter, err)
+		code, _ := failureIdentity(err)
+		rt.Telemetry.supplierError(code)
 		if rt.Logger != nil {
-			rt.Logger.Error("hosted model API supplier result is ambiguous", "request_id", request.RequestID, "reservation_id", reservation.ID, "error", err)
+			rt.Logger.Warn("hosted model API supplier call failed before a response", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservation.ID, "error", err)
 		}
 		writeError(w, http.StatusServiceUnavailable, "Inference upstream is unavailable", "server_error")
 		return
@@ -195,6 +233,12 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 		cancel()
 		if settleErr != nil && rt.Logger != nil {
 			rt.Logger.Error("retain failed hosted supplier request for reconciliation", "request_id", request.RequestID, "reservation_id", reservation.ID, "error", settleErr)
+		}
+		// An error status carries no model output, so the caller owes nothing.
+		rt.releaseUndelivered(request, reservation.ID, openAICompatibleAdapter, fmt.Errorf("supplier answered HTTP %d", response.StatusCode))
+		rt.Telemetry.supplierError("http_error")
+		if rt.Logger != nil {
+			rt.Logger.Warn("hosted model API supplier refused the request", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservation.ID, "status", response.StatusCode)
 		}
 		writeError(w, response.StatusCode, "Inference supplier could not serve the request", "upstream_error")
 		return
@@ -214,6 +258,33 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 	// An upstream response or partial body is terminal. Never fail over after
 	// response start, even when the supplier status is retryable.
 }
+
+// refuse counts a refused hosted request and logs it with identifiers only,
+// at most once a minute per workspace and reason.
+func (rt *Runtime) refuse(request ProxyRequest, reason string, attributes ...any) {
+	rt.Telemetry.refused(reason)
+	if rt.Logger == nil || !rt.Telemetry.shouldLog("refusal:"+request.TenantID+":"+reason, rt.currentTime()) {
+		return
+	}
+	for index := 1; index < len(attributes); index += 2 {
+		if text, ok := attributes[index].(string); ok {
+			attributes[index] = boundedLogValue(text)
+		}
+	}
+	fields := append([]any{"reason", reason, "workspace", request.TenantID, "request_id", boundedLogValue(request.RequestID), "model", boundedLogValue(request.publicModelID())}, attributes...)
+	rt.Logger.Info("hosted model API request refused", fields...)
+}
+
+// boundedLogValue keeps caller-chosen strings in logs short.
+func boundedLogValue(value string) string {
+	if len(value) > 64 {
+		return value[:64] + "…"
+	}
+	return value
+}
+
+// openAICompatibleAdapter names the pass-through path in hold evidence.
+const openAICompatibleAdapter = "openai-compatible"
 
 func (rt *Runtime) currentTime() time.Time {
 	now := time.Now

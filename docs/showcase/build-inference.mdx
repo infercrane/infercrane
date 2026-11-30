@@ -16,6 +16,13 @@ runtime startup, readiness, and route publication continue.
 InferCrane does not fabricate a price when the provider has not supplied trustworthy cost evidence.
 </Warning>
 
+<Note>
+On the hosted service, a deployment runs in a RunPod account you connected, named with
+`--compute-connection`; the commands on this page that name no connection are refused there with
+`compute_connection_required`. [Your first open model](/first-model) has the hosted steps. The rest
+of this page describes a control plane you run yourself.
+</Note>
+
 For the first real deployment, the selected adapter's setup path must include credential mounting,
 production control-plane startup, read-only preflight, durable reconnection, teardown, and direct
 provider-inventory verification. RunPod is only one independently qualified adapter.

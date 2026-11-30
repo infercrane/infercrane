@@ -346,7 +346,10 @@ type API struct {
 	PassportPrivateKey       ed25519.PrivateKey
 	EndpointRefresh          func(context.Context) error
 	CredentialRefresh        func(context.Context) error
-	DiscoveryClient          *http.Client
+	// SuspensionRefresh reloads the in-memory suspended-workspace snapshot
+	// after an operator suspends or lifts a workspace.
+	SuspensionRefresh func(context.Context) error
+	DiscoveryClient   *http.Client
 	// HuggingFaceSearch answers live searches of the public Hugging Face
 	// models API. Nil disables the search route with a typed 503.
 	HuggingFaceSearch *huggingfacesearch.Searcher
@@ -563,6 +566,8 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/admin/model-api/plans", a.auth(authz.ManageModelAPI, a.compileModelAPISupplyPlan))
 	mux.HandleFunc("POST /api/v1/admin/model-api/publications", a.auth(authz.ManageModelAPI, a.publishModelAPIOperatorRoute))
 	mux.HandleFunc("POST /api/v1/admin/model-api/entitlements", a.auth(authz.ManageModelAPI, a.publishModelAPIEntitlement))
+	mux.HandleFunc("GET /api/v1/admin/model-api/usage-reservations", a.auth(authz.ManageModelAPI, a.listModelAPIUsageHolds))
+	mux.HandleFunc("POST /api/v1/admin/model-api/usage-reservations/{id}/resolution", a.auth(authz.ManageModelAPI, a.resolveModelAPIUsageHold))
 	mux.HandleFunc("POST /api/v1/admin/model-api/usage-reservations/{id}/evidence", a.auth(authz.ManageModelAPI, a.recordModelAPIUsageReconciliationEvidence))
 	mux.HandleFunc("POST /api/v1/admin/marketplace/receipts", a.auth(authz.ManageModelAPI, a.recordMarketplaceReceipt))
 	mux.HandleFunc("POST /api/v1/admin/marketplace/billing/requests", a.auth(authz.ManageModelAPI, a.marketplaceBillingRequests))
@@ -765,6 +770,9 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/billing/ledger", a.auth(authz.Read, a.managedWalletLedger))
 	mux.HandleFunc("POST /api/v1/billing/checkout-sessions", a.auth(authz.Read, a.createManagedCheckoutSession))
 	mux.HandleFunc("POST /api/v1/billing/webhooks/stripe", a.managedStripeWebhook)
+	mux.HandleFunc("GET /api/v1/admin/workspaces/suspensions", a.auth(authz.ManageTenant, a.listWorkspaceSuspensions))
+	mux.HandleFunc("POST /api/v1/admin/workspaces/{id}/suspension", a.auth(authz.ManageTenant, a.suspendWorkspace))
+	mux.HandleFunc("DELETE /api/v1/admin/workspaces/{id}/suspension", a.auth(authz.ManageTenant, a.liftWorkspaceSuspension))
 	mux.HandleFunc("POST /api/v1/admin/billing/credits", a.auth(authz.ManageTenant, a.creditManagedWallet))
 	mux.HandleFunc("GET /api/v1/admin/billing/reservations", a.auth(authz.ManageTenant, a.managedUsageReservations))
 	mux.HandleFunc("POST /api/v1/admin/billing/reservations/{id}/settlement", a.auth(authz.ManageTenant, a.settleManagedUsage))
@@ -6163,7 +6171,8 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 	ownedCompute := request.BillingMode == "provider_account" && request.ComputeConnectionID == "" && a.workspaceOwnsProvider(principal, request.Cloud)
 	if request.BillingMode == "provider_account" && principal.ID != "bootstrap" && !ownedCompute {
 		if request.ComputeConnectionID == "" || a.ComputeConnections == nil {
-			writeError(w, http.StatusConflict, "compute_connection_required", "provider-account deployments require a verified tenant compute connection or an operator compute grant for this workspace")
+			message, remediation := computeConnectionRequired(request.Cloud, a.ComputeConnections != nil)
+			writeErrorWithRemediation(w, http.StatusConflict, "compute_connection_required", message, remediation)
 			return
 		}
 		connection, connectionErr := a.ComputeConnections.Get(r.Context(), principal.TenantID, request.ComputeConnectionID)
@@ -6201,6 +6210,10 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	if request.BillingMode != "provider_account" || principal.ID == "bootstrap" {
 		if !a.computeProviderSupports(request.Cloud, request.BillingMode) && (principal.ID != "bootstrap" || len(a.ComputeProviders) > 0) {
+			if request.BillingMode == "customer_wallet" {
+				writeErrorWithRemediation(w, http.StatusConflict, "compute_connection_required", "Prepaid GPUs (InferCrane Cloud) are not open on this control plane.", "Deploy on your own RunPod account instead: connect it in the dashboard under Settings → Connections, then deploy with --compute-connection NAME.")
+				return
+			}
 			writeError(w, http.StatusConflict, "compute_connection_required", "this control plane has no ready compute connection for "+request.Cloud)
 			return
 		}
@@ -7849,6 +7862,15 @@ func (a API) auth(action authz.Action, next http.HandlerFunc) http.HandlerFunc {
 			principal = domain.Principal{ID: "bootstrap", TenantID: "global", Name: "bootstrap", Role: string(authz.Admin), Kind: "bootstrap", Scopes: authz.DefaultScopeNames(authz.Admin)}
 		} else if a.Authenticator != nil && token != "" {
 			resolved, err := a.Authenticator.AuthenticatePrincipal(r.Context(), token)
+			if errors.Is(err, domain.ErrWorkspaceSuspended) {
+				writeError(w, http.StatusForbidden, "workspace_suspended", "this workspace is suspended; contact InferCrane to restore access")
+				return
+			}
+			if errors.Is(err, domain.ErrRateLimited) {
+				w.Header().Set("Retry-After", "60")
+				writeError(w, http.StatusTooManyRequests, "signup_rate_limited", "Many people are signing up right now, so your workspace could not be created yet. Your sign-in worked; reload the page in a minute.")
+				return
+			}
 			if err == nil {
 				principal = resolved
 			}
@@ -8007,6 +8029,31 @@ func operationResponse(op domain.Operation) map[string]any {
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	category, retryable, remediation := classifyError(status, code)
 	writeJSON(w, status, map[string]any{"error": map[string]any{"code": code, "category": category, "message": message, "retryable": retryable, "remediation": remediation}})
+}
+
+// writeErrorWithRemediation is writeError for a refusal with one known fix,
+// which replaces the remediation its status class would get.
+func writeErrorWithRemediation(w http.ResponseWriter, status int, code, message, remediation string) {
+	category, retryable, _ := classifyError(status, code)
+	writeJSON(w, status, map[string]any{"error": map[string]any{"code": code, "category": category, "message": message, "retryable": retryable, "remediation": remediation}})
+}
+
+// computeConnectionRequired words the refusal of a deployment by a workspace
+// that has no compute of its own on the cloud: what is missing, and the one
+// place or command that fixes it. A workspace can connect only its own RunPod
+// account, and only where the control plane can store the key.
+func computeConnectionRequired(cloud string, connectionsStored bool) (message, remediation string) {
+	switch {
+	case !connectionsStored:
+		return "This workspace has no compute of its own on " + cloud + ", and this control plane cannot store compute connections.",
+			"Ask its operator to set INFERCRANE_CREDENTIAL_ENCRYPTION_KEY so workspaces can connect a RunPod account, or to open " + cloud + " to this workspace with INFERCRANE_OPERATOR_COMPUTE_TENANTS."
+	case cloud == "runpod":
+		return "No RunPod account is connected for this deployment. A deployment here runs on your own RunPod account.",
+			"Connect your RunPod account in the dashboard under Settings → Connections, then deploy again with --compute-connection NAME (compute_connection_id in the API)."
+	default:
+		return "This workspace has no compute of its own on " + cloud + ".",
+			"Deploy on a RunPod account you connect in the dashboard under Settings → Connections (--cloud runpod --compute-connection NAME), or ask this control plane's operator to open " + cloud + " to this workspace."
+	}
 }
 
 func classifyError(status int, code string) (category string, retryable bool, remediation string) {

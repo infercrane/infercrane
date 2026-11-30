@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,7 +36,12 @@ func checkedEnvelope(t *testing.T) intentplan.Envelope {
 
 func TestModelsCheckPrintsTheCheckAndWritesADeploymentSpec(t *testing.T) {
 	var received intentplan.Request
+	var workspace atomic.Pointer[testWorkspace]
+	workspace.Store(&operatorWorkspace)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if workspace.Load().answer(w, r) {
+			return
+		}
 		if r.URL.Path != "/api/v1/planning/intents" || r.Method != http.MethodPost {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 		}
@@ -67,6 +73,13 @@ func TestModelsCheckPrintsTheCheckAndWritesADeploymentSpec(t *testing.T) {
 	}
 	if err = modelsCheckCommand(context.Background(), cfg, []string{"microsoft/phi-4", "--spec", path}); err == nil || !strings.Contains(err.Error(), "never overwritten") {
 		t.Fatalf("an existing spec was overwritten: %v", err)
+	}
+	// A workspace with a RunPod connection gets a command that names it.
+	workspace.Store(&testWorkspace{principal: "member-1", connections: []map[string]string{{"id": "c1", "name": "my-runpod", "provider": "runpod", "status": "verified"}}})
+	if output, err = captureStdout(t, func() error {
+		return modelsCheckCommand(context.Background(), cfg, []string{"microsoft/phi-4"})
+	}); err != nil || !strings.HasSuffix(output, "\nNext: infercrane models check microsoft/phi-4 --spec phi-4.yaml, then infercrane deploy phi-4.yaml --compute-connection my-runpod --wait\n") {
+		t.Fatalf("connection not named: %v\n%s", err, output)
 	}
 	if err = modelsCheckCommand(context.Background(), cfg, []string{"phi-4"}); err == nil {
 		t.Fatal("a name that is not a repository was accepted")

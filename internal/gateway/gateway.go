@@ -131,6 +131,10 @@ func (g *Gateway) auth(next http.HandlerFunc) http.HandlerFunc {
 			principal = domain.Principal{ID: "bootstrap", TenantID: "global", Name: "bootstrap", Role: string(authz.Admin), Kind: "bootstrap", Scopes: authz.DefaultScopeNames(authz.Admin)}
 		} else if g.Authenticator != nil && token != "" {
 			resolved, err := g.Authenticator.AuthenticatePrincipal(r.Context(), token)
+			if errors.Is(err, domain.ErrWorkspaceSuspended) {
+				openAIErrorCode(w, WorkspaceSuspendedMessage, http.StatusForbidden, "permission_error", "workspace_suspended")
+				return
+			}
 			if err == nil {
 				principal = resolved
 			}
@@ -1053,6 +1057,9 @@ func randomHex(size int) string {
 }
 
 var validTraceParent = regexp.MustCompile(`^[\da-f]{2}-[\da-f]{32}-[\da-f]{16}-[\da-f]{2}$`)
+
+// WorkspaceSuspendedMessage answers every request from a suspended workspace.
+const WorkspaceSuspendedMessage = "This workspace is suspended. Contact InferCrane to restore access."
 
 func openAIError(w http.ResponseWriter, message string, status int, errorType string) {
 	openAIErrorCode(w, message, status, errorType, "")

@@ -917,18 +917,35 @@ infercrane apply examples/infercrane.yaml \
 | `--wait-timeout` | unlimited | waited mutations | Stop the local wait after a Go duration such as `20m`; the operation continues |
 | `--idempotency-key` | generated | mutations | Stable safe-retry identity |
 | `--compute-connection` | none | elastic | Deploy on your own RunPod account: the name or ID of a verified compute connection (add one in the dashboard under Settings → Connections) |
-| `--infercrane-cloud` | false | elastic | Deploy on InferCrane Cloud, paid from prepaid credits |
+| `--infercrane-cloud` | false | elastic | Deploy on InferCrane's prepaid GPUs, paid from prepaid credits. Not open on the hosted service yet; a control plane has to have them enabled |
 | `--stop-after` | `1h` | `--infercrane-cloud` | Stop the deployment after this long, in whole minutes from `15m` to `24h` |
 | `--output` | `human` | all | `human` or `json` |
 
-The two self-serve destinations of a hosted workspace are `--infercrane-cloud` and
-`--compute-connection NAME`; they cannot be combined with each other, `--targets`, `--backend`, or
-`--compute serverless`.
+On the hosted service a deployment runs on your own RunPod account, named with
+`--compute-connection NAME`. Without it the deployment is refused with
+`compute_connection_required`, and the refusal says to connect your RunPod account in the dashboard
+under **Settings → Connections**.
+
+```bash
+infercrane deploy Qwen/Qwen3-8B --compute-connection my-runpod --gpu L40S
+```
+
+Prepaid GPUs (`--infercrane-cloud`) are not open on the hosted service yet. There the flag is
+refused with "Prepaid GPUs (InferCrane Cloud) are not open on this control plane", and nothing is
+charged. A control plane you run yourself can turn them on; see
+[managed deployments](/architecture/managed-deployments). Where they are open:
 
 ```bash
 infercrane deploy Qwen/Qwen3-8B --infercrane-cloud --stop-after 6h
-infercrane deploy Qwen/Qwen3-8B --compute-connection my-runpod --gpu L40S
 ```
+
+The two flags cannot be combined with each other, `--targets`, `--backend`, or
+`--compute serverless`.
+
+`infercrane start` and `infercrane models check` end with the deploy command for your workspace: the
+plain `infercrane deploy FILE --wait` for the control plane's operator, the same command with
+`--compute-connection NAME` when your workspace has a verified RunPod connection, or the step that
+comes first, connecting your RunPod account, when it has none.
 
 Without `--max-model-len`, the control plane checks whether one request at the model's own maximum
 context fits the GPU next to the weights. If it does not, InferCrane sets 8192 tokens, and the

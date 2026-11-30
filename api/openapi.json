@@ -9118,6 +9118,150 @@
         ],
         "type": "object"
       },
+      "ModelAPIUsageHold": {
+        "additionalProperties": false,
+        "properties": {
+          "actual_microusd": {
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "customer_tenant_id": {
+            "type": "string"
+          },
+          "has_evidence": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "reserved_microusd": {
+            "type": "integer"
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "response_started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "reserved",
+              "transmitted",
+              "response_started",
+              "pending_reconciliation",
+              "settled",
+              "released"
+            ],
+            "type": "string"
+          },
+          "supplier": {
+            "type": "string"
+          },
+          "transmitted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "request_id",
+          "customer_tenant_id",
+          "product_id",
+          "supplier",
+          "state",
+          "resolution",
+          "reserved_microusd",
+          "has_evidence",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ModelAPIUsageHoldEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ModelAPIUsageHold"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "ModelAPIUsageHoldList": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ModelAPIUsageHold"
+            },
+            "type": "array"
+          },
+          "older_than_minutes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "older_than_minutes"
+        ],
+        "type": "object"
+      },
+      "ModelAPIUsageHoldResolutionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "release",
+              "settle"
+            ],
+            "type": "string"
+          },
+          "cached_input_tokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 400,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "reason"
+        ],
+        "type": "object"
+      },
       "ModelAPIUsageReconciliationEvidence": {
         "additionalProperties": false,
         "properties": {
@@ -18802,6 +18946,100 @@
           "observations"
         ],
         "type": "object"
+      },
+      "WorkspaceSuspension": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "suspended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "suspended_by": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "reason",
+          "suspended_by",
+          "suspended_at"
+        ],
+        "type": "object"
+      },
+      "WorkspaceSuspensionEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "type": "boolean"
+          },
+          "data": {
+            "$ref": "#/components/schemas/WorkspaceSuspension"
+          },
+          "in_effect": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "created",
+          "in_effect"
+        ],
+        "type": "object"
+      },
+      "WorkspaceSuspensionLift": {
+        "additionalProperties": false,
+        "properties": {
+          "in_effect": {
+            "type": "boolean"
+          },
+          "lifted": {
+            "type": "boolean"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "lifted",
+          "in_effect"
+        ],
+        "type": "object"
+      },
+      "WorkspaceSuspensionList": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSuspension"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "WorkspaceSuspensionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 400,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -19506,6 +19744,68 @@
         ]
       }
     },
+    "/api/v1/admin/model-api/usage-reservations": {
+      "get": {
+        "operationId": "listModelAPIUsageHolds",
+        "parameters": [
+          {
+            "description": "Only holds whose request started at least this many minutes ago.",
+            "in": "query",
+            "name": "older_than_minutes",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 525600,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Holds returned, oldest first.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelAPIUsageHoldList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List hosted requests that still hold customer balance, oldest first",
+        "tags": [
+          "Model API administration"
+        ]
+      }
+    },
     "/api/v1/admin/model-api/usage-reservations/{id}/evidence": {
       "post": {
         "operationId": "recordModelAPIUsageReconciliationEvidence",
@@ -19560,6 +19860,211 @@
         "summary": "Record authoritative content-free evidence for one ambiguous supplier attempt",
         "tags": [
           "Model API administration"
+        ]
+      }
+    },
+    "/api/v1/admin/model-api/usage-reservations/{id}/resolution": {
+      "post": {
+        "operationId": "resolveModelAPIUsageHold",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelAPIUsageHoldResolutionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelAPIUsageHoldEnvelope"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Release or settle one open hosted hold with a reason, audited",
+        "tags": [
+          "Model API administration"
+        ]
+      }
+    },
+    "/api/v1/admin/workspaces/suspensions": {
+      "get": {
+        "operationId": "listWorkspaceSuspensions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSuspensionList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List suspended workspaces using bootstrap authority",
+        "tags": [
+          "Workspace administration"
+        ]
+      }
+    },
+    "/api/v1/admin/workspaces/{id}/suspension": {
+      "delete": {
+        "operationId": "liftWorkspaceSuspension",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceSuspensionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSuspensionLift"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Lift a workspace suspension, audited",
+        "tags": [
+          "Workspace administration"
+        ]
+      },
+      "post": {
+        "operationId": "suspendWorkspace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceSuspensionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSuspensionEnvelope"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Suspend a workspace's API keys, sessions, and model calls, audited",
+        "tags": [
+          "Workspace administration"
         ]
       }
     },
@@ -32368,6 +32873,9 @@
     },
     {
       "name": "Training lineage"
+    },
+    {
+      "name": "Workspace administration"
     }
   ]
 }

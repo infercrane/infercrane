@@ -19,6 +19,12 @@ so there is no interruptible option or price to choose.
 AMD Instinct MI300X and MI350X run through `runpod-pods` with the pinned ROCm vLLM image; SkyPilot and
 Serverless stay NVIDIA-only. See [AMD Instinct GPUs](/integrations/amd-instinct).
 
+<Note>
+This guide configures RunPod on a control plane you run yourself. On the hosted service you only
+connect your RunPod account in the dashboard under **Settings → Connections**; see
+[Your first open model](/first-model).
+</Note>
+
 <Warning>
 The commands in this guide can create billable GPU resources. The RunPod adapters have hermetic
 contract coverage, but the current elastic path remains **experimental** until the exact release,

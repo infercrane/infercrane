@@ -607,7 +607,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 			stringFlag("wait-timeout", "", "stop watching locally without cancelling the operation")
 			stringFlag("idempotency-key", "", "stable safe-retry key")
 			stringFlag("compute-connection", "", "deploy on your own RunPod account: a verified compute connection name or ID")
-			boolFlag("infercrane-cloud", "deploy on InferCrane Cloud, paid from prepaid credits")
+			boolFlag("infercrane-cloud", "deploy on InferCrane's prepaid GPUs, paid from prepaid credits; not open on the hosted service yet, where a deployment needs --compute-connection")
 			stringFlag("stop-after", "1h", "with --infercrane-cloud: stop the deployment after this long (15m to 24h)")
 			stringFlag("model-secret", "", "saved secret ID with the Hugging Face token for a private or gated model")
 			stringFlag("model-revision", "", "model commit, or the sha256 manifest digest of imported s3:// or gs:// weights")
