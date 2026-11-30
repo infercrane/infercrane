@@ -8,6 +8,12 @@ description: Run InferCrane locally and send an OpenAI-compatible request in und
 In this guide you will start the complete control and request path, call a stable model endpoint, and
 inspect the durable state behind it. No GPU or cloud account is required.
 
+<Note>
+This tour runs InferCrane on your own machine with a stand-in for the model. To get a real open
+model answering a request on the hosted service, follow [Your first open model](/first-model)
+instead.
+</Note>
+
 <Info>
 The local stack uses GPU-free fake vLLM workers. It proves application and lifecycle behavior, not
 model quality, GPU performance, or real-provider compatibility.
@@ -251,15 +257,22 @@ control-flow evidence and does not satisfy any missing row. Follow the selected
 before `deploy`.
 
 Install the CLI with Homebrew or download a matching archive from the
-[`v2.3.0` release](https://github.com/infercrane/infercrane/releases/tag/v2.3.0):
+[`v2.3.0` release](https://github.com/infercrane/infercrane/releases/tag/v2.3.0), then sign in. On
+the hosted service:
 
 ```bash
 brew install infercrane/tap/infercrane
-export INFERCRANE_API_KEY='ISSUED_CONTROL_PLANE_CREDENTIAL'
-infercrane init --url https://infercrane.example
-infercrane auth status
-infercrane doctor --cloud
+infercrane login
+infercrane doctor
 infercrane plan Qwen/Qwen3-8B --cloud runpod --gpu L40S
+```
+
+On a control plane you run yourself, name it and check its provider credentials. `doctor --cloud`
+checks the operator's provider account, so on the hosted service it reports that check as not run:
+
+```bash
+infercrane login --url https://YOUR_CONTROL_PLANE
+infercrane doctor --cloud
 ```
 
 `plan` is side-effect free. A real `deploy` can create billable resources, so check
