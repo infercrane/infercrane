@@ -130,8 +130,15 @@ func TestCLILoginMintsExactlyOneTenantScopedKey(t *testing.T) {
 		t.Fatalf("session=%#v err=%v", session, err)
 	}
 	signedInVersion := session.ClientVersion
-	// A newer CLI using the same session is recorded at once, inside the gap.
-	upgraded := used.Add(20 * time.Second)
+	// A newer CLI using the session is recorded with the next write, at most
+	// once per gap.
+	if err = s.TouchCLISession(ctx, principal.ID, "infercrane 9.9.9", used.Add(20*time.Second), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if session, err = s.CLISession(ctx, "acme", principal.ID); err != nil || session.ClientVersion != signedInVersion {
+		t.Fatalf("version written inside the gap: %#v err=%v", session, err)
+	}
+	upgraded := used.Add(90 * time.Second)
 	if err = s.TouchCLISession(ctx, principal.ID, "infercrane 9.9.9", upgraded, time.Minute); err != nil {
 		t.Fatal(err)
 	}

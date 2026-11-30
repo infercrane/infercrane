@@ -42,8 +42,9 @@ type CLISessionUsage struct {
 const cliSessionUsageMaxTracked = 10_000
 
 // Touch records that the CLI session id was used, by the CLI version its
-// User-Agent names when it names one. A new version is recorded at once; the
-// same version at most once per Gap.
+// User-Agent names when it names one. Each session is written at most once
+// per Gap, whatever version it names, so a client that varies its User-Agent
+// cannot turn every request into a write.
 func (u *CLISessionUsage) Touch(ctx context.Context, id, userAgent string) {
 	if u == nil || u.Store == nil || id == "" {
 		return
@@ -60,16 +61,15 @@ func (u *CLISessionUsage) Touch(ctx context.Context, id, userAgent string) {
 	if gap <= 0 {
 		gap = time.Minute
 	}
-	key := id + "\x00" + clientVersion
 	u.mu.Lock()
-	if last, ok := u.seen[key]; ok && now.Sub(last) < gap {
+	if last, ok := u.seen[id]; ok && now.Sub(last) < gap {
 		u.mu.Unlock()
 		return
 	}
 	if u.seen == nil || len(u.seen) >= cliSessionUsageMaxTracked {
 		u.seen = make(map[string]time.Time)
 	}
-	u.seen[key] = now
+	u.seen[id] = now
 	u.mu.Unlock()
 	touchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()

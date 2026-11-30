@@ -137,7 +137,9 @@ binding has request and cost limits.
 `GET /api/v1/billing/ledger` lists every entry that moved the wallet balance, newest first: credits,
 refunds, compute and binding settlements, and hosted Model API settlements. Hosted settlements are
 journaled in their own table (`model_api_usage_ledger`) and listed with `kind: "settlement"` and the
-hosted `reservation_id`. Summed over the whole ledger, the entries equal the wallet balance. A
+hosted `reservation_id`, which starts with `model_usage_`. An external binding settlement's
+`reservation_id` starts with `usage_` and names a different table; compute settlements carry
+`spend_reservation_id` instead. Summed over the whole ledger, the entries equal the wallet balance. A
 request whose supplier usage is still being reconciled has no settlement entry yet; its amount stays
 reserved, not spent.
 

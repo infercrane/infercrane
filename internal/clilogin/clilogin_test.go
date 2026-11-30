@@ -136,6 +136,13 @@ func TestVersionFromUserAgentAcceptsOnlyThisCLI(t *testing.T) {
 			t.Fatalf("%q: got %q %t, want %q", userAgent, got, ok, want)
 		}
 	}
+	longest := strings.Repeat("9", MaxUserAgentVersion)
+	if got, ok := VersionFromUserAgent(UserAgent(longest)); !ok || len(ClientVersion(got)) != 64 {
+		t.Fatalf("longest accepted version %q stores %d characters", got, len(ClientVersion(got)))
+	}
+	if _, ok := VersionFromUserAgent(UserAgent(longest + "9")); ok {
+		t.Fatal("a version that would not fit client_version was accepted")
+	}
 	if ClientVersion("2.2.0") != "infercrane 2.2.0" {
 		t.Fatalf("client version=%q", ClientVersion("2.2.0"))
 	}

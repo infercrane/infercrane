@@ -98,13 +98,17 @@ func ClientVersion(version string) string { return "infercrane " + version }
 // UserAgent is the User-Agent the CLI sends with its version.
 func UserAgent(version string) string { return UserAgentProduct + "/" + version }
 
+// MaxUserAgentVersion bounds a version read from a User-Agent so that
+// ClientVersion of it fits the 64-character client_version column.
+const MaxUserAgentVersion = 64 - len("infercrane ")
+
 // VersionFromUserAgent returns the CLI version named by a User-Agent the CLI
 // sent. Anything else, including a version that is not a plain version
-// string of at most 64 characters, yields false.
+// string of at most MaxUserAgentVersion characters, yields false.
 func VersionFromUserAgent(userAgent string) (string, bool) {
 	product, _, _ := strings.Cut(strings.TrimSpace(userAgent), " ")
 	name, version, found := strings.Cut(product, "/")
-	if !found || name != UserAgentProduct || version == "" || len(version) > 64 {
+	if !found || name != UserAgentProduct || version == "" || len(version) > MaxUserAgentVersion {
 		return "", false
 	}
 	for _, r := range version {
