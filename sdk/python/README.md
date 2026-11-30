@@ -6,8 +6,12 @@ package has no runtime dependencies and supports Python 3.10 or newer.
 ## Install
 
 ```bash
-python -m pip install 'infercrane==2.2.0'
+python3 -m venv .venv
+.venv/bin/python -m pip install 'infercrane==2.2.0'
 ```
+
+Run your code with `.venv/bin/python`, or `source .venv/bin/activate` first. A stock Mac has no
+`python` command, and Homebrew's `python3` refuses `pip install` outside a virtual environment.
 
 Use the SDK version from the same InferCrane release as the control plane.
 

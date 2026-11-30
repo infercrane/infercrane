@@ -15,10 +15,14 @@ migration Proof.
 
 ```bash
 brew upgrade infercrane
-python -m pip install 'infercrane==2.2.0'
+python3 -m venv .venv
+.venv/bin/python -m pip install 'infercrane==2.2.0'
 npm install '@infercrane/sdk@2.2.0'
 docker pull ghcr.io/infercrane/infercrane:v2.2.0
 ```
+
+Install the Python SDK into a virtual environment, as above: macOS has no `python` command, and
+Homebrew's `python3` refuses `pip install` outside one.
 
 ## What changed
 

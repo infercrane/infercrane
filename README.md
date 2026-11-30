@@ -150,10 +150,15 @@ Install the `v2.2.0` CLI with Homebrew, or the SDKs from the release:
 
 ```bash
 brew install infercrane/tap/infercrane
-python -m pip install \
+python3 -m venv .venv
+.venv/bin/python -m pip install \
   'https://github.com/infercrane/infercrane/releases/download/v2.2.0/infercrane-2.2.0-py3-none-any.whl'
 npm install '@infercrane/sdk@2.2.0'
 ```
+
+The Python SDK goes into a virtual environment: macOS has no `python` command, and Homebrew's
+`python3` refuses `pip install` outside one. Run your code with `.venv/bin/python`, or
+`source .venv/bin/activate` first.
 
 Release archives and Terraform provider binaries are on the
 [`v2.2.0` release](https://github.com/infercrane/infercrane/releases/tag/v2.2.0). Other interfaces:
