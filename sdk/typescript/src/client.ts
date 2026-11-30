@@ -48,6 +48,14 @@ export interface DeployRequest {
   idempotencyKey?: string;
 }
 
+/**
+ * The hosted service, used when `apiKey` is passed and no control plane is
+ * named with `baseUrl`, `INFERCRANE_CONTROL_URL`, or `INFERCRANE_URL` (in that
+ * order, as in the CLI). A key from `INFERCRANE_API_KEY` needs one of them.
+ * The gateway defaults to the control plane's host.
+ */
+const DEFAULT_CONTROL_URL = "https://api.infercrane.com";
+
 function controlUrl(value: string): string {
   const clean = value.replace(/\/$/, "");
   return clean.endsWith("/api/v1") ? clean : `${clean}/api/v1`;
@@ -146,8 +154,16 @@ export class InferCrane {
   constructor(options: InferCraneOptions = {}) {
     const apiKey = options.apiKey ?? process.env["INFERCRANE_API_KEY"] ?? "";
     if (!apiKey) throw new TypeError("apiKey or INFERCRANE_API_KEY is required");
-    const baseUrl =
-      options.baseUrl ?? process.env["INFERCRANE_CONTROL_URL"] ?? "http://127.0.0.1:18000";
+    const namedUrl =
+      options.baseUrl || process.env["INFERCRANE_CONTROL_URL"] || process.env["INFERCRANE_URL"];
+    // A key from the environment may be a server's own operator key; it is
+    // never sent to the hosted service unasked.
+    if (!namedUrl && !options.apiKey)
+      throw new TypeError(
+        "INFERCRANE_API_KEY is set but no control plane is named: set INFERCRANE_URL " +
+          "(https://api.infercrane.com for the hosted service) or pass baseUrl",
+      );
+    const baseUrl = namedUrl || DEFAULT_CONTROL_URL;
     const timeoutMs = options.timeoutMs ?? 30_000;
     const pollIntervalMs = options.pollIntervalMs ?? 1_000;
     if (timeoutMs <= 0 || pollIntervalMs <= 0)

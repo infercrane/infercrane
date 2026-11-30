@@ -4215,6 +4215,13 @@ func (a API) consoleAccess(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a API) diagnostics(w http.ResponseWriter, r *http.Request) {
+	// The report describes this server, not the caller's workspace: its
+	// database, binary paths, and the operator's provider credentials. A
+	// workspace on a shared control plane gets none of it.
+	if actor, _ := r.Context().Value(identityKey{}).(domain.Principal); !a.operatorWorkspace(actor) {
+		writeError(w, http.StatusForbidden, "diagnostics_operator_only", "control-plane diagnostics are for the operator of this control plane; your workspace, sign-in, and endpoints are checked by infercrane doctor on your machine and infercrane doctor ENDPOINT")
+		return
+	}
 	if a.Diagnostics == nil {
 		writeError(w, http.StatusServiceUnavailable, "diagnostics_unavailable", "control-plane diagnostics are not configured")
 		return
@@ -4250,6 +4257,21 @@ func (a API) diagnostics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a.Diagnostics(r.Context(), cloud, serverless, aws, gcp, kubernetes, gpu))
+}
+
+// operatorWorkspace reports whether a principal belongs to one of the
+// operator's own workspaces: the bootstrap key's, or one allowed to read the
+// control plane's environment (the Model API operator workspace,
+// INFERCRANE_ENV_SECRET_TENANTS, or every workspace when that is "*" on a
+// control plane that serves one customer).
+func (a API) operatorWorkspace(actor domain.Principal) bool {
+	if actor.ID == "bootstrap" || actor.TenantID == secrets.BootstrapTenant {
+		return true
+	}
+	if checker, ok := a.Secrets.(interface{ AllowsTenant(string) bool }); ok && actor.TenantID != "" {
+		return checker.AllowsTenant(actor.TenantID)
+	}
+	return false
 }
 
 func (a API) controlPlaneInstances(w http.ResponseWriter, r *http.Request) {

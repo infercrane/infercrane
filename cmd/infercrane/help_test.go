@@ -18,6 +18,9 @@ func isolatedClientConfig(t *testing.T) {
 	t.Setenv("INFERCRANE_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
 	t.Setenv("INFERCRANE_API_KEY", "")
 	t.Setenv("INFERCRANE_URL", "")
+	t.Setenv("INFERCRANE_CONTROL_URL", "")
+	t.Setenv("INFERCRANE_AGENT_KEY", "")
+	t.Setenv("INFERCRANE_DATABASE_URL", "")
 	t.Setenv("INFERCRANE_CONTEXT", "")
 }
 
@@ -32,7 +35,7 @@ func TestRootHelpShowsEverydaySectionsAndHidesOperatorTools(t *testing.T) {
 		"Same model. Less compute. Proven on your own traffic.",
 		"Not signed in. Run infercrane login to start.",
 		"Get started:", "Deployments:", "Optimize:", "Observe:", "Configuration:", "Options:",
-		"  deploy ", "  optimize ", "  login ", "  report ", "  data ",
+		"  deploy ", "  optimize ", "  login ", "  report ", "  data ", "  connect ",
 		"infercrane help --all",
 		cliDocsURL,
 	} {

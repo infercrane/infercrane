@@ -28,6 +28,7 @@ var publicCommandSpecs = []commandSpec{
 	{use: "request ENDPOINT [flags]", short: "Send a test request to an endpoint", section: "start", suggestFor: []string{"chat", "curl", "invoke", "call"}},
 	{use: "models [QUERY] | models ACTION [arguments] [flags]", short: "Browse models, or check any Hugging Face model", section: "start", suggestFor: []string{"model"}},
 	{use: "doctor [flags]", short: "Check your setup and connection", section: "start"},
+	{use: "connect URL --as NAME [flags]", short: "Put an endpoint you already run behind InferCrane", section: "start"},
 
 	{use: "deployments [list] [flags]", short: "List your deployments", section: "deployments", aliases: []string{"ls"}, suggestFor: []string{"list", "ps", "deployment"}},
 	{use: "endpoints [flags]", short: "List your endpoints", section: "deployments"},
@@ -46,7 +47,7 @@ var publicCommandSpecs = []commandSpec{
 
 	{use: "inbox [flags]", short: "See what needs your attention", section: "observe", suggestFor: []string{"alerts", "issues"}},
 	{use: "observe ENDPOINT_OR_DEPLOYMENT [flags]", short: "Watch health, traffic, and recent events", section: "observe", suggestFor: []string{"watch", "monitor", "top"}},
-	{use: "explain [TOPIC] DEPLOYMENT [flags]", short: "Explain why InferCrane made a decision", section: "observe", suggestFor: []string{"why"}},
+	{use: "explain [TOPIC] DEPLOYMENT [flags]", short: "Explain why InferCrane made a decision", section: "evidence", suggestFor: []string{"why"}},
 	{use: "finops DEPLOYMENT | finops collect opencost DEPLOYMENT [flags]", short: "Show what a deployment costs", section: "observe", suggestFor: []string{"cost", "costs", "billing", "spend"}},
 	{use: "open [endpoint|deployment|run|model|operation NAME] [flags]", short: "Open the dashboard in your browser", section: "observe", aliases: []string{"dashboard"}, suggestFor: []string{"browse", "web", "console"}},
 	{use: "ui", short: "Open the dashboard in this terminal", section: "observe", suggestFor: []string{"tui"}},
@@ -62,7 +63,6 @@ var publicCommandSpecs = []commandSpec{
 
 	{use: "plan MODEL [flags]", short: "Preview a deployment without changing anything", section: "serving", suggestFor: []string{"preview", "diff"}},
 	{use: "apply MODEL_OR_SPEC [flags]", short: "Make a deployment match a spec file", section: "serving"},
-	{use: "connect URL --as NAME [flags]", short: "Put an endpoint you already run behind InferCrane", section: "serving"},
 	{use: "adopt endpoint|promote NAME [flags]", short: "Take over a workload you already run", section: "serving"},
 	{use: "agent run|detect|create|list|revoke [flags]", short: "Connect model servers on this machine, outbound only", section: "serving"},
 	{use: "discover local [flags]", short: "List the GPUs on this machine without changing it", section: "serving"},
@@ -150,7 +150,10 @@ var commandExamples = map[string]string{
 
   # Resume following one after a disconnect
   infercrane operation watch OPERATION_ID`,
-	"start": `  # A starting setup for chat traffic, priced on your cloud
+	"start": `  # A starting setup with the defaults: chat, 8 at once, 1,024 tokens in, 256 out
+  infercrane start
+
+  # A starting setup for chat traffic, priced on your cloud
   infercrane start --peak 16 --input-tokens 800 --output-tokens 300 --budget 1500 --cloud aws --region us-east-1
 
   # Coming from a closed API: the answer points to the migration Proof
@@ -187,7 +190,8 @@ var commandExamples = map[string]string{
   # Over SSH: print the URL and code instead of opening a browser
   infercrane login --no-browser
 
-  # A local or self-hosted control plane with its own dashboard
+  # A local or self-hosted control plane with its own dashboard (the default is
+  # the hosted service, https://api.infercrane.com)
   infercrane login --url http://127.0.0.1:8080 --console-url http://127.0.0.1:3200`,
 	"open": `  # Open the dashboard home, an endpoint, or an optimization run
   infercrane open
@@ -397,7 +401,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 	}
 	switch name {
 	case "login":
-		stringFlag("url", "", "control-plane URL (default: the context's URL)")
+		stringFlag("url", "", "control-plane URL (default: INFERCRANE_CONTROL_URL, INFERCRANE_URL, the context's URL, or https://api.infercrane.com)")
 		stringFlag("console-url", "", "dashboard URL that approves the sign-in")
 		boolFlag("no-browser", "print the URL and code instead of opening a browser")
 	case "open":
@@ -573,7 +577,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("idempotency-key", "", "stable safe-retry key")
 		boolFlag("yes", "stage the destination candidate")
 	case "init":
-		stringFlag("url", "http://127.0.0.1:8080", "control-plane URL")
+		stringFlag("url", "", "control-plane URL, such as https://api.infercrane.com (default: INFERCRANE_CONTROL_URL or INFERCRANE_URL)")
 		stringFlag("api-key", "", "existing control-plane credential")
 		stringFlag("context", "default", "context name")
 		boolFlag("skip-check", "store configuration without validating connectivity")
@@ -638,9 +642,9 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("eval-set", "", "a local eval set NAME=PATH for the answer check (repeatable); it never leaves this cluster")
 	case "start":
 		stringFlag("kind", "", "traffic: chat, agent, rag, or batch (default chat)")
-		intFlag("peak", 0, "most requests in flight at once")
-		intFlag("input-tokens", 0, "typical prompt length in tokens")
-		intFlag("output-tokens", 0, "typical answer length in tokens")
+		intFlag("peak", 0, "most requests in flight at once (default 8)")
+		intFlag("input-tokens", 0, "typical prompt length in tokens (default 1024)")
+		intFlag("output-tokens", 0, "typical answer length in tokens (default 256)")
 		intFlag("ttft-p95-ms", 0, "latency target: p95 time to first token, in ms")
 		intFlag("tpot-p95-ms", 0, "latency target: p95 time between tokens, in ms")
 		floatFlag("budget", "monthly budget in US dollars")

@@ -307,6 +307,17 @@ func TestRuntimeInsufficientBalanceDoesNotSend(t *testing.T) {
 	if recorder.Code != http.StatusPaymentRequired || requests != 0 || billing.transmitted != 0 {
 		t.Fatalf("status=%d requests=%d transmitted=%d", recorder.Code, requests, billing.transmitted)
 	}
+	// A client can branch on the code, and the message says where to add credits.
+	var body struct {
+		Error struct {
+			Message string  `json:"message"`
+			Type    string  `json:"type"`
+			Code    *string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || body.Error.Code == nil || *body.Error.Code != "insufficient_balance" || body.Error.Type != "billing_error" || !strings.Contains(body.Error.Message, "Billing") {
+		t.Fatalf("body=%s err=%v", recorder.Body.String(), err)
+	}
 }
 
 func TestRuntimeDoesNotMisreportBillingInfrastructureFailureAsInsufficientCredit(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"github.com/infercrane/infercrane/internal/modelcheck"
 )
 
-const startUsage = "usage: infercrane start [MODEL] [--kind chat|agent|rag|batch] --peak N --input-tokens N --output-tokens N [--ttft-p95-ms N] [--tpot-p95-ms N] [--budget USD] [--closed-model NAME] [--cloud PROVIDER] [--region REGION] [--gpu GPU] [--spec FILE] [--output human|json]"
+const startUsage = "usage: infercrane start [MODEL] [--kind chat|agent|rag|batch] [--peak N] [--input-tokens N] [--output-tokens N] [--ttft-p95-ms N] [--tpot-p95-ms N] [--budget USD] [--closed-model NAME] [--cloud PROVIDER] [--region REGION] [--gpu GPU] [--spec FILE] [--output human|json]"
 
 // startCommand asks the control plane for a starting setup: a team that has
 // never served a model says what its traffic looks like, what it can spend,
@@ -27,9 +27,9 @@ func startCommand(ctx context.Context, cfg config.Config, args []string) error {
 	}
 	fs := newFlagSet("start")
 	kind := fs.String("kind", "", "traffic: chat, agent, rag, or batch (default chat)")
-	peak := fs.Int("peak", 0, "most requests in flight at once")
-	input := fs.Int("input-tokens", 0, "typical prompt length in tokens")
-	output := fs.Int("output-tokens", 0, "typical answer length in tokens")
+	peak := fs.Int("peak", 0, "most requests in flight at once (default 8)")
+	input := fs.Int("input-tokens", 0, "typical prompt length in tokens (default 1024)")
+	output := fs.Int("output-tokens", 0, "typical answer length in tokens (default 256)")
 	ttft := fs.Int("ttft-p95-ms", 0, "latency target: p95 time to first token, in ms")
 	tpot := fs.Int("tpot-p95-ms", 0, "latency target: p95 time between tokens, in ms")
 	budget := fs.Float64("budget", 0, "monthly budget in US dollars")
@@ -48,18 +48,32 @@ func startCommand(ctx context.Context, cfg config.Config, args []string) error {
 	if err := validateOutput(*format); err != nil {
 		return err
 	}
+	if *peak < 0 || *input < 0 || *output < 0 {
+		return errors.New("--peak, --input-tokens, and --output-tokens must be positive\n" + startUsage)
+	}
 	request := intentplan.Request{Model: model, Provider: *cloud, Region: *region, GPU: *gpu, CurrentClosedModel: *closed}
-	switch {
-	case *peak != 0 || *input != 0 || *output != 0 || *kind != "" || *ttft != 0 || *tpot != 0:
-		if *peak <= 0 || *input <= 0 || *output <= 0 {
-			return errors.New("describe the workload with --peak, --input-tokens, and --output-tokens together\n" + startUsage)
+	// Like the dashboard's Start form, a workload value left out takes its
+	// default: 8 requests at once, 1,024 tokens in, 256 out. With only a
+	// --budget or --closed-model the control plane applies the same defaults.
+	var filled []string
+	if *peak != 0 || *input != 0 || *output != 0 || *kind != "" || *ttft != 0 || *tpot != 0 || (*closed == "" && *budget == 0) {
+		workload := intentplan.Workload{Kind: *kind, PeakConcurrentRequests: *peak, InputTokens: *input, OutputTokens: *output}
+		if workload.PeakConcurrentRequests == 0 {
+			workload.PeakConcurrentRequests = modelcheck.DefaultConcurrency
+			filled = append(filled, "peak_concurrent_requests")
 		}
-		request.Workload = &intentplan.Workload{Kind: *kind, PeakConcurrentRequests: *peak, InputTokens: *input, OutputTokens: *output}
+		if workload.InputTokens == 0 {
+			workload.InputTokens = intentplan.DefaultInputTokens
+			filled = append(filled, "input_tokens")
+		}
+		if workload.OutputTokens == 0 {
+			workload.OutputTokens = intentplan.DefaultOutputTokens
+			filled = append(filled, "output_tokens")
+		}
 		if *ttft != 0 || *tpot != 0 {
-			request.Workload.LatencyTarget = &intentplan.LatencyTarget{TTFTP95MS: *ttft, TPOTP95MS: *tpot}
+			workload.LatencyTarget = &intentplan.LatencyTarget{TTFTP95MS: *ttft, TPOTP95MS: *tpot}
 		}
-	case *closed == "" && *budget == 0:
-		return errors.New("describe the workload (--peak, --input-tokens, --output-tokens), a --budget, or the --closed-model you use today\n" + startUsage)
+		request.Workload = &workload
 	}
 	if *budget != 0 {
 		request.MonthlyBudgetUSD = budget
@@ -69,6 +83,9 @@ func startCommand(ctx context.Context, cfg config.Config, args []string) error {
 		return err
 	}
 	start := envelope.Plan.Start
+	if start != nil && len(filled) > 0 {
+		start.Workload.DefaultsApplied = mergeStartDefaults(start.Workload.DefaultsApplied, filled)
+	}
 	if *specPath != "" {
 		if start == nil || start.Suggested == nil || start.Suggested.DeploymentDraft == nil {
 			return errors.New("no suggested setup is ready to deploy yet; run without --spec to see what is missing")
@@ -90,6 +107,33 @@ func startCommand(ctx context.Context, cfg config.Config, args []string) error {
 		fmt.Printf("\n%s\n", withoutStartingSetup(model))
 	}
 	return nil
+}
+
+// mergeStartDefaults adds the workload fields the CLI filled in to those the
+// control plane reports, in the order the flags appear in help.
+func mergeStartDefaults(reported, filled []string) []string {
+	seen := map[string]bool{}
+	for _, field := range reported {
+		seen[field] = true
+	}
+	for _, field := range filled {
+		seen[field] = true
+	}
+	order := []string{"kind", "peak_concurrent_requests", "input_tokens", "output_tokens"}
+	merged := make([]string, 0, len(seen))
+	for _, field := range order {
+		if seen[field] {
+			merged = append(merged, field)
+			delete(seen, field)
+		}
+	}
+	for _, field := range reported {
+		if seen[field] {
+			merged = append(merged, field)
+			delete(seen, field)
+		}
+	}
+	return merged
 }
 
 // withoutStartingSetup is the command for a model Start does not size: its

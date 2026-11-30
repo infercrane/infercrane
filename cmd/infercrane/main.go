@@ -315,6 +315,9 @@ func writeCLIError(w io.Writer, args []string, err error) {
 	var controlErr *ControlError
 	if errors.As(err, &controlErr) {
 		detail = map[string]any{"code": controlErr.Code, "category": controlErr.Category, "message": controlErr.Message, "retryable": controlErr.Retryable, "remediation": controlErr.Remediation, "status": controlErr.StatusCode}
+		if controlErr.RequestID != "" {
+			detail["request_id"] = controlErr.RequestID
+		}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": detail})
 }
@@ -402,6 +405,14 @@ func runLegacy(ctx context.Context, args []string) error {
 		}
 		defer s.Close()
 		return serve(ctx, cfg, s)
+	}
+	if args[0] == "doctor" && (len(args) == 1 || strings.HasPrefix(args[1], "-")) {
+		// doctor reports a missing sign-in as a check of its own.
+		cfg, err := loadDoctorConfig()
+		if err != nil {
+			return err
+		}
+		return doctorCommand(ctx, cfg, args[1:])
 	}
 	cfg, err := config.LoadClient()
 	if err != nil {
@@ -544,7 +555,7 @@ func runLegacy(ctx context.Context, args []string) error {
 }
 func initCommand(args []string) error {
 	fs := newFlagSet("init")
-	controlURL := fs.String("url", "http://127.0.0.1:8080", "control-plane URL")
+	controlURL := fs.String("url", "", "control-plane URL, such as https://api.infercrane.com for the hosted service (default: INFERCRANE_CONTROL_URL or INFERCRANE_URL)")
 	apiKey := fs.String("api-key", "", "existing control-plane credential (prefer INFERCRANE_API_KEY to avoid shell history)")
 	contextName := fs.String("context", "default", "context name")
 	skipCheck := fs.Bool("skip-check", false, "store configuration without validating the control plane")
@@ -554,6 +565,14 @@ func initCommand(args []string) error {
 	}
 	if *output != "human" && *output != "json" {
 		return errors.New("--output must be human or json")
+	}
+	if *controlURL == "" {
+		*controlURL, _ = config.ClientURLFromEnvironment()
+	}
+	if *controlURL == "" {
+		// init stores a key it did not get from a sign-in to this control
+		// plane, so it never sends one to the hosted service unasked.
+		return errors.New("init needs the control plane: pass --url (https://api.infercrane.com for the hosted service) or set INFERCRANE_URL")
 	}
 	credential := *apiKey
 	if credential == "" {
@@ -755,66 +774,6 @@ func planCommand(ctx context.Context, cfg config.Config, args []string) error {
 		return errors.New("--output must be human or json")
 	}
 	return nil
-}
-
-func doctorCommand(ctx context.Context, cfg config.Config, args []string) error {
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		return endpointDoctorCommand(ctx, cfg, args)
-	}
-	fs := newFlagSet("doctor")
-	output := fs.String("output", "human", "human or json")
-	cloud := fs.Bool("cloud", false, "also validate SkyPilot cloud credentials")
-	gpu := fs.String("gpu", "", "GPU type used by the optional cloud capacity probe")
-	serverless := fs.Bool("serverless", false, "also validate RunPod Serverless credentials and template")
-	aws := fs.Bool("aws", false, "also validate the configured AWS BYOC role")
-	gcp := fs.Bool("gcp", false, "also validate the configured GCP BYOC identity")
-	kubernetes := fs.Bool("kubernetes", false, "also validate the configured Kubernetes provider")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if err := validateOutput(*output); err != nil {
-		return err
-	}
-	if *gpu != "" && !*cloud {
-		return errors.New("--gpu requires --cloud")
-	}
-	query := url.Values{}
-	query.Set("cloud", fmt.Sprint(*cloud))
-	query.Set("serverless", fmt.Sprint(*serverless))
-	query.Set("aws", fmt.Sprint(*aws))
-	query.Set("gcp", fmt.Sprint(*gcp))
-	query.Set("kubernetes", fmt.Sprint(*kubernetes))
-	if *gpu != "" {
-		query.Set("gpu", *gpu)
-	}
-	var report doctor.Report
-	if err := controlJSON(ctx, cfg, http.MethodGet, "/api/v1/doctor?"+query.Encode(), "", nil, &report); err != nil {
-		return err
-	}
-	switch *output {
-	case "json":
-		encoded, err := json.MarshalIndent(report, "", "  ")
-		if err != nil {
-			return err
-		}
-		fmt.Println(string(encoded))
-	case "human":
-		for _, check := range report.Checks {
-			fmt.Printf("%-5s %-20s %s\n", strings.ToUpper(string(check.Status)), check.Name, check.Message)
-			if check.Remediation != "" {
-				fmt.Printf("      Fix: %s\n", check.Remediation)
-			}
-		}
-		if len(report.Capabilities) > 0 {
-			fmt.Println("\nProvider capabilities")
-			for _, capability := range report.Capabilities {
-				fmt.Printf("%-10s %-24s %-11s %s\n", capability.Adapter, capability.Name, strings.ToUpper(capability.State), capability.Detail)
-			}
-		}
-	default:
-		return errors.New("--output must be human or json")
-	}
-	return report.Err()
 }
 
 func endpointDoctorCommand(ctx context.Context, cfg config.Config, args []string) error {
@@ -2368,6 +2327,13 @@ type releaseGuardView struct {
 	CreatedAt           time.Time       `json:"created_at"`
 }
 
+// noDeploymentsLine and noEndpointsLine replace an empty table with what to
+// run next.
+const (
+	noDeploymentsLine = "No deployments yet. Run infercrane start to pick a setup, or infercrane deploy MODEL."
+	noEndpointsLine   = "No endpoints yet. Run infercrane deploy MODEL, or infercrane connect URL --as NAME for one you already run."
+)
+
 func listDeployments(ctx context.Context, cfg config.Config, args []string) error {
 	// "deployments list" reads like "endpoints list", so it means the same,
 	// before or after the flags.
@@ -2407,6 +2373,10 @@ func listDeployments(ctx context.Context, cfg config.Config, args []string) erro
 	}
 	if t := outputTheme(*output); t.styled {
 		fmt.Print(renderDeploymentList(t, response.Data, time.Now()))
+		return nil
+	}
+	if len(response.Data) == 0 {
+		fmt.Println(noDeploymentsLine)
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
@@ -2750,6 +2720,54 @@ type ControlError struct {
 	Message     string
 	Retryable   bool
 	Remediation string
+	// RequestID is the gateway's X-Request-ID for an inference call.
+	RequestID string
+}
+
+// gatewayError turns an inference gateway refusal into one plain line and
+// what to do next. The gateway answers in OpenAI's shape,
+// {"error":{"message","type","code"}}; the raw body is never printed.
+func gatewayError(cfg config.Config, endpoint string, status int, data []byte, requestID string) error {
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+			Code    any    `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(data, &envelope)
+	code, _ := envelope.Error.Code.(string)
+	if code == "" {
+		code = envelope.Error.Type
+	}
+	if code == "" {
+		code = fmt.Sprintf("http_%d", status)
+	}
+	message := strings.TrimSpace(envelope.Error.Message)
+	if message == "" {
+		message = fmt.Sprintf("the gateway refused the request (HTTP %d)", status)
+	}
+	apiErr := &ControlError{StatusCode: status, Code: code, Category: "inference", Message: message, RequestID: requestID}
+	switch {
+	case status == http.StatusPaymentRequired || code == "insufficient_balance":
+		apiErr.Remediation = "Add credits under Billing in the dashboard, then send the request again."
+		if link := dashboardURL(cfg, ""); link != "" {
+			apiErr.Remediation = "Add credits under Billing in the dashboard (" + link + "), then send the request again."
+		}
+	case status == http.StatusUnauthorized:
+		apiErr.Remediation = "Run infercrane login, or check INFERCRANE_API_KEY."
+	case status == http.StatusForbidden:
+		apiErr.Remediation = "This key may not call " + endpoint + ". Check its role and scopes with infercrane whoami."
+	case status == http.StatusNotFound:
+		apiErr.Remediation = "Check the name with infercrane endpoints."
+	case status == http.StatusTooManyRequests:
+		apiErr.Remediation, apiErr.Retryable = "Wait a moment and send the request again.", true
+	case status >= 500:
+		apiErr.Remediation, apiErr.Retryable = "Send the request again. If it keeps failing, run infercrane doctor "+endpoint+".", true
+	default:
+		apiErr.Remediation = "Change the request as the message says, then send it again."
+	}
+	return apiErr
 }
 
 func (e *ControlError) Error() string {
@@ -3211,11 +3229,72 @@ func tenantAPICommand(ctx context.Context, cfg config.Config, args []string) err
 	return nil
 }
 
+const principalUsage = "usage: infercrane principal list [--output human|json] | principal create NAME --role ROLE | principal rotate ID | principal revoke ID"
+
+// principalSummary is one API key or service account as `principal list`
+// shows it. The list API never returns a credential, so none is printed.
+type principalSummary struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	Role          string     `json:"role"`
+	Kind          string     `json:"kind"`
+	Scopes        []string   `json:"scopes"`
+	EndpointNames []string   `json:"endpoint_names,omitempty"`
+	Disabled      bool       `json:"disabled"`
+	CreatedAt     time.Time  `json:"created_at"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+}
+
+func principalListCommand(ctx context.Context, cfg config.Config, args []string) error {
+	fs := newFlagSet("principal list")
+	output := fs.String("output", "human", "human or json")
+	if err := parseFlagsOnly(fs, args, "usage: infercrane principal list [--output human|json]"); err != nil {
+		return err
+	}
+	if err := validateOutput(*output); err != nil {
+		return err
+	}
+	var response struct {
+		Data []principalSummary `json:"data"`
+	}
+	if err := controlJSON(ctx, cfg, http.MethodGet, "/api/v1/principals", "", nil, &response); err != nil {
+		return err
+	}
+	if *output == "json" {
+		if response.Data == nil {
+			response.Data = []principalSummary{}
+		}
+		return printJSON(response)
+	}
+	if len(response.Data) == 0 {
+		fmt.Println("No API keys or service accounts yet. Create one with infercrane principal create NAME --role viewer.")
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tNAME\tKIND\tROLE\tSTATE\tCREATED\tEXPIRES")
+	for _, item := range response.Data {
+		state, expires := "active", "never"
+		if item.Disabled {
+			state = "revoked"
+		}
+		if item.ExpiresAt != nil {
+			expires = item.ExpiresAt.UTC().Format("2006-01-02")
+			if !item.Disabled && item.ExpiresAt.Before(time.Now()) {
+				state = "expired"
+			}
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", item.ID, item.Name, emptyAs(item.Kind, "unknown"), item.Role, state, item.CreatedAt.UTC().Format("2006-01-02"), expires)
+	}
+	return w.Flush()
+}
+
 func principalAPICommand(ctx context.Context, cfg config.Config, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: infercrane principal create NAME --role ROLE | principal rotate ID | principal revoke ID")
+		return errors.New(principalUsage)
 	}
 	switch args[0] {
+	case "list", "ls":
+		return principalListCommand(ctx, cfg, args[1:])
 	case "create":
 		if len(args) < 2 {
 			return errors.New("usage: infercrane principal create NAME --role ROLE")
@@ -3271,7 +3350,7 @@ func principalAPICommand(ctx context.Context, cfg config.Config, args []string) 
 		fmt.Printf("principal %s revoked\n", args[1])
 		return nil
 	default:
-		return errors.New("usage: infercrane principal create NAME --role ROLE | principal rotate ID | principal revoke ID")
+		return errors.New(principalUsage)
 	}
 }
 
@@ -3795,7 +3874,7 @@ func requestCommand(ctx context.Context, cfg config.Config, args []string) error
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		data, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-		return fmt.Errorf("inference request returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(data)))
+		return gatewayError(cfg, name, response.StatusCode, data, strings.TrimSpace(response.Header.Get("X-Request-ID")))
 	}
 	responseBody, err := decodedInferenceBody(response.Body)
 	if err != nil {

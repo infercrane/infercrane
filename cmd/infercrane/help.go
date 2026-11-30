@@ -151,7 +151,7 @@ func accountLine(t theme) string {
 	}
 	selected, known := settings.Contexts[name]
 	controlURL := selected.URL
-	if value := os.Getenv("INFERCRANE_URL"); value != "" {
+	if value, _ := config.ClientURLFromEnvironment(); value != "" {
 		controlURL = value
 	}
 	hasKey := os.Getenv("INFERCRANE_API_KEY") != "" || selected.APIKey != "" || selected.CredentialStore != ""
@@ -163,7 +163,8 @@ func accountLine(t theme) string {
 		host = parsed.Host
 	}
 	if host == "" {
-		host = "127.0.0.1:8080"
+		// A key with no control plane named is never sent anywhere.
+		return t.tone(toneUnknown, "○") + " A key is set but no control plane is named. Set INFERCRANE_URL (https://api.infercrane.com for the hosted service)."
 	}
 	label := "Using " + host
 	if known && name != "" {
@@ -342,6 +343,9 @@ func humanError(err error) (string, []string) {
 				code += " · safe to retry"
 			}
 			hints = append(hints, code)
+		}
+		if controlErr.RequestID != "" {
+			hints = append(hints, "Request ID: "+controlErr.RequestID)
 		}
 		return message, hints
 	}

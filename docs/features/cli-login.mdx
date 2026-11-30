@@ -22,6 +22,13 @@ Waiting for approval (expires in 10 minutes). Press Ctrl-C to cancel.
 View in dashboard → https://console.infercrane.com/settings/cli-sessions
 ```
 
+With no `--url`, no `INFERCRANE_URL`, and no saved context, `login` signs in to the hosted service,
+`https://api.infercrane.com`, approved at `https://console.infercrane.com`. A local or self-hosted
+control plane is named with `--url` (saved in the context), `INFERCRANE_CONTROL_URL`, or
+`INFERCRANE_URL`; see [Run on this machine](/run-on-this-machine). Other commands use the hosted
+service by default only when no key comes from the environment; see
+[which control plane a command uses](/cli#which-control-plane-a-command-uses).
+
 ## How it works
 
 1. The CLI asks the control plane for a sign-in. It gets a short code to show you and a secret
@@ -51,6 +58,12 @@ anything.
 | macOS | Login Keychain, item `infercrane-cli` |
 | Linux with a desktop session | Secret Service keyring through `secret-tool` |
 | Other systems, or no keychain available | `~/.config/infercrane/config.json`, mode `0600` |
+
+Each keychain item is named `CONTEXT@HOST`, such as `default@api.infercrane.com`. A config file
+other than `~/.config/infercrane/config.json`, chosen with `INFERCRANE_CONFIG` or
+`XDG_CONFIG_HOME`, adds a short digest of its path (`default@api.infercrane.com:config-1a2b3c4d5e`),
+so signing in from a second config folder never replaces the key a first one stored. Contexts saved
+before this keep the item they were stored under.
 
 The key is written to the keychain on standard input, never as a command-line argument. Set
 `INFERCRANE_CREDENTIAL_STORE=file` to always use the config file, or `keychain` to fail instead of

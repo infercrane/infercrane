@@ -105,7 +105,7 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 	reservation, err := rt.Billing.Reserve(r.Context(), reservationRequest)
 	if err != nil {
 		if errors.Is(err, ErrInsufficientPrepaidBalance) {
-			writeError(w, http.StatusPaymentRequired, "Prepaid Model API balance is insufficient", "billing_error")
+			writeCodedError(w, http.StatusPaymentRequired, InsufficientBalanceMessage, "billing_error", InsufficientBalanceCode)
 			return
 		}
 		if rt.Logger != nil {
@@ -532,8 +532,25 @@ func rewriteJSONModel(body []byte, publicModelID string) ([]byte, error) {
 	return json.Marshal(object)
 }
 
+// InsufficientBalanceCode and InsufficientBalanceMessage are the OpenAI-style
+// error a prepaid caller gets, with HTTP 402, when the balance does not cover
+// a request. Nothing was sent to a supplier and nothing was charged.
+const (
+	InsufficientBalanceCode    = "insufficient_balance"
+	InsufficientBalanceMessage = "Your prepaid balance is too low for this request. Add credits under Billing in the InferCrane dashboard, then send it again."
+)
+
 func writeError(w http.ResponseWriter, status int, message, errorType string) {
+	writeCodedError(w, status, message, errorType, "")
+}
+
+// writeCodedError writes an OpenAI-style error; an empty code is null.
+func writeCodedError(w http.ResponseWriter, status int, message, errorType, code string) {
+	var codeValue any
+	if code != "" {
+		codeValue = code
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": message, "type": errorType, "param": nil, "code": nil}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": message, "type": errorType, "param": nil, "code": codeValue}})
 }

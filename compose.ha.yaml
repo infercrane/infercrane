@@ -10,6 +10,9 @@ services:
     command: ["serve"]
     environment:
       INFERCRANE_API_KEY: infercrane
+      # The CLI inside this container talks to its own control plane, not the
+      # hosted default.
+      INFERCRANE_URL: http://127.0.0.1:8080
       INFERCRANE_DATABASE_URL: postgres://infercrane:infercrane@postgres:5432/infercrane?sslmode=disable
       INFERCRANE_INSTANCE_ID: compose-2
       INFERCRANE_ROUTER_BINARY: fake-router

@@ -337,7 +337,7 @@ func TestManagedWalletAuthorizesAndSettlesExactlyOnce(t *testing.T) {
 	if _, err = s.ExecContext(ctx, `UPDATE backend_bindings SET config_json=?::jsonb WHERE tenant_id=? AND id=?`, expiredConfig, tenant, binding.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.AuthorizeManagedUsage(ctx, tenant, binding.ID, "request-expired", "modal", "supplier/model"); err == nil || !strings.Contains(err.Error(), "rate card expired") {
+	if _, err = s.AuthorizeManagedUsage(ctx, tenant, binding.ID, "request-expired", "modal", "supplier/model"); err == nil || !strings.Contains(err.Error(), "rate card expired") || errors.Is(err, domain.ErrInsufficientCredits) {
 		t.Fatalf("expired rate-card authorization error=%v", err)
 	}
 	wallet, err = s.ManagedWallet(ctx, tenant)

@@ -226,6 +226,19 @@ InferCrane returns `429 Too Many Requests` before an overloaded request enters a
 Retry with exponential backoff and jitter. Respect `Retry-After` when it is present, and reuse your
 application request ID when retrying an operation that must be idempotent.
 
+## When the balance runs out
+
+Hosted models draw on your workspace's prepaid balance. When it does not cover a request, InferCrane
+refuses it before anything reaches a supplier, charges nothing, and answers `402 Payment Required`:
+
+```json
+{"error": {"message": "Your prepaid balance is too low for this request. Add credits under Billing in the InferCrane dashboard, then send it again.", "type": "billing_error", "param": null, "code": "insufficient_balance"}}
+```
+
+Check `error.code == "insufficient_balance"` rather than the message. Add credits under Billing in
+the dashboard; retrying before that returns the same answer. `infercrane request` prints the message
+and that next step on one line each and exits non-zero.
+
 <Info>
 Inference prompts and responses are not retained for model training. See the
 [privacy policy](https://infercrane.com/privacy) for the current service and subprocessors boundary.

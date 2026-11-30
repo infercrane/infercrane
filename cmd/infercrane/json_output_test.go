@@ -93,6 +93,7 @@ func useFakeControlPlane(t *testing.T) *cliRecorder {
 	server := httptest.NewServer(recorder)
 	t.Cleanup(server.Close)
 	t.Setenv("INFERCRANE_URL", server.URL)
+	t.Setenv("INFERCRANE_CONTROL_URL", "")
 	t.Setenv("INFERCRANE_API_KEY", "secret")
 	t.Setenv("INFERCRANE_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
 	t.Setenv("INFERCRANE_CONTEXT", "")

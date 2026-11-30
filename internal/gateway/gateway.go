@@ -370,7 +370,7 @@ func (g *Gateway) proxyInference(w http.ResponseWriter, r *http.Request, operati
 		if refused.errorType != "" {
 			g.record(context.WithoutCancel(r.Context()), requestID, route, alias, operation, started, refused.status, refused.errorType, streaming, responseObservation{}, <-attempt.evidence, replay, &queueMS, 0, failover{})
 		}
-		openAIError(w, refused.message, refused.status, refused.publicType)
+		openAIErrorCode(w, refused.message, refused.status, refused.publicType, refused.code)
 		return
 	}
 	// A buffered request that no route answered fails over, once per route and
@@ -514,6 +514,8 @@ func (a routeAttempt) failoverReason() string {
 type refusal struct {
 	status                         int
 	errorType, message, publicType string
+	// code is the OpenAI-style error code; empty is null.
+	code string
 }
 
 // forward sends the request to one route: it reserves managed billing and
@@ -530,8 +532,16 @@ func (g *Gateway) forward(r *http.Request, call upstreamCall, route routes.Snaps
 			// cannot reuse a settled charge for another supplier transmission.
 			billingRequestID := "usage_" + randomID()
 			result.billing, err = g.ManagedBilling.AuthorizeManagedUsage(r.Context(), call.tenantID, route.ExternalPolicyID, billingRequestID, route.Provider, route.UpstreamModel)
+			if errors.Is(err, domain.ErrInsufficientCredits) {
+				return result, &refusal{status: http.StatusPaymentRequired, errorType: "prepaid_balance_insufficient", message: modelapirouting.InsufficientBalanceMessage, publicType: "billing_error", code: modelapirouting.InsufficientBalanceCode}
+			}
 			if err != nil {
-				return result, &refusal{status: http.StatusPaymentRequired, errorType: "prepaid_balance_insufficient", message: "Prepaid managed Model API balance is insufficient", publicType: "billing_error"}
+				// An expired rate card, a policy mismatch, or a database error:
+				// adding credits would not help, so the caller is not told to.
+				if g.Logger != nil {
+					g.Logger.Error("authorize managed usage", "request_id", call.requestID, "error", err)
+				}
+				return result, &refusal{status: http.StatusServiceUnavailable, errorType: "managed_billing_unavailable", message: "Usage authorization is temporarily unavailable", publicType: "billing_error"}
 			}
 		}
 		if g.ExternalAuthorizer == nil {
@@ -1045,7 +1055,16 @@ func randomHex(size int) string {
 var validTraceParent = regexp.MustCompile(`^[\da-f]{2}-[\da-f]{32}-[\da-f]{16}-[\da-f]{2}$`)
 
 func openAIError(w http.ResponseWriter, message string, status int, errorType string) {
-	writeJSON(w, status, map[string]any{"error": map[string]any{"message": message, "type": errorType, "param": nil, "code": nil}})
+	openAIErrorCode(w, message, status, errorType, "")
+}
+
+// openAIErrorCode writes an OpenAI-style error; an empty code is null.
+func openAIErrorCode(w http.ResponseWriter, message string, status int, errorType, code string) {
+	var codeValue any
+	if code != "" {
+		codeValue = code
+	}
+	writeJSON(w, status, map[string]any{"error": map[string]any{"message": message, "type": errorType, "param": nil, "code": codeValue}})
 }
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")

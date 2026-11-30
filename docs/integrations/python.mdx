@@ -22,16 +22,43 @@ a virtual environment, so a bare `python -m pip install` fails there.
 
 Use the SDK version from the same InferCrane release as the control plane.
 
-## Submit durable work
+## Connect
+
+Name the control plane and the key in the environment. For the hosted service, create a key in the
+dashboard under Settings → Keys, or with `infercrane principal create`:
+
+```bash
+export INFERCRANE_URL=https://api.infercrane.com
+export INFERCRANE_API_KEY=YOUR_KEY
+```
 
 ```python
 from infercrane import InferCrane
 
-client = InferCrane(
-    api_key="...",
-    base_url="https://infercrane.internal",
-)
+client = InferCrane()
+```
 
+For a self-hosted or local control plane, set `INFERCRANE_URL` to its address, or pass `base_url`.
+A key passed in code with no control plane named goes to the hosted service:
+
+```python
+client = InferCrane(api_key="...")  # no URL named: the hosted service
+```
+
+| Setting | Read from, first match wins | When none is set |
+|---|---|---|
+| Control URL | `base_url`, `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL` | the hosted service for a `api_key` passed in code; an error for a key from `INFERCRANE_API_KEY` |
+| Gateway URL | `gateway_url` | the control URL's host |
+| Key | `api_key`, `INFERCRANE_API_KEY` | none; the constructor raises without one |
+
+The CLI reads `INFERCRANE_CONTROL_URL` and `INFERCRANE_URL` in the same order, so one setting points
+both at the same control plane. An empty variable counts as unset. A key from the environment is
+never sent to the hosted service unasked: a server's environment often holds its own operator key in
+`INFERCRANE_API_KEY`.
+
+## Submit durable work
+
+```python
 operation = client.deploy(
     name="qwen-prod",
     model="Qwen/Qwen3-8B",
@@ -60,7 +87,7 @@ for event in client.stream_chat(
 ```python Async operation
 from infercrane import AsyncInferCrane
 
-client = AsyncInferCrane(api_key="...", base_url="https://infercrane.internal")
+client = AsyncInferCrane()  # same settings as InferCrane
 operation = await client.deploy(
     name="qwen-prod",
     model="Qwen/Qwen3-8B",

@@ -177,9 +177,22 @@ empty where it sells managed capacity or provisions workspaces at sign-up; there
 `*`. Workspaces on such a control plane keep their provider keys in their own compute connection and
 their other credentials as sealed secrets.
 
+## Control-plane diagnostics
+
+`GET /api/v1/doctor` describes the control plane itself: its PostgreSQL connection, the paths of its
+router, SkyPilot, and AIPerf binaries, and, with `--cloud`, `--serverless`, `--aws`, `--gcp`, or
+`--kubernetes`, checks of the operator's own provider credentials. It answers only the operator's
+workspaces, the same set that may use `env` references above. Any other workspace gets HTTP 403 with
+`diagnostics_operator_only`, so a workspace on a shared control plane learns nothing about the
+server's layout. In core 2.2.0 and older, any key with read access got the full report.
+
+`infercrane doctor` checks the caller's own side for everyone: the CLI's config and context,
+whether the control plane answers, whether the key signs in, and its workspace. It lists what it
+could not check.
+
 ## Validate provider access without enabling traffic
 
-Infrastructure adapters expose provider-specific read-only checks:
+Infrastructure adapters expose provider-specific read-only checks to the operator:
 
 ```bash
 infercrane doctor --cloud       # SkyPilot/provider credentials

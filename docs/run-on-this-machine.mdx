@@ -16,6 +16,9 @@ infercrane login
 infercrane agent run
 ```
 
+`infercrane login` signs in to the hosted service. For your own control plane, run
+`infercrane login --url https://YOUR_CONTROL_PLANE` or set `INFERCRANE_URL` first.
+
 <Info>
 Prompts and completions never leave the machine. The agent sends hardware and server details,
 health, and engine metrics filtered to the families InferCrane reads. Request timings and token

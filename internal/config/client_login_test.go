@@ -57,6 +57,9 @@ func useKeychain(t *testing.T, available bool) *memoryKeychain {
 	t.Setenv("INFERCRANE_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	t.Setenv("INFERCRANE_API_KEY", "")
 	t.Setenv("INFERCRANE_URL", "")
+	t.Setenv("INFERCRANE_CONTROL_URL", "")
+	t.Setenv("INFERCRANE_AGENT_KEY", "")
+	t.Setenv("INFERCRANE_DATABASE_URL", "")
 	t.Setenv("INFERCRANE_CONSOLE_URL", "")
 	t.Setenv("INFERCRANE_CREDENTIAL_STORE", "")
 	return fake
@@ -77,7 +80,11 @@ func TestLoginKeyGoesToTheKeychainAndNeverToTheConfigFile(t *testing.T) {
 	if strings.Contains(string(body), loginKey) || !strings.Contains(string(body), `"credential_store": "keychain"`) {
 		t.Fatalf("config file=%s", body)
 	}
-	if fake.items["work@127.0.0.1:8080"] != loginKey {
+	scope, err := configKeychainScope()
+	if err != nil || scope == "" {
+		t.Fatalf("a temporary config file must get a scope: %q %v", scope, err)
+	}
+	if fake.items["work@127.0.0.1:8080:"+scope] != loginKey {
 		t.Fatalf("keychain=%v", fake.items)
 	}
 	cfg, err := LoadClient()

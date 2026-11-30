@@ -65,6 +65,8 @@ plan, and an update to this document in the same pull request.
   dates; the control plane never receives a set's text unless the customer uploads it as an eval
   set.
 - An agent key calls only the agent API, never other control-plane routes or the inference gateway.
+- Control-plane diagnostics (database state, binary paths, the operator's provider checks) answer
+  only the operator's workspaces, the same set that may use `env` secret references.
 - The gateway's unauthenticated `/metrics` carries no deployment, endpoint, or workspace names.
   Per-workspace result series (`GET /api/v1/metrics`) need a read credential and cover that
   credential's workspace only.

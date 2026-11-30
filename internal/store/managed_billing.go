@@ -391,11 +391,13 @@ func (s *Store) AuthorizeManagedUsage(ctx context.Context, tenant, bindingID, re
 	}
 	var balance, walletReserved, debt int64
 	err = tx.QueryRowContext(ctx, `SELECT balance_microusd,reserved_microusd,debt_microusd FROM managed_wallets WHERE tenant_id=? FOR UPDATE`, tenant).Scan(&balance, &walletReserved, &debt)
-	if errors.Is(err, sql.ErrNoRows) || balance-walletReserved-debt < config.MaxRequestCostMicrousd {
-		return domain.ManagedUsageAuthorization{}, fmt.Errorf("%w: prepaid balance is insufficient", ErrConflict)
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return domain.ManagedUsageAuthorization{}, err
+	}
+	// Only a low balance wraps domain.ErrInsufficientCredits: the gateway tells
+	// that caller to add credits, and any other refusal here must not.
+	if errors.Is(err, sql.ErrNoRows) || balance-walletReserved-debt < config.MaxRequestCostMicrousd {
+		return domain.ManagedUsageAuthorization{}, fmt.Errorf("%w: %w: prepaid balance is insufficient", ErrConflict, domain.ErrInsufficientCredits)
 	}
 	stamp := now()
 	if _, err = tx.ExecContext(ctx, `INSERT INTO managed_usage_reservations(id,tenant_id,binding_id,supplier,model,reserved_microusd,state,created_at,updated_at) VALUES(?,?,?,?,?,?,'reserved',?,?)`, reservationID, tenant, bindingID, supplier, model, config.MaxRequestCostMicrousd, stamp, stamp); err != nil {

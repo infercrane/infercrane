@@ -139,12 +139,58 @@ func TestStartPrintsTheSuggestionInPlainWordsAndWritesItsSpec(t *testing.T) {
 	if document, err = spec.Load(h100); err != nil || document.Runtime.Env["VLLM_USE_RUST_FRONTEND"] != "1" || document.Model.Revision != "c3a462cc3d38cf351f3b26cbd763469eeb74ef81" {
 		t.Fatalf("h100 spec %+v err=%v", document, err)
 	}
-	// Part of a workload is refused before any request.
-	if err = startCommand(context.Background(), cfg, []string{"--peak", "16"}); err == nil || !strings.Contains(err.Error(), "--input-tokens") {
-		t.Fatalf("partial workload: %v", err)
+	// A negative value is refused before any request.
+	if err = startCommand(context.Background(), cfg, []string{"--peak", "-1"}); err == nil || !strings.Contains(err.Error(), "positive") {
+		t.Fatalf("negative workload: %v", err)
 	}
-	if err = startCommand(context.Background(), cfg, nil); err == nil || !strings.Contains(err.Error(), "--closed-model") {
-		t.Fatalf("empty request: %v", err)
+}
+
+// With no flags, start uses the dashboard's Start form defaults and names
+// each one; a partial workload fills only what is missing.
+func TestStartWithoutFlagsUsesTheDashboardDefaults(t *testing.T) {
+	var received intentplan.Request
+	server := startServer(t, &received)
+	defer server.Close()
+	cfg := config.Config{ControlURL: server.URL, APIKey: "secret"}
+	output, err := captureStdout(t, func() error { return startCommand(context.Background(), cfg, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workload := received.Workload; workload == nil || workload.Kind != "" || workload.PeakConcurrentRequests != 8 || workload.InputTokens != 1024 || workload.OutputTokens != 256 {
+		t.Fatalf("request %+v", received)
+	}
+	for _, expected := range []string{
+		"For chat traffic: up to 8 requests at once, about 1,024 tokens in and 256 out.",
+		"Defaults used: --kind chat, --peak 8, --input-tokens 1024, --output-tokens 256",
+	} {
+		if !strings.Contains(output, expected) {
+			t.Fatalf("output is missing %q:\n%s", expected, output)
+		}
+	}
+
+	output, err = captureStdout(t, func() error {
+		return startCommand(context.Background(), cfg, []string{"--peak", "16", "--output", "json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workload := received.Workload; workload == nil || workload.PeakConcurrentRequests != 16 || workload.InputTokens != 1024 || workload.OutputTokens != 256 {
+		t.Fatalf("partial request %+v", received)
+	}
+	var envelope intentplan.Envelope
+	if err = json.Unmarshal([]byte(output), &envelope); err != nil || envelope.Plan.Start == nil {
+		t.Fatalf("json=%s err=%v", output, err)
+	}
+	defaults := strings.Join(envelope.Plan.Start.Workload.DefaultsApplied, ",")
+	if !strings.HasPrefix(defaults, "kind,input_tokens,output_tokens") || strings.Contains(defaults, "peak") {
+		t.Fatalf("defaults_applied=%s", defaults)
+	}
+
+	// Only a closed model: the control plane applies the defaults itself.
+	if _, err = captureStdout(t, func() error {
+		return startCommand(context.Background(), cfg, []string{"--closed-model", "gpt-4o-mini"})
+	}); err != nil || received.Workload != nil {
+		t.Fatalf("closed-model request %+v err=%v", received, err)
 	}
 }
 

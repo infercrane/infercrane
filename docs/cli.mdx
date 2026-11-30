@@ -179,7 +179,7 @@ infercrane login --url http://127.0.0.1:8080 --console-url http://127.0.0.1:3200
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--url` | context URL | Control-plane base URL |
+| `--url` | `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL`, the context's URL, or the hosted service `https://api.infercrane.com` | Control-plane base URL |
 | `--console-url` | `INFERCRANE_CONSOLE_URL`, the control plane's advertised dashboard, or the hosted dashboard | Dashboard that approves the sign-in |
 | `--context` | current context | Context to store the key in |
 | `--no-browser` | off | Print the URL and code instead of opening a browser |
@@ -225,12 +225,22 @@ INFERCRANE_API_KEY='ISSUED_CREDENTIAL' \
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--url` | `http://127.0.0.1:8080` | Control-plane base URL |
+| `--url` | `INFERCRANE_CONTROL_URL` or `INFERCRANE_URL`; required otherwise (`https://api.infercrane.com` for the hosted service) | Control-plane base URL |
 | `--context` | `default` | Context name to create and select |
 | `--api-key` | environment | Existing credential; prefer `INFERCRANE_API_KEY` to avoid shell history |
 | `--output` | `human` | `human` or `json` |
 
 `init` verifies authentication through the read-only identity endpoint before writing configuration. Use `--skip-check` only when intentionally configuring an offline control plane. It does not create or enroll a principal.
+
+### Which control plane a command uses
+
+The first of: `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL` (the SDKs read the same two in the same
+order), and the selected context's saved URL. With none of them, a machine with no key at all
+uses the hosted service, `https://api.infercrane.com`, and so does `login`, which never sends a key.
+A key from `INFERCRANE_API_KEY` or `INFERCRANE_AGENT_KEY`, or a server environment with
+`INFERCRANE_DATABASE_URL`, is never sent there unasked: the command stops with
+`set INFERCRANE_URL (https://api.infercrane.com for the hosted service)`. A `--context` that does
+not exist is an error before any request.
 
 ### Contexts and authentication
 
@@ -283,16 +293,31 @@ offered, not that capacity is available.
 
 ### `doctor`
 
-Ask the control plane to check its own dependencies.
+Check this machine's CLI: its config file and context, whether the control plane answers, whether
+the key signs in, and which workspace it belongs to. Doctor runs without a key and reports a missing
+or refused one as a failed check.
 
 ```bash
 infercrane doctor
+infercrane doctor --output json
+infercrane doctor coder-production --window 1h
+```
+
+The control plane's own checks (its database, router, binaries, and the operator's provider
+credentials) follow only for the operator of that control plane: the operator key on a local or
+self-hosted control plane, or a workspace the operator allows to read its environment (see
+[security](/security#control-plane-diagnostics)). Anyone else gets a "Not checked" list instead,
+and `--output json` says `"server_checks": "operator_only"`. `infercrane doctor ENDPOINT` checks
+one of your endpoints.
+
+The operator adds provider checks:
+
+```bash
 infercrane doctor --cloud
 infercrane doctor --serverless --output json
 infercrane doctor --aws
 infercrane doctor --gcp
 infercrane doctor --kubernetes
-infercrane doctor coder-production --window 1h
 ```
 
 `--cloud` adds SkyPilot credentials and RunPod advisory accelerator availability; `--serverless`
@@ -589,20 +614,23 @@ latency and the cost per token show a run of InferCrane's as a reference when on
 It changes nothing. See [Start from your workload](/start).
 
 ```bash
+infercrane start
 infercrane start --peak 16 --input-tokens 800 --output-tokens 300 --budget 1500 --cloud aws --region us-east-1
 infercrane start --closed-model gpt-4o-mini --peak 8 --input-tokens 1200 --output-tokens 400
 infercrane start qwen3-8b --gpu L4 --peak 16 --input-tokens 40 --output-tokens 250 --spec start.yaml
 infercrane deploy start.yaml --wait
 ```
 
-The answer writes money one way, such as `$1,500.00`, and names every default it used as the flag
-that sets it: `Defaults used: --kind chat, --cloud runpod.`
+With no flags, `start` uses the same defaults as the dashboard's Start form: chat traffic, 8
+requests at once, 1,024 tokens in, and 256 out. The answer writes money one way, such as
+`$1,500.00`, and names every default it used as the flag that sets it:
+`Defaults used: --kind chat, --peak 8, --input-tokens 1024, --output-tokens 256, --cloud runpod.`
 
 | Option | Meaning |
 | --- | --- |
 | `MODEL` | Only this model's starting setups |
 | `--kind` | `chat` (default), `agent`, `rag`, or `batch` |
-| `--peak`, `--input-tokens`, `--output-tokens` | The workload; give all three |
+| `--peak`, `--input-tokens`, `--output-tokens` | The workload; each one left out takes its default (8, 1,024, 256) |
 | `--ttft-p95-ms`, `--tpot-p95-ms` | Latency target |
 | `--budget` | Monthly budget in US dollars |
 | `--closed-model` | The closed model you use today; the answer points to the migration Proof |
@@ -1405,12 +1433,15 @@ These commands require an admin/bootstrap credential.
 
 ```bash
 infercrane tenant create team-a --name 'Team A'
+infercrane principal list
 infercrane principal create deploy-bot --role operator --scopes read,deploy
 infercrane principal rotate PRINCIPAL_ID
 infercrane principal revoke PRINCIPAL_ID
 ```
 
-New and rotated tokens are returned once. Service-account scopes can only restrict the role ceiling;
+`principal list` shows the workspace's API keys, CLI sign-ins, and service accounts: ID, name,
+kind, role, state (`active`, `revoked`, or `expired`), and dates. It never prints a key; with
+`--output json` it returns the same fields. New and rotated tokens are returned once. Service-account scopes can only restrict the role ceiling;
 they can never grant an action unavailable to `viewer`, `operator`, or `admin`. Omitting `--scopes`
 uses every action allowed by the selected role for compatibility.
 
