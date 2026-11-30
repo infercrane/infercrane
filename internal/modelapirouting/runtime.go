@@ -47,6 +47,11 @@ type Runtime struct {
 	// ReconcileNow, when set, asks the usage reconciler to run soon. It is
 	// called after a request records hold evidence and must not block.
 	ReconcileNow func()
+	// Limiter bounds each workspace's hosted request rate and concurrency in
+	// memory. Nil means no limit.
+	Limiter *WorkspaceLimiter
+	// Telemetry counts refusals, supplier errors, and hold outcomes.
+	Telemetry *Telemetry
 	// ClientGoneDrain bounds how long a strict supplier answer is read after
 	// the caller disconnects. Zero means DefaultClientGoneDrain.
 	ClientGoneDrain time.Duration
@@ -64,6 +69,7 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 		if errors.Is(err, ErrUnauthorized) {
 			status, errorType, message = http.StatusForbidden, "permission_error", "API key is not entitled to this model"
 		}
+		rt.refuse(request, RefusalNotEntitled, "status", status)
 		writeError(w, status, message, errorType)
 		return
 	}
@@ -97,9 +103,27 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 			}
 		}
 		if err != nil {
+			_, field, _ := strictRefusal(err, request)
+			rt.refuse(request, RefusalInvalidRequest, "field", field)
 			writeStrictRefusal(w, request, err)
 			return
 		}
+	}
+	if rt.Limiter != nil {
+		release, retryAfter, reason, admitted := rt.Limiter.Acquire(request.TenantID, rt.currentTime())
+		if !admitted {
+			refusal := RefusalRateLimited
+			message := "Too many requests for this workspace. Retry after the time in Retry-After."
+			if reason == LimitReasonConcurrency {
+				refusal = RefusalConcurrencyLimited
+				message = "Too many requests in progress for this workspace. Retry when one finishes."
+			}
+			rt.refuse(request, refusal, "retry_after_seconds", int(retryAfter.Round(time.Second)/time.Second))
+			w.Header().Set("Retry-After", strconv.Itoa(int((retryAfter+time.Second-1)/time.Second)))
+			writeOpenAIError(w, http.StatusTooManyRequests, message, "rate_limit_error", "rate_limit_exceeded", "")
+			return
+		}
+		defer release()
 	}
 
 	now := time.Now
@@ -118,6 +142,7 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 	reservation, err := rt.Billing.Reserve(r.Context(), reservationRequest)
 	if err != nil {
 		if errors.Is(err, ErrInsufficientPrepaidBalance) {
+			rt.refuse(request, RefusalInsufficientBalance)
 			writeCodedError(w, http.StatusPaymentRequired, InsufficientBalanceMessage, "billing_error", InsufficientBalanceCode)
 			return
 		}
@@ -225,6 +250,17 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 	}
 	// An upstream response or partial body is terminal. Never fail over after
 	// response start, even when the supplier status is retryable.
+}
+
+// refuse counts a refused hosted request and logs it with identifiers only,
+// at most once a minute per workspace and reason.
+func (rt *Runtime) refuse(request ProxyRequest, reason string, attributes ...any) {
+	rt.Telemetry.refused(reason)
+	if rt.Logger == nil || !rt.Telemetry.shouldLog("refusal:"+request.TenantID+":"+reason, rt.currentTime()) {
+		return
+	}
+	fields := append([]any{"reason", reason, "workspace", request.TenantID, "request_id", request.RequestID, "model", request.publicModelID()}, attributes...)
+	rt.Logger.Info("hosted model API request refused", fields...)
 }
 
 // openAICompatibleAdapter names the pass-through path in hold evidence.

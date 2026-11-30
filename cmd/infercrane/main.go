@@ -4796,6 +4796,11 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		return fmt.Errorf("load credential snapshot: %w", err)
 	}
 	go func() { _ = credentialCache.Run(ctx) }()
+	workspaceSuspensions := &authn.Suspensions{Source: s, Interval: 5 * time.Second}
+	if err := workspaceSuspensions.Refresh(ctx); err != nil {
+		return fmt.Errorf("load workspace suspensions: %w", err)
+	}
+	go workspaceSuspensions.Run(ctx)
 	controlAuthenticator := authn.Chain{Authenticators: []authn.PrincipalAuthenticator{credentialCache}}
 	if cfg.HostedAuthEnabled() {
 		jwtKey := cfg.HostedAuthJWTKey
@@ -4810,6 +4815,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		if hostedErr != nil {
 			return fmt.Errorf("configure hosted authentication: %w", hostedErr)
 		}
+		hosted.ProvisionLimiter = &authn.ProvisionLimiter{PerMinute: cfg.HostedSignupsPerMinute, PerUserPerHour: cfg.HostedSignupsPerUserPerHour}
 		controlAuthenticator.Authenticators = append(controlAuthenticator.Authenticators, hosted)
 	}
 	requestQuotas := requestquota.New(s)
@@ -5074,6 +5080,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		}
 	}
 	var hostedModels *modelapirouting.Runtime
+	hostedModelTelemetry := &modelapirouting.Telemetry{}
 	reconcileModelAPIUsageNow := make(chan struct{}, 1)
 	if len(cfg.HostedModelAPIEndpoints) > 0 {
 		hostedRoutes := modelapirouting.NewDirectory()
@@ -5110,6 +5117,8 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 			Adapters:    supplierAdapters,
 			Credentials: targetResolver,
 			Circuit:     modelapirouting.NewCircuitBreaker(3, 30*time.Second),
+			Limiter:     &modelapirouting.WorkspaceLimiter{RequestsPerMinute: cfg.HostedModelAPIRequestsPerMinute, MaxConcurrent: cfg.HostedModelAPIConcurrentRequests},
+			Telemetry:   hostedModelTelemetry,
 			ReconcileNow: func() {
 				select {
 				case reconcileModelAPIUsageNow <- struct{}{}:
@@ -5131,7 +5140,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		Store: s, Resolver: modelAPIUsageResolvers, Logger: logger, Telemetry: modelAPIUsageTelemetry,
 		Limit: 100, InFlightGrace: 10 * time.Minute, HoldExpiry: reconcile.DefaultModelAPIUsageHoldExpiry,
 	}, 30*time.Second, reconcileModelAPIUsageNow, logger)
-	controlAPI := controlapi.API{Store: s, APIKey: cfg.APIKey, Authenticator: controlAuthenticator, BenchmarkRunner: benchmark.Runner{}, Diagnostics: diagnostics, Backends: benchmarkBackends, Integrations: integrationRegistry.Snapshot(), GatewayURL: cfg.ControlURL, AIPerfBinary: cfg.AIPerfBinary, PassportPrivateKey: passportKey, EndpointRefresh: rec.RefreshEndpoints, CredentialRefresh: credentialCache.Refresh, DiscoveryClient: nil, Secrets: secretResolvers, SealedSecrets: secretResolvers.Sealed, AlertDeliverer: alert.Deliverer{Store: s, Secrets: secretResolvers}, ContextPassports: contextPassports, ArtifactCacheAdapters: artifactCacheAdapters, ProductVersion: version, GatewayInstanceID: cfg.InstanceID, AdmissionState: admissionPool, OptimizationCosts: optimizationCosts, AcceleratorLabEnabled: acceleratorEngine != nil, AcceleratorLabCatalog: acceleratorCatalog, ModelAPICatalog: modelAPICatalog, ModelAPIProducts: s, SandboxProvider: nativeSandboxProvider, SandboxBilling: cfg.ManagedSandboxPolicy(), SandboxProjectID: cfg.BrezelSandboxProjectID, SandboxPreviews: controlapi.NewSandboxPreviewBroker(), SandboxDefaultTemplate: cfg.BrezelSandboxDefaultTemplate, SandboxModelConnectors: cfg.BrezelSandboxModelConnectors, ModelAPIOperatorTenantID: cfg.ModelAPIOperatorTenantID, ComputeProviders: computeProviders, GPUPriceCatalog: priceCatalog, LaunchProbers: launchProbers, CredentialLaunchProbers: credentialLaunchProbers, DefaultProviderAdapters: defaultProviderAdapters, ManagedDeployments: managedbilling.DeploymentPolicy{Enabled: cfg.ManagedDeploymentsEnabled, Provider: "runpod"}, ConsoleURL: cfg.ConsoleURL, CLISessionUsage: &controlapi.CLISessionUsage{Store: s}, OperatorComputeTenants: cfg.OperatorComputeTenants}
+	controlAPI := controlapi.API{Store: s, APIKey: cfg.APIKey, Authenticator: authn.SuspensionGuard{Next: controlAuthenticator, Suspensions: workspaceSuspensions}, SuspensionRefresh: workspaceSuspensions.Refresh, BenchmarkRunner: benchmark.Runner{}, Diagnostics: diagnostics, Backends: benchmarkBackends, Integrations: integrationRegistry.Snapshot(), GatewayURL: cfg.ControlURL, AIPerfBinary: cfg.AIPerfBinary, PassportPrivateKey: passportKey, EndpointRefresh: rec.RefreshEndpoints, CredentialRefresh: credentialCache.Refresh, DiscoveryClient: nil, Secrets: secretResolvers, SealedSecrets: secretResolvers.Sealed, AlertDeliverer: alert.Deliverer{Store: s, Secrets: secretResolvers}, ContextPassports: contextPassports, ArtifactCacheAdapters: artifactCacheAdapters, ProductVersion: version, GatewayInstanceID: cfg.InstanceID, AdmissionState: admissionPool, OptimizationCosts: optimizationCosts, AcceleratorLabEnabled: acceleratorEngine != nil, AcceleratorLabCatalog: acceleratorCatalog, ModelAPICatalog: modelAPICatalog, ModelAPIProducts: s, SandboxProvider: nativeSandboxProvider, SandboxBilling: cfg.ManagedSandboxPolicy(), SandboxProjectID: cfg.BrezelSandboxProjectID, SandboxPreviews: controlapi.NewSandboxPreviewBroker(), SandboxDefaultTemplate: cfg.BrezelSandboxDefaultTemplate, SandboxModelConnectors: cfg.BrezelSandboxModelConnectors, ModelAPIOperatorTenantID: cfg.ModelAPIOperatorTenantID, ComputeProviders: computeProviders, GPUPriceCatalog: priceCatalog, LaunchProbers: launchProbers, CredentialLaunchProbers: credentialLaunchProbers, DefaultProviderAdapters: defaultProviderAdapters, ManagedDeployments: managedbilling.DeploymentPolicy{Enabled: cfg.ManagedDeploymentsEnabled, Provider: "runpod"}, ConsoleURL: cfg.ConsoleURL, CLISessionUsage: &controlapi.CLISessionUsage{Store: s}, OperatorComputeTenants: cfg.OperatorComputeTenants}
 	controlAPI.ResultReports = &controlapi.ResultReports{}
 	huggingFaceSearch, huggingFaceSearchErr := huggingfacesearch.New(huggingfacesearch.Options{})
 	if huggingFaceSearchErr != nil {
@@ -5362,7 +5371,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	// The gateway exists before the control API's handler so the dashboard's
 	// playground route can hand an authenticated member to the gateway's own
 	// inference path. Its remaining fields are bound below, before it serves.
-	inferenceGateway := &gateway.Gateway{Routes: directory, APIKey: cfg.APIKey, Authenticator: credentialCache, Recorder: recorder, Logger: logger, Client: client, CapacityObservers: map[string]gateway.CapacityObserver{"runpod": serverless.ActiveWorkers}, ExternalAuthorizer: externalBudgets, ManagedBilling: s, HostedModels: hostedModels, RequestAuthorizer: requestQuotas, AdmissionAuthorizer: admissionPool, ContextPassports: contextPassports, OpenRouterModelAliases: cfg.OpenRouterModelAliases}
+	inferenceGateway := &gateway.Gateway{Routes: directory, APIKey: cfg.APIKey, Authenticator: authn.SuspensionGuard{Next: credentialCache, Suspensions: workspaceSuspensions}, Recorder: recorder, Logger: logger, Client: client, CapacityObservers: map[string]gateway.CapacityObserver{"runpod": serverless.ActiveWorkers}, ExternalAuthorizer: externalBudgets, ManagedBilling: s, HostedModels: hostedModels, RequestAuthorizer: requestQuotas, AdmissionAuthorizer: admissionPool, ContextPassports: contextPassports, OpenRouterModelAliases: cfg.OpenRouterModelAliases}
 	controlAPI.Inference, controlAPI.CandidatePrompts = inferenceGateway, controlapi.NewCandidatePrompts()
 	control := controlAPI.Handler()
 	operationWorker := operations.Worker{Repository: s, Handlers: handlers, Owner: cfg.InstanceID, Lease: 30 * time.Second, PollInterval: time.Second, BaseBackoff: 2 * time.Second, MaxBackoff: time.Minute, Telemetry: operationTelemetry, Logger: logger}
@@ -5402,6 +5411,8 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		recorder.WritePrometheus(w)
 		admissionPool.WritePrometheus(w)
 		modelAPIUsageTelemetry.WritePrometheus(w)
+		hostedModelTelemetry.WritePrometheus(w)
+		controlapi.WriteStripeWebhookPrometheus(w)
 	}}
 	serverTLS, err := serverTLSConfig(cfg)
 	if err != nil {

@@ -983,6 +983,18 @@ class ControlAPI:
         request_path = "/billing/webhooks/stripe"
         return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
 
+    def list_workspace_suspensions(self) -> dict[str, Any]:
+        request_path = "/admin/workspaces/suspensions"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def suspend_workspace(self, id: str, *, body: dict[str, Any]) -> dict[str, Any]:
+        request_path = f"/admin/workspaces/{quote(id, safe='')}/suspension"
+        return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
+
+    def lift_workspace_suspension(self, id: str, *, body: dict[str, Any]) -> dict[str, Any]:
+        request_path = f"/admin/workspaces/{quote(id, safe='')}/suspension"
+        return cast(dict[str, Any], self._transport.request("DELETE", request_path, body=body))
+
     def credit_managed_wallet(self, *, body: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
         request_path = "/admin/billing/credits"
         return cast(dict[str, Any], self._transport.request("POST", request_path, body=body, idempotency_key=idempotency_key))

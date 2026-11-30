@@ -22,17 +22,20 @@ import (
 )
 
 type Config struct {
-	DatabaseURL, ControlURL, Host, APIKey, RouterBinary, AIPerfBinary, PassportSigningKeyFile, InstanceID, Environment    string
-	ReplayPromptCorpusFile                                                                                                string
-	TLSCertFile, TLSKeyFile, TLSClientCAFile, ClientTLSCertFile, ClientTLSKeyFile, ClientTLSCAFile                        string
-	AsyncEncryptionKey, AsyncEncryptionKeyReference                                                                       string
-	CredentialEncryptionKey, CredentialEncryptionKeyReference                                                             string
-	WorkerCredentialKey                                                                                                   string
-	HostedAuthIssuer, HostedAuthAudience, HostedAuthJWTKey, HostedAuthJWTKeyFile                                          string
-	HostedAuthAuthorizedParties                                                                                           []string
-	HostedAuthAutoProvision                                                                                               bool
-	StripeSecretKey, StripeWebhookSecret, StripeBillingReturnURL                                                          string
-	ModelAPICatalogFile, ModelAPIOperatorTenantID, OpenRouterProviderCatalogFile                                          string
+	DatabaseURL, ControlURL, Host, APIKey, RouterBinary, AIPerfBinary, PassportSigningKeyFile, InstanceID, Environment string
+	ReplayPromptCorpusFile                                                                                             string
+	TLSCertFile, TLSKeyFile, TLSClientCAFile, ClientTLSCertFile, ClientTLSKeyFile, ClientTLSCAFile                     string
+	AsyncEncryptionKey, AsyncEncryptionKeyReference                                                                    string
+	CredentialEncryptionKey, CredentialEncryptionKeyReference                                                          string
+	WorkerCredentialKey                                                                                                string
+	HostedAuthIssuer, HostedAuthAudience, HostedAuthJWTKey, HostedAuthJWTKeyFile                                       string
+	HostedAuthAuthorizedParties                                                                                        []string
+	HostedAuthAutoProvision                                                                                            bool
+	StripeSecretKey, StripeWebhookSecret, StripeBillingReturnURL                                                       string
+	ModelAPICatalogFile, ModelAPIOperatorTenantID, OpenRouterProviderCatalogFile                                       string
+	// Hosted abuse limits, in memory. Zero values mean the package defaults.
+	HostedModelAPIRequestsPerMinute, HostedModelAPIConcurrentRequests                                                     int
+	HostedSignupsPerMinute, HostedSignupsPerUserPerHour                                                                   int
 	HostedModelAPIEndpoints, OpenRouterModelAliases                                                                       map[string]string
 	BrezelSandboxURL, BrezelSandboxTokenFile, BrezelSandboxProjectID, BrezelSandboxTenantID, BrezelSandboxDefaultTemplate string
 	AcceleratorWorkerURL, AcceleratorWorkerTokenFile, BrezelOptimizationEnvironment                                       string
@@ -613,6 +616,22 @@ func load(requireAPIKey bool) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	var hostedRequestsPerMinute, hostedConcurrent, hostedSignupsPerMinute, hostedSignupsPerUser int
+	for key, target := range map[string]*int{
+		"INFERCRANE_HOSTED_MODEL_API_REQUESTS_PER_MINUTE": &hostedRequestsPerMinute,
+		"INFERCRANE_HOSTED_MODEL_API_CONCURRENT_REQUESTS": &hostedConcurrent,
+		"INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE":            &hostedSignupsPerMinute,
+		"INFERCRANE_HOSTED_SIGNUPS_PER_USER_PER_HOUR":     &hostedSignupsPerUser,
+	} {
+		value, limitErr := envInt(key, 0)
+		if limitErr != nil {
+			return Config{}, limitErr
+		}
+		if value < 0 || value > 1_000_000 {
+			return Config{}, fmt.Errorf("%s must be between 0 (default) and 1000000", key)
+		}
+		*target = value
+	}
 	config := Config{
 		DatabaseURL:                         env("INFERCRANE_DATABASE_URL", "postgres://infercrane:infercrane@127.0.0.1:5432/infercrane?sslmode=disable"),
 		ControlURL:                          env("INFERCRANE_URL", "http://127.0.0.1:8080"),
@@ -639,6 +658,10 @@ func load(requireAPIKey bool) (Config, error) {
 		HostedAuthJWTKeyFile:                env("INFERCRANE_HOSTED_AUTH_JWT_KEY_FILE", ""),
 		HostedAuthAuthorizedParties:         splitCSV(env("INFERCRANE_HOSTED_AUTH_AUTHORIZED_PARTIES", "")),
 		HostedAuthAutoProvision:             hostedAuthAutoProvision,
+		HostedModelAPIRequestsPerMinute:     hostedRequestsPerMinute,
+		HostedModelAPIConcurrentRequests:    hostedConcurrent,
+		HostedSignupsPerMinute:              hostedSignupsPerMinute,
+		HostedSignupsPerUserPerHour:         hostedSignupsPerUser,
 		StripeSecretKey:                     env("INFERCRANE_STRIPE_SECRET_KEY", ""),
 		StripeWebhookSecret:                 env("INFERCRANE_STRIPE_WEBHOOK_SECRET", ""),
 		StripeBillingReturnURL:              env("INFERCRANE_BILLING_RETURN_URL", ""),

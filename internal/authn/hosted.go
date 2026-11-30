@@ -5,7 +5,9 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	clerk "github.com/clerk/clerk-sdk-go/v2"
 	clerkjwt "github.com/clerk/clerk-sdk-go/v2/jwt"
@@ -37,6 +39,11 @@ func (c Chain) AuthenticatePrincipal(ctx context.Context, token string) (domain.
 		if err == nil && principal.ID != "" {
 			return principal, nil
 		}
+		// A recognised principal that is refused stays refused; the next
+		// authenticator must not answer for the same token instead.
+		if errors.Is(err, domain.ErrWorkspaceSuspended) || errors.Is(err, domain.ErrRateLimited) {
+			return domain.Principal{}, err
+		}
 	}
 	return domain.Principal{}, domain.ErrNotFound
 }
@@ -54,6 +61,9 @@ type ClerkAuthenticator struct {
 	autoProvision     bool
 	Resolver          ExternalPrincipalResolver
 	Entitlement       string
+	// ProvisionLimiter bounds new workspaces created by first sign-ins. Nil
+	// means no limit.
+	ProvisionLimiter *ProvisionLimiter
 }
 
 type clerkV2Claims struct {
@@ -128,6 +138,10 @@ func (a *ClerkAuthenticator) AuthenticatePrincipal(ctx context.Context, token st
 	principal, err := a.Resolver.ResolveExternalPrincipal(ctx, identity, a.Entitlement)
 	if err == nil || !a.autoProvision || !errors.Is(err, domain.ErrNotFound) {
 		return principal, err
+	}
+	if !a.ProvisionLimiter.Allow(claims.Subject, organizationID, time.Now()) {
+		slog.Default().Warn("hosted sign-in refused: new workspace limit reached", "external_user", claims.Subject, "external_organization", organizationID)
+		return domain.Principal{}, domain.ErrRateLimited
 	}
 	provisioner := a.Resolver.(ExternalPrincipalProvisioner)
 	return provisioner.ResolveOrProvisionExternalPrincipal(ctx, identity, a.Entitlement, clerkMembershipRole(organizationRole))

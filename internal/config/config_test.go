@@ -969,3 +969,22 @@ func TestReplayPromptCorpusFileIsOptionalAndAbsolute(t *testing.T) {
 		t.Fatalf("config=%q err=%v", config.ReplayPromptCorpusFile, err)
 	}
 }
+
+func TestHostedAbuseLimitsDefaultToZeroAndAreBounded(t *testing.T) {
+	t.Setenv("INFERCRANE_API_KEY", "secret")
+	config, err := Load()
+	if err != nil || config.HostedModelAPIRequestsPerMinute != 0 || config.HostedModelAPIConcurrentRequests != 0 || config.HostedSignupsPerMinute != 0 || config.HostedSignupsPerUserPerHour != 0 {
+		t.Fatalf("defaults config=%+v err=%v", config, err)
+	}
+	t.Setenv("INFERCRANE_HOSTED_MODEL_API_REQUESTS_PER_MINUTE", "600")
+	t.Setenv("INFERCRANE_HOSTED_MODEL_API_CONCURRENT_REQUESTS", "64")
+	t.Setenv("INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE", "40")
+	t.Setenv("INFERCRANE_HOSTED_SIGNUPS_PER_USER_PER_HOUR", "10")
+	if config, err = Load(); err != nil || config.HostedModelAPIRequestsPerMinute != 600 || config.HostedModelAPIConcurrentRequests != 64 || config.HostedSignupsPerMinute != 40 || config.HostedSignupsPerUserPerHour != 10 {
+		t.Fatalf("configured=%+v err=%v", config, err)
+	}
+	t.Setenv("INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE", "-1")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE") {
+		t.Fatalf("negative limit accepted: %v", err)
+	}
+}

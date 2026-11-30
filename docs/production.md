@@ -136,6 +136,48 @@ organization, grants its first member administrator access, and maps later verif
 changing existing roles or restoring revoked access. Leave this setting disabled for invite-only
 or manually provisioned installations.
 
+### Abuse limits on the hosted control plane
+
+These limits are in memory on each control-plane process and read no database on the request path.
+Each variable is optional; `0` or unset means the default.
+
+| Variable | Default | What it bounds |
+| --- | --- | --- |
+| `INFERCRANE_HOSTED_MODEL_API_REQUESTS_PER_MINUTE` | `300` | Hosted Model API requests per workspace per minute. Bursts of a fifth of that pass at once |
+| `INFERCRANE_HOSTED_MODEL_API_CONCURRENT_REQUESTS` | `32` | Hosted Model API requests one workspace may have running, including the drain after a caller hangs up |
+| `INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE` | `20` | New workspaces created by first sign-ins, across everyone; bursts of three minutes' worth pass |
+| `INFERCRANE_HOSTED_SIGNUPS_PER_USER_PER_HOUR` | `5` | New workspaces one signed-in Clerk user can create per hour |
+
+A request over a workspace limit answers `429` with code `rate_limit_exceeded` and `Retry-After`. A
+sign-in over the sign-up limit answers `429 signup_rate_limited`; existing workspaces are not
+affected. The sign-up limit is global and per user, not per IP, because the control plane sees only
+the dashboard server's address.
+
+An operator suspends a workspace with the bootstrap key:
+
+```bash
+curl -sS -X POST "$INFERCRANE_URL/api/v1/admin/workspaces/$WORKSPACE_ID/suspension" \
+  -H "Authorization: Bearer $INFERCRANE_API_KEY" -H "Content-Type: application/json" \
+  -d '{"reason":"what happened, for the audit log"}'
+```
+
+Within a second, every API key and dashboard session of that workspace answers `403
+workspace_suspended`, so it can make no model calls. Requests already running finish. `DELETE` on
+the same path with a `reason` lifts the suspension; `GET /api/v1/admin/workspaces/suspensions` lists
+them. Both are written to the workspace's audit log. The operator's own workspace cannot be
+suspended.
+
+Counters on `/metrics`, without workspace or model names:
+`infercrane_model_api_refusals_total{reason}` (`insufficient_balance`, `invalid_request`,
+`rate_limited`, `concurrency_limited`, `not_entitled`),
+`infercrane_model_api_supplier_errors_total{code}`,
+`infercrane_model_api_hold_evidence_total{outcome}`, and
+`infercrane_stripe_webhook_failures_total{reason}` (`invalid_signature`, `livemode_mismatch`,
+`invalid_event`, `conflict`, `processing_failed`, `unconfigured`, `invalid_body`). The log carries
+one `hosted model API request refused` line per workspace and reason per minute, with request ID,
+workspace, model and, for a refused field, the field name; and one `Stripe webhook refused` line per
+failed delivery, with the Stripe event ID. Neither ever includes prompts, answers or keys.
+
 Leave `INFERCRANE_OPERATOR_COMPUTE_TENANTS` unset on the hosted control plane. It lets workspaces use
 the control plane's own provider accounts, which only fits a control plane that serves one
 customer. Startup rejects the `*` value together with hosted sign-up or managed capacity.

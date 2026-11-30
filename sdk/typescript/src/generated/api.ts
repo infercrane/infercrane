@@ -1218,6 +1218,21 @@ export class ControlApi {
     return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
   }
 
+  listWorkspaceSuspensions(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/admin/workspaces/suspensions';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  suspendWorkspace(id: string, body: JsonValue): Promise<Record<string, JsonValue>> {
+    const requestPath = `/admin/workspaces/${encodeURIComponent(id)}/suspension`;
+    return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
+  liftWorkspaceSuspension(id: string, body: JsonValue): Promise<Record<string, JsonValue>> {
+    const requestPath = `/admin/workspaces/${encodeURIComponent(id)}/suspension`;
+    return this.transport.request('DELETE', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
   creditManagedWallet(body: JsonValue, idempotencyKey: string): Promise<Record<string, JsonValue>> {
     const requestPath = '/admin/billing/credits';
     return this.transport.request('POST', requestPath, { body, idempotencyKey }) as Promise<Record<string, JsonValue>>;
