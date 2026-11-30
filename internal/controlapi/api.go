@@ -6008,6 +6008,10 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 	if open, openErr := a.Store.ActiveOperationForResource(r.Context(), principal.TenantID, "deployment", resolved.Deployment.Name); openErr == nil && open.Kind == workflows.ServerlessConvergeKind {
 		deleteKind = workflows.ServerlessDeleteKind
 	}
+	if forgetUnreachable && deleteKind == workflows.ServerlessDeleteKind {
+		writeForgetUnreachableServerless(w)
+		return
+	}
 	deletion, err := a.Store.SubmitDeploymentDeleteCancelling(r.Context(), principal.TenantID, resolved.Deployment.Name, resolved.Deployment.ID, domain.Operation{Kind: deleteKind, IdempotencyKey: key, RequestJSON: string(encoded)}, workflows.DeleteCancelsKinds())
 	var open *store.OpenOperationError
 	if errors.As(err, &open) {
@@ -6057,6 +6061,10 @@ func (a API) resubmitStalledDeploymentDelete(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, "internal", "deployment lookup failed")
 		return
 	}
+	if forgetUnreachable && stalled.Kind == workflows.ServerlessDeleteKind {
+		writeForgetUnreachableServerless(w)
+		return
+	}
 	request := workflows.DeleteRequest{DeploymentID: stalled.DeploymentID, Name: name, Actor: principal.Name, TenantID: principal.TenantID, ForgetUnreachable: forgetUnreachable}
 	encoded, _ := json.Marshal(request)
 	deletion, err := stalledStore.ResubmitDeploymentDelete(r.Context(), principal.TenantID, name, stalled.DeploymentID, domain.Operation{Kind: stalled.Kind, IdempotencyKey: key, RequestJSON: string(encoded)})
@@ -6073,7 +6081,20 @@ func (a API) resubmitStalledDeploymentDelete(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("Location", "/api/v1/operations/"+deletion.Operation.ID)
-	writeJSON(w, http.StatusAccepted, map[string]any{"operation": operationResponse(deletion.Operation), "created": deletion.Created, "retried_stalled_delete": true})
+	response := map[string]any{"operation": operationResponse(deletion.Operation), "created": deletion.Created}
+	if deletion.Created {
+		// A replayed Idempotency-Key returns the operation it named, which
+		// may be the failed delete itself; only a new operation is a retry.
+		response["retried_stalled_delete"] = true
+	}
+	writeJSON(w, http.StatusAccepted, response)
+}
+
+// writeForgetUnreachableServerless refuses forget_unreachable for a
+// serverless delete: its cleanup runs through the serverless backend that
+// created the endpoint and never forgets anything.
+func writeForgetUnreachableServerless(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, "invalid_request", "forget_unreachable applies only to replica deployments; this deployment is deleted through its serverless backend, which forget_unreachable does not change")
 }
 
 // unresolvedOperationMessage says why a delete left the deployment's

@@ -322,6 +322,45 @@ func unreachableProviderError(name string, cause error) error {
 	return fmt.Errorf("%w. Nothing at the provider was touched. To remove %s from InferCrane's records only, delete it again with forget_unreachable (infercrane delete %s --forget-unreachable --yes), then delete any resource left at the provider yourself", cause, name, name)
 }
 
+// recordsOnlyDetailsKey marks, in a replica's provider details, that a
+// delete removed it from InferCrane's records only.
+const recordsOnlyDetailsKey = "records_only_delete"
+
+// withRecordsOnlyMark adds the records-only mark, with the replica's
+// endpoint (which deletion clears), to its provider details.
+func withRecordsOnlyMark(details, endpoint string) (string, error) {
+	fields := map[string]any{}
+	if strings.TrimSpace(details) != "" {
+		if err := json.Unmarshal([]byte(details), &fields); err != nil {
+			return "", fmt.Errorf("replica provider details are not a JSON object: %w", err)
+		}
+	}
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	fields[recordsOnlyDetailsKey] = map[string]any{"endpoint": endpoint, "provider_touched": false}
+	encoded, err := json.Marshal(fields)
+	return string(encoded), err
+}
+
+// recordsOnlyMark reports whether a replica was removed from the records
+// only, and the endpoint it had then.
+func recordsOnlyMark(details string) (string, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(details), &fields) != nil {
+		return "", false
+	}
+	raw, ok := fields[recordsOnlyDetailsKey]
+	if !ok {
+		return "", false
+	}
+	var mark struct {
+		Endpoint string `json:"endpoint"`
+	}
+	_ = json.Unmarshal(raw, &mark)
+	return mark.Endpoint, true
+}
+
 // forgottenResult is the delete result when some replicas were removed from
 // InferCrane's records only.
 func forgottenResult(replicas int, forgotten []ForgottenReplica) string {
@@ -765,7 +804,11 @@ func CloudHandlersWithBackendsAndDrain(store CloudStore, backends ReplicaBackend
 		if connectionErr != nil {
 			return "", operations.Retryable("compute_connection_lookup_failed", connectionErr)
 		}
-		var forgotten []ForgottenReplica
+		// A replica removed from the records only keeps a mark in its
+		// provider details, so a later attempt of this delete (after a
+		// pending provider delete, a transient error, or a lost lease) still
+		// reports it and still removes its target.
+		forgottenNow := map[string]string{}
 		for _, replica := range replicas {
 			if replica.LifecycleState == "deleted" {
 				continue
@@ -775,10 +818,22 @@ func CloudHandlersWithBackendsAndDrain(store CloudStore, backends ReplicaBackend
 				if !request.ForgetUnreachable {
 					return "", operations.Permanent("provider_backend_unavailable", unreachableProviderError(request.Name, backendErr))
 				}
+				if replica.Provider == "" {
+					// Without a recorded provider name the replica may be on a
+					// provider that is registered here; which one is ambiguous.
+					return "", operations.Permanent("provider_backend_ambiguous", fmt.Errorf("replica %d of %s has no recorded provider, so InferCrane cannot tell whether a replica backend registered here reaches it. It was not removed from InferCrane's records, and nothing at any provider was touched", replica.Ordinal, request.Name))
+				}
+				details, markErr := withRecordsOnlyMark(replica.ProviderDetails, replica.Endpoint)
+				if markErr != nil {
+					return "", operations.Permanent("replica_details_invalid", markErr)
+				}
+				if err = store.ObserveReplica(ctx, replica.ID, "deleting", replica.Endpoint, replica.Health, details, time.Now()); err != nil {
+					return "", classify("replica_delete_persist_failed", err)
+				}
 				if err = store.MarkReplicaDeleted(ctx, replica.ID); err != nil {
 					return "", classify("replica_delete_persist_failed", err)
 				}
-				forgotten = append(forgotten, ForgottenReplica{Ordinal: replica.Ordinal, Provider: replica.Provider, ProviderResourceID: replica.ProviderResourceID, ExternalKey: replica.ExternalKey})
+				forgottenNow[replica.ID] = replica.Endpoint
 				continue
 			}
 			provider, _, _, backendErr := replicaBackend.resolveProvider(ctx, request.TenantID, connectionID, request.DeploymentID)
@@ -807,19 +862,30 @@ func CloudHandlersWithBackendsAndDrain(store CloudStore, backends ReplicaBackend
 		if err = store.DeleteDeploymentForTenant(ctx, request.TenantID, request.Name); err != nil {
 			return "", classify("deployment_delete_failed", err)
 		}
+		var forgotten []ForgottenReplica
 		for _, replica := range replicas {
-			if replica.Endpoint != "" {
-				// A forgotten replica's target was registered under its
-				// recorded provider name; there is no backend to ask.
-				targetProvider := replica.Provider
-				if replicaBackend, backendErr := backends.ForProvider(replica.Provider); backendErr == nil {
-					targetProvider = replicaBackend.Name
-				} else if !request.ForgetUnreachable {
-					return "", operations.Permanent("provider_backend_unavailable", unreachableProviderError(request.Name, backendErr))
-				}
-				if err = store.DeleteProvisionedTargetByURL(ctx, request.TenantID, replica.Endpoint, targetProvider); err != nil && !errors.Is(err, domain.ErrNotFound) {
-					return "", classify("target_delete_failed", err)
-				}
+			endpoint, wasForgotten := forgottenNow[replica.ID]
+			if !wasForgotten {
+				endpoint, wasForgotten = recordsOnlyMark(replica.ProviderDetails)
+			}
+			if wasForgotten {
+				forgotten = append(forgotten, ForgottenReplica{Ordinal: replica.Ordinal, Provider: replica.Provider, ProviderResourceID: replica.ProviderResourceID, ExternalKey: replica.ExternalKey})
+			} else {
+				endpoint = replica.Endpoint
+			}
+			if endpoint == "" {
+				continue
+			}
+			// A forgotten replica's target was registered under its recorded
+			// provider name; there is no backend to ask.
+			targetProvider := replica.Provider
+			if replicaBackend, backendErr := backends.ForProvider(replica.Provider); backendErr == nil {
+				targetProvider = replicaBackend.Name
+			} else if !wasForgotten {
+				return "", operations.Permanent("provider_backend_unavailable", unreachableProviderError(request.Name, backendErr))
+			}
+			if err = store.DeleteProvisionedTargetByURL(ctx, request.TenantID, endpoint, targetProvider); err != nil && !errors.Is(err, domain.ErrNotFound) {
+				return "", classify("target_delete_failed", err)
 			}
 		}
 		message := "Provider resources deleted"

@@ -176,6 +176,13 @@ the operation result lists them under `records_only`. Check the provider and del
 there yourself. Replicas on a provider that does have a backend here are still deleted at the
 provider and verified absent. The API form is `DELETE /api/v1/deployments/{name}?forget_unreachable=true`.
 
+The list survives retries: if the delete waits on another provider or its worker restarts, the
+finished operation still lists every replica it removed from the records only. Two cases are
+refused, with nothing changed: a replica with no recorded provider (created before InferCrane
+recorded provider identity), because it may be on a provider registered here
+(`provider_backend_ambiguous`); and a serverless deployment, whose cleanup always runs through its
+serverless backend (HTTP 400).
+
 ## Deploy a deleted name again
 
 Once a delete, or the cleanup after a cancelled first deploy, has finished, the same name can be

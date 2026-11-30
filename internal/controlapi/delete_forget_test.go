@@ -21,6 +21,9 @@ type stalledDeleteStore struct {
 	stalledErr  error
 	lookupKinds []string
 	resubmitted domain.Operation
+	// replayed is the operation an earlier request with the same
+	// Idempotency-Key created.
+	replayed domain.Operation
 }
 
 func (s *stalledDeleteStore) ResolveForTenant(context.Context, string, string) (domain.ResolvedDeployment, error) {
@@ -33,6 +36,9 @@ func (s *stalledDeleteStore) StalledDeploymentDeleteForTenant(_ context.Context,
 }
 
 func (s *stalledDeleteStore) ResubmitDeploymentDelete(_ context.Context, _, name, _ string, operation domain.Operation) (store.DeploymentDeletion, error) {
+	if s.replayed.ID != "" {
+		return store.DeploymentDeletion{Operation: s.replayed}, nil
+	}
 	operation.ID, operation.Status, operation.ResourceName = "retry-1", "pending", name
 	s.resubmitted = operation
 	return store.DeploymentDeletion{Operation: operation, Created: true}, nil
@@ -101,5 +107,35 @@ func TestDeleteOfAnUnknownDeploymentIsStillNotFound(t *testing.T) {
 	stalled := &stalledDeleteStore{fakeStore: &fakeStore{}, stalledErr: domain.ErrNotFound}
 	if response := deleteDeploymentAt(t, stalled, "/api/v1/deployments/qwen"); response.Code != http.StatusNotFound || stalled.resubmitted.Kind != "" {
 		t.Fatalf("response=%d %s", response.Code, response.Body.String())
+	}
+}
+
+// Replaying the Idempotency-Key of the delete that failed returns that
+// operation as it is, not a retry that never happened.
+func TestReplayedKeyOfTheFailedDeleteIsNotReportedAsARetry(t *testing.T) {
+	stalled := &stalledDeleteStore{fakeStore: &fakeStore{}, stalled: store.StalledDeploymentDelete{DeploymentID: "deployment-7", Kind: workflows.DeleteKind}, replayed: domain.Operation{ID: "failed-1", Kind: workflows.DeleteKind, Status: "failed", ErrorCode: "provider_backend_unavailable"}}
+	response := deleteDeploymentAt(t, stalled, "/api/v1/deployments/qwen")
+	var body map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	operation, _ := body["operation"].(map[string]any)
+	if response.Code != http.StatusAccepted || body["created"] != false || body["retried_stalled_delete"] != nil || operation["id"] != "failed-1" || operation["status"] != "failed" {
+		t.Fatalf("response=%d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestForgetUnreachableIsRefusedForServerlessDeletes(t *testing.T) {
+	stalled := &stalledDeleteStore{fakeStore: &fakeStore{}, stalled: store.StalledDeploymentDelete{DeploymentID: "deployment-7", Kind: workflows.ServerlessDeleteKind}}
+	if response := deleteDeploymentAt(t, stalled, "/api/v1/deployments/qwen?forget_unreachable=true"); response.Code != http.StatusBadRequest || stalled.resubmitted.Kind != "" {
+		t.Fatalf("stalled serverless: response=%d %s", response.Code, response.Body.String())
+	}
+	if response := deleteDeploymentAt(t, stalled, "/api/v1/deployments/qwen"); response.Code != http.StatusAccepted || stalled.resubmitted.Kind != workflows.ServerlessDeleteKind {
+		t.Fatalf("stalled serverless retry without the flag: response=%d %s", response.Code, response.Body.String())
+	}
+	cancelled := domain.Operation{ID: "deploy-1", Kind: workflows.ServerlessConvergeKind, Status: "cancelled"}
+	fake := &fakeStore{created: true, deleteCancelled: &cancelled, activeOperation: domain.Operation{ID: "deploy-1", Kind: workflows.ServerlessConvergeKind, Status: "waiting"}}
+	if response := deleteDeploymentAt(t, fake, "/api/v1/deployments/qwen?forget_unreachable=true"); response.Code != http.StatusBadRequest || fake.operation.ID != "" {
+		t.Fatalf("serverless: response=%d %s operation=%#v", response.Code, response.Body.String(), fake.operation)
 	}
 }
