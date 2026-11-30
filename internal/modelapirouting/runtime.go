@@ -74,7 +74,7 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 		return
 	}
 	var strictAdapter supplieradapter.Adapter
-	var strictRequest supplieradapter.Request
+	var strict strictRequest
 	if candidate.Adapter != "" {
 		var exists bool
 		strictAdapter, exists = rt.Adapters.Lookup(candidate.Adapter)
@@ -82,9 +82,9 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 			writeError(w, http.StatusServiceUnavailable, "Inference upstream is unavailable", "server_error")
 			return
 		}
-		strictRequest, err = normalizeStrictRequest(request)
+		strict, err = normalizeStrictRequest(request)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "Request is outside the qualified model contract", "invalid_request_error")
+			writeStrictRefusal(w, request, err)
 			return
 		}
 	}
@@ -115,7 +115,7 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 		return
 	}
 	if strictAdapter != nil {
-		rt.serveStrictCandidate(w, r, request, lease, *candidate, reservation, strictAdapter, strictRequest, now)
+		rt.serveStrictCandidate(w, r, request, lease, *candidate, reservation, strictAdapter, strict, now)
 		return
 	}
 
@@ -546,11 +546,19 @@ func writeError(w http.ResponseWriter, status int, message, errorType string) {
 
 // writeCodedError writes an OpenAI-style error; an empty code is null.
 func writeCodedError(w http.ResponseWriter, status int, message, errorType, code string) {
-	var codeValue any
-	if code != "" {
-		codeValue = code
+	writeOpenAIError(w, status, message, errorType, code, "")
+}
+
+// writeOpenAIError writes an OpenAI-style error; an empty code or param is
+// null. param names the request field the error is about.
+func writeOpenAIError(w http.ResponseWriter, status int, message, errorType, code, param string) {
+	nullable := func(value string) any {
+		if value == "" {
+			return nil
+		}
+		return value
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": message, "type": errorType, "param": nil, "code": codeValue}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": message, "type": errorType, "param": nullable(param), "code": nullable(code)}})
 }

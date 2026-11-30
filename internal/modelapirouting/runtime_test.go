@@ -182,8 +182,8 @@ func TestNormalizeStrictRequestAppliesPortableOutputBoundWhenOmitted(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if normalized.MaxOutputTokens == nil || *normalized.MaxOutputTokens != strictDefaultMaxOutputTokens {
-		t.Fatalf("max output tokens=%v, want %d", normalized.MaxOutputTokens, strictDefaultMaxOutputTokens)
+	if normalized.adapter.MaxOutputTokens == nil || *normalized.adapter.MaxOutputTokens != strictDefaultMaxOutputTokens {
+		t.Fatalf("max output tokens=%v, want %d", normalized.adapter.MaxOutputTokens, strictDefaultMaxOutputTokens)
 	}
 }
 
@@ -195,8 +195,8 @@ func TestNormalizeStrictRequestPreservesExplicitOutputBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if normalized.MaxOutputTokens == nil || *normalized.MaxOutputTokens != 37 {
-		t.Fatalf("max output tokens=%v, want 37", normalized.MaxOutputTokens)
+	if normalized.adapter.MaxOutputTokens == nil || *normalized.adapter.MaxOutputTokens != 37 {
+		t.Fatalf("max output tokens=%v, want 37", normalized.adapter.MaxOutputTokens)
 	}
 }
 
