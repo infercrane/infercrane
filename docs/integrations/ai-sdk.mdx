@@ -1,6 +1,6 @@
 ---
 title: Vercel AI SDK
-description: Use InferCrane model APIs with generateText, streamText, tools, and structured output.
+description: Use InferCrane model APIs and your own endpoints with generateText and streamText.
 ---
 
 The Vercel AI SDK's OpenAI-compatible provider connects directly to an InferCrane Model API,
@@ -32,7 +32,7 @@ const infercrane = createOpenAICompatible({
 });
 
 const result = streamText({
-  model: infercrane('qwen3.8-27b'),
+  model: infercrane('glm-5.3-flash'),
   prompt: 'Explain prefix caching in three sentences.',
 });
 
@@ -43,6 +43,13 @@ for await (const text of result.textStream) {
 
 `includeUsage` requests final token usage for streaming calls so applications can reconcile usage
 with InferCrane receipts.
+
+`glm-5.3-flash` is a hosted model; take the ID from the model's page in the dashboard or from
+`GET /v1/models`. Hosted models answer text chat: a call that sends `tools` or asks for structured
+output is refused with `400 Bad Request`, for example
+`Field 'tools' is not supported for glm-5.3-flash`. See the
+[request fields](/model-apis#request-fields). On an endpoint you deploy yourself, tools and
+structured output depend on the model and engine behind it.
 
 ## Connect a private endpoint
 
