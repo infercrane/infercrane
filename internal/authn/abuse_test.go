@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/pem"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -73,7 +74,7 @@ func TestChainKeepsDecisiveRefusals(t *testing.T) {
 
 func TestProvisionLimiterBoundsNewWorkspacesGloballyAndPerUser(t *testing.T) {
 	now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
-	limiter := &ProvisionLimiter{PerMinute: 2, PerUserPerHour: 2}
+	limiter := &ProvisionLimiter{PerMinute: 2, Burst: 6, PerUserPerHour: 2}
 	if !limiter.Allow("user-a", "org-1", now) || !limiter.Allow("user-a", "org-1", now) {
 		t.Fatal("repeated first-load attempts for one organization were refused")
 	}
@@ -83,7 +84,7 @@ func TestProvisionLimiterBoundsNewWorkspacesGloballyAndPerUser(t *testing.T) {
 	if limiter.Allow("user-a", "org-3", now) {
 		t.Fatal("third organization in an hour was allowed for one user")
 	}
-	// Global capacity is three minutes' worth: org-1, org-2 used two of six.
+	// Global burst is six: org-1 and org-2 used two.
 	for index, user := range []string{"b", "c", "d", "e"} {
 		if !limiter.Allow(user, "org-"+user, now) {
 			t.Fatalf("user %d refused within the global burst", index)
@@ -126,5 +127,32 @@ func TestClerkAuthenticatorRefusesProvisioningOverTheLimit(t *testing.T) {
 	resolver.provisioned = false
 	if _, err = authenticator.AuthenticatePrincipal(context.Background(), token("org_two")); !errors.Is(err, domain.ErrRateLimited) || resolver.provisioned {
 		t.Fatalf("second workspace err=%v provisioned=%t", err, resolver.provisioned)
+	}
+}
+
+func TestProvisionLimiterDefaultsLeaveRoomForALaunchSpike(t *testing.T) {
+	now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	limiter := &ProvisionLimiter{}
+	for index := 0; index < DefaultProvisionsBurst; index++ {
+		user := "user-" + strconv.Itoa(index)
+		if !limiter.Allow(user, "org-"+user, now) {
+			t.Fatalf("sign-up %d of a %d burst refused", index+1, DefaultProvisionsBurst)
+		}
+	}
+	if limiter.Allow("one-more", "org-one-more", now) {
+		t.Fatal("burst exceeded")
+	}
+	if !limiter.Allow("one-more", "org-one-more", now.Add(time.Second)) {
+		t.Fatal("120 a minute is two a second; one second later a sign-up must pass")
+	}
+	configured := &ProvisionLimiter{PerMinute: 10}
+	for index := 0; index < 25; index++ {
+		user := "c-" + strconv.Itoa(index)
+		if !configured.Allow(user, "org-"+user, now) {
+			t.Fatalf("configured rate 10 should allow a burst of 25, refused at %d", index+1)
+		}
+	}
+	if configured.Allow("c-over", "org-c-over", now) {
+		t.Fatal("configured burst exceeded")
 	}
 }

@@ -7868,7 +7868,7 @@ func (a API) auth(action authz.Action, next http.HandlerFunc) http.HandlerFunc {
 			}
 			if errors.Is(err, domain.ErrRateLimited) {
 				w.Header().Set("Retry-After", "60")
-				writeError(w, http.StatusTooManyRequests, "signup_rate_limited", "too many new workspaces are being created right now; try again in a minute")
+				writeError(w, http.StatusTooManyRequests, "signup_rate_limited", "Many people are signing up right now, so your workspace could not be created yet. Your sign-in worked; reload the page in a minute.")
 				return
 			}
 			if err == nil {

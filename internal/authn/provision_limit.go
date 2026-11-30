@@ -6,11 +6,12 @@ import (
 	"time"
 )
 
-// Default limits on creating workspaces from new hosted sign-ins. A normal
-// launch day peaks at a few sign-ups a minute; these bound a bot wave without
-// touching that.
+// Default limits on creating workspaces from new hosted sign-ins. They leave
+// room for a launch-day spike from a front-page listing and still bound a bot
+// wave to a few thousand workspaces an hour.
 const (
-	DefaultProvisionsPerMinute      = 20
+	DefaultProvisionsPerMinute      = 120
+	DefaultProvisionsBurst          = 300
 	DefaultProvisionsPerUserPerHour = 5
 )
 
@@ -20,7 +21,11 @@ const (
 // throttle everyone together. Repeated attempts for the same organization
 // within ten minutes (a first page load makes several) count once.
 type ProvisionLimiter struct {
-	PerMinute      int
+	PerMinute int
+	// Burst is how many new workspaces may be created at once before the
+	// per-minute rate applies. Zero means DefaultProvisionsBurst with the
+	// default rate, or two and a half minutes' worth of a configured rate.
+	Burst          int
 	PerUserPerHour int
 
 	mu       sync.Mutex
@@ -72,9 +77,15 @@ func (l *ProvisionLimiter) Allow(user, organization string, now time.Time) bool 
 	if l == nil {
 		return true
 	}
-	perMinute, perUser := l.PerMinute, l.PerUserPerHour
+	perMinute, burst, perUser := l.PerMinute, l.Burst, l.PerUserPerHour
 	if perMinute <= 0 {
 		perMinute = DefaultProvisionsPerMinute
+	}
+	if burst <= 0 {
+		burst = perMinute * 5 / 2
+		if l.PerMinute <= 0 {
+			burst = DefaultProvisionsBurst
+		}
 	}
 	if perUser <= 0 {
 		perUser = DefaultProvisionsPerUserPerHour
@@ -97,7 +108,7 @@ func (l *ProvisionLimiter) Allow(user, organization string, now time.Time) bool 
 	}
 	// Check both before taking from either, so a refusal costs nothing.
 	globalProbe, userProbe := l.global, *userBucket
-	if !globalProbe.take(now, float64(perMinute)*3, float64(perMinute)/60) || !userProbe.take(now, float64(perUser), float64(perUser)/3600) {
+	if !globalProbe.take(now, float64(burst), float64(perMinute)/60) || !userProbe.take(now, float64(perUser), float64(perUser)/3600) {
 		return false
 	}
 	l.global, *userBucket = globalProbe, userProbe

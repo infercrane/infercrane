@@ -145,11 +145,13 @@ Each variable is optional; `0` or unset means the default.
 | --- | --- | --- |
 | `INFERCRANE_HOSTED_MODEL_API_REQUESTS_PER_MINUTE` | `300` | Hosted Model API requests per workspace per minute. Bursts of a fifth of that pass at once |
 | `INFERCRANE_HOSTED_MODEL_API_CONCURRENT_REQUESTS` | `32` | Hosted Model API requests one workspace may have running. A caller that hangs up frees its slot at once |
-| `INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE` | `20` | New workspaces created by first sign-ins, across everyone; bursts of three minutes' worth pass |
+| `INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE` | `120` | New workspaces created by first sign-ins, across everyone |
+| `INFERCRANE_HOSTED_SIGNUP_BURST` | `300` | New workspaces that may be created at once before that rate applies. Unset with a configured rate: two and a half minutes' worth |
 | `INFERCRANE_HOSTED_SIGNUPS_PER_USER_PER_HOUR` | `5` | New workspaces one signed-in Clerk user can create per hour |
 
 A request over a workspace limit answers `429` with code `rate_limit_exceeded` and `Retry-After`. A
-sign-in over the sign-up limit answers `429 signup_rate_limited`; existing workspaces are not
+sign-in over the sign-up limit answers `429 signup_rate_limited` with a message the person can read
+("Many people are signing up right now … reload the page in a minute"); existing workspaces are not
 affected. The sign-up limit is global and per user, not per IP, because the control plane sees only
 the dashboard server's address.
 

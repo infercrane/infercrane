@@ -4815,7 +4815,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		if hostedErr != nil {
 			return fmt.Errorf("configure hosted authentication: %w", hostedErr)
 		}
-		hosted.ProvisionLimiter = &authn.ProvisionLimiter{PerMinute: cfg.HostedSignupsPerMinute, PerUserPerHour: cfg.HostedSignupsPerUserPerHour}
+		hosted.ProvisionLimiter = &authn.ProvisionLimiter{PerMinute: cfg.HostedSignupsPerMinute, Burst: cfg.HostedSignupBurst, PerUserPerHour: cfg.HostedSignupsPerUserPerHour}
 		controlAuthenticator.Authenticators = append(controlAuthenticator.Authenticators, hosted)
 	}
 	requestQuotas := requestquota.New(s)

@@ -979,8 +979,9 @@ func TestHostedAbuseLimitsDefaultToZeroAndAreBounded(t *testing.T) {
 	t.Setenv("INFERCRANE_HOSTED_MODEL_API_REQUESTS_PER_MINUTE", "600")
 	t.Setenv("INFERCRANE_HOSTED_MODEL_API_CONCURRENT_REQUESTS", "64")
 	t.Setenv("INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE", "40")
+	t.Setenv("INFERCRANE_HOSTED_SIGNUP_BURST", "100")
 	t.Setenv("INFERCRANE_HOSTED_SIGNUPS_PER_USER_PER_HOUR", "10")
-	if config, err = Load(); err != nil || config.HostedModelAPIRequestsPerMinute != 600 || config.HostedModelAPIConcurrentRequests != 64 || config.HostedSignupsPerMinute != 40 || config.HostedSignupsPerUserPerHour != 10 {
+	if config, err = Load(); err != nil || config.HostedModelAPIRequestsPerMinute != 600 || config.HostedModelAPIConcurrentRequests != 64 || config.HostedSignupsPerMinute != 40 || config.HostedSignupBurst != 100 || config.HostedSignupsPerUserPerHour != 10 {
 		t.Fatalf("configured=%+v err=%v", config, err)
 	}
 	t.Setenv("INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE", "-1")

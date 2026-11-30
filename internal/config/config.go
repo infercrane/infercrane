@@ -35,7 +35,7 @@ type Config struct {
 	ModelAPICatalogFile, ModelAPIOperatorTenantID, OpenRouterProviderCatalogFile                                       string
 	// Hosted abuse limits, in memory. Zero values mean the package defaults.
 	HostedModelAPIRequestsPerMinute, HostedModelAPIConcurrentRequests                                                     int
-	HostedSignupsPerMinute, HostedSignupsPerUserPerHour                                                                   int
+	HostedSignupsPerMinute, HostedSignupBurst, HostedSignupsPerUserPerHour                                                int
 	HostedModelAPIEndpoints, OpenRouterModelAliases                                                                       map[string]string
 	BrezelSandboxURL, BrezelSandboxTokenFile, BrezelSandboxProjectID, BrezelSandboxTenantID, BrezelSandboxDefaultTemplate string
 	AcceleratorWorkerURL, AcceleratorWorkerTokenFile, BrezelOptimizationEnvironment                                       string
@@ -616,11 +616,12 @@ func load(requireAPIKey bool) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	var hostedRequestsPerMinute, hostedConcurrent, hostedSignupsPerMinute, hostedSignupsPerUser int
+	var hostedRequestsPerMinute, hostedConcurrent, hostedSignupsPerMinute, hostedSignupBurst, hostedSignupsPerUser int
 	for key, target := range map[string]*int{
 		"INFERCRANE_HOSTED_MODEL_API_REQUESTS_PER_MINUTE": &hostedRequestsPerMinute,
 		"INFERCRANE_HOSTED_MODEL_API_CONCURRENT_REQUESTS": &hostedConcurrent,
 		"INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE":            &hostedSignupsPerMinute,
+		"INFERCRANE_HOSTED_SIGNUP_BURST":                  &hostedSignupBurst,
 		"INFERCRANE_HOSTED_SIGNUPS_PER_USER_PER_HOUR":     &hostedSignupsPerUser,
 	} {
 		value, limitErr := envInt(key, 0)
@@ -661,6 +662,7 @@ func load(requireAPIKey bool) (Config, error) {
 		HostedModelAPIRequestsPerMinute:     hostedRequestsPerMinute,
 		HostedModelAPIConcurrentRequests:    hostedConcurrent,
 		HostedSignupsPerMinute:              hostedSignupsPerMinute,
+		HostedSignupBurst:                   hostedSignupBurst,
 		HostedSignupsPerUserPerHour:         hostedSignupsPerUser,
 		StripeSecretKey:                     env("INFERCRANE_STRIPE_SECRET_KEY", ""),
 		StripeWebhookSecret:                 env("INFERCRANE_STRIPE_WEBHOOK_SECRET", ""),
