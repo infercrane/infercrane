@@ -124,6 +124,10 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 			return
 		}
 		defer release()
+		// A caller that hangs up frees its slot at once; the supplier answer
+		// may still be drained to settle the request.
+		stopWatch := context.AfterFunc(r.Context(), release)
+		defer stopWatch()
 	}
 
 	now := time.Now
@@ -208,6 +212,8 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 		_, _ = rt.Billing.Settle(settlementContext, request.TenantID, reservation.ID, Usage{})
 		cancel()
 		rt.releaseUndelivered(request, reservation.ID, openAICompatibleAdapter, err)
+		code, _ := failureIdentity(err)
+		rt.Telemetry.supplierError(code)
 		if rt.Logger != nil {
 			rt.Logger.Warn("hosted model API supplier call failed before a response", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservation.ID, "error", err)
 		}
@@ -230,6 +236,7 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 		}
 		// An error status carries no model output, so the caller owes nothing.
 		rt.releaseUndelivered(request, reservation.ID, openAICompatibleAdapter, fmt.Errorf("supplier answered HTTP %d", response.StatusCode))
+		rt.Telemetry.supplierError("http_error")
 		if rt.Logger != nil {
 			rt.Logger.Warn("hosted model API supplier refused the request", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservation.ID, "status", response.StatusCode)
 		}
@@ -259,8 +266,21 @@ func (rt *Runtime) refuse(request ProxyRequest, reason string, attributes ...any
 	if rt.Logger == nil || !rt.Telemetry.shouldLog("refusal:"+request.TenantID+":"+reason, rt.currentTime()) {
 		return
 	}
-	fields := append([]any{"reason", reason, "workspace", request.TenantID, "request_id", request.RequestID, "model", request.publicModelID()}, attributes...)
+	for index := 1; index < len(attributes); index += 2 {
+		if text, ok := attributes[index].(string); ok {
+			attributes[index] = boundedLogValue(text)
+		}
+	}
+	fields := append([]any{"reason", reason, "workspace", request.TenantID, "request_id", boundedLogValue(request.RequestID), "model", boundedLogValue(request.publicModelID())}, attributes...)
 	rt.Logger.Info("hosted model API request refused", fields...)
+}
+
+// boundedLogValue keeps caller-chosen strings in logs short.
+func boundedLogValue(value string) string {
+	if len(value) > 64 {
+		return value[:64] + "…"
+	}
+	return value
 }
 
 // openAICompatibleAdapter names the pass-through path in hold evidence.

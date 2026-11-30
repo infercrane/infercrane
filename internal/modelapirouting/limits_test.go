@@ -168,3 +168,52 @@ func TestHostedSupplierErrorsAndHoldOutcomesAreCounted(t *testing.T) {
 		t.Fatalf("metrics=%s", metrics.String())
 	}
 }
+
+func TestCallerHangUpFreesTheWorkspaceSlotDuringTheDrain(t *testing.T) {
+	stalled, sent := make(chan struct{}), make(chan struct{})
+	defer close(stalled)
+	runtime := zaiStrictRuntimeFixture(t, &billingFake{}, routingRoundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		close(sent)
+		reader, writer := io.Pipe()
+		go func() {
+			_, _ = io.WriteString(writer, "data: {\"id\":\"r\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"},\"finish_reason\":null}]}\n\n")
+			select {
+			case <-stalled:
+			case <-request.Context().Done():
+			}
+			_ = writer.CloseWithError(io.ErrUnexpectedEOF)
+		}()
+		return zaiResponse(request, http.StatusOK, "text/event-stream", reader), nil
+	}))
+	limiter := &WorkspaceLimiter{RequestsPerMinute: 6000, MaxConcurrent: 1}
+	runtime.Limiter = limiter
+	runtime.ClientGoneDrain = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx), holdRequest(t, true))
+	}()
+	<-sent
+	if _, _, reason, ok := limiter.Acquire("customer", time.Now()); ok || reason != LimitReasonConcurrency {
+		t.Fatalf("slot was free while the first request ran: reason=%q", reason)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	cancel()
+	for {
+		release, _, _, ok := limiter.Acquire("customer", time.Now())
+		if ok {
+			release()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("slot stayed taken after the caller hung up")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-done:
+		t.Fatal("handler returned before the drain; the test no longer covers the drain")
+	default:
+	}
+}

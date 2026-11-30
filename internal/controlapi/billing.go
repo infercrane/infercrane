@@ -327,7 +327,8 @@ func (a API) releaseManagedUsage(w http.ResponseWriter, r *http.Request) {
 var stripeWebhookFailures = struct {
 	sync.Mutex
 	byReason map[string]uint64
-}{byReason: map[string]uint64{}}
+	loggedAt map[string]time.Time
+}{byReason: map[string]uint64{}, loggedAt: map[string]time.Time{}}
 
 // stripeWebhookParseFailure classifies a webhook that failed verification or
 // decoding. The classes match the messages in managedbilling.
@@ -344,8 +345,16 @@ func stripeWebhookParseFailure(err error) string {
 }
 
 func stripeWebhookFailed(reason, eventID, eventType string, err error) {
+	// The endpoint is public, so unverified deliveries log once a minute per
+	// reason; verified events with an ID always log.
 	stripeWebhookFailures.Lock()
 	stripeWebhookFailures.byReason[reason]++
+	now := time.Now()
+	if eventID == "" && now.Sub(stripeWebhookFailures.loggedAt[reason]) < time.Minute {
+		stripeWebhookFailures.Unlock()
+		return
+	}
+	stripeWebhookFailures.loggedAt[reason] = now
 	stripeWebhookFailures.Unlock()
 	attributes := []any{"reason", reason, "event_id", eventID, "event_type", eventType}
 	if err != nil {

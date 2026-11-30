@@ -28,6 +28,22 @@ type ProvisionLimiter struct {
 	users    map[string]*tokenBucket
 	admitted map[string]time.Time
 	sweptAt  time.Time
+	loggedAt time.Time
+}
+
+// shouldLogRefusal allows one refusal log line a minute, so a wave of
+// refused sign-ins cannot flood the log.
+func (l *ProvisionLimiter) shouldLogRefusal(now time.Time) bool {
+	if l == nil {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now.Sub(l.loggedAt) < time.Minute {
+		return false
+	}
+	l.loggedAt = now
+	return true
 }
 
 type tokenBucket struct {

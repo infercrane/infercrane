@@ -139,8 +139,10 @@ func (a *ClerkAuthenticator) AuthenticatePrincipal(ctx context.Context, token st
 	if err == nil || !a.autoProvision || !errors.Is(err, domain.ErrNotFound) {
 		return principal, err
 	}
-	if !a.ProvisionLimiter.Allow(claims.Subject, organizationID, time.Now()) {
-		slog.Default().Warn("hosted sign-in refused: new workspace limit reached", "external_user", claims.Subject, "external_organization", organizationID)
+	if now := time.Now(); !a.ProvisionLimiter.Allow(claims.Subject, organizationID, now) {
+		if a.ProvisionLimiter.shouldLogRefusal(now) {
+			slog.Default().Warn("hosted sign-in refused: new workspace limit reached", "external_user", claims.Subject, "external_organization", organizationID)
+		}
 		return domain.Principal{}, domain.ErrRateLimited
 	}
 	provisioner := a.Resolver.(ExternalPrincipalProvisioner)

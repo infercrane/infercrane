@@ -3,6 +3,7 @@ package authn
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -60,12 +61,19 @@ func (s *Suspensions) Run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	failing := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			_ = s.Refresh(ctx)
+			err := s.Refresh(ctx)
+			if err != nil && !failing && ctx.Err() == nil {
+				slog.Default().Error("workspace suspensions could not be refreshed; keeping the last snapshot", "error", err)
+			} else if err == nil && failing {
+				slog.Default().Info("workspace suspensions refreshed again")
+			}
+			failing = err != nil
 		}
 	}
 }

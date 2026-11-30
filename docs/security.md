@@ -184,7 +184,8 @@ The bootstrap administrator can suspend a workspace that abuses the service
 PostgreSQL and loaded into an in-memory snapshot within a second, so the inference path checks it
 without a database read. While it lasts, every API key and dashboard session of the workspace is
 refused with `403 workspace_suspended`, the Workbench included; an InferCrane agent key of the
-workspace is refused as unauthenticated (`401`). Suspending and
+workspace is refused as unauthenticated (`401`). Suspension blocks new calls; deployments and
+sandboxes the workspace already runs keep running until deleted. Suspending and
 lifting are audited in the workspace. The operator's own workspace cannot be suspended.
 `docs/production.md` lists the commands and the hosted rate limits.
 
