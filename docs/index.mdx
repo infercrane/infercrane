@@ -43,7 +43,8 @@ and every change to the model, engine or settings has to be shown safe before yo
   </Card>
 </CardGroup>
 
-Planned: describe the workload, targets and budget in a guided form and get a starting setup.
+New to open models? [Start from your workload](/start): describe your traffic, latency target and
+budget, and get a starting setup that names the source of every number.
 
 ## Optimize
 
@@ -151,7 +152,7 @@ results.
 | The publisher's documented speculation setting served **32.1% more output** on Qwen3.8-27B FP8 at 32 requests at once on one H100, and **33.1% more** on two fresh servers; p95 time to first token was 31.4% worse on the fresh servers. ([receipt](/testing/qwen38-27b-fp8-h100-campaign-2026-11-23)) | Measured; proposed, not activated |
 | FP8 weights with an FP8 KV cache served **62% to 159% more output** on Qwen3-8B on an NVIDIA L4, but lost 1.10 points on 1,000 graded tasks, so the change was **refused**. ([receipt](/testing/qwen3-8b-fp8-l4-confirmation-2026-11-26); [published FP8 checkpoints](/testing/qwen3-8b-fp8-checkpoints-l4-2026-11-26)) | Refused |
 | Qwen3-4B passed the migration Proof against Qwen3-8B on 500 GSM8K items, on NVIDIA L4. Answer quality only: speed and cost were not compared. ([receipt](/testing/qwen3-8b-to-4b-migration-l4-2026-11-29)) | Passed, one task set |
-| A September screen measured **1.72×** from one speculation setting on synthetic prompts. Re-run on real text with three fresh servers per setup, the same change ranged from 22% slower to 68% faster. ([receipt](/testing/qwen38-27b-fp8-h200-rerun-2026-11-23)) | **Withdrawn** and re-measured |
+| A September screen of one speculation setting on synthetic prompts is withdrawn. Re-run on real text with three fresh servers per setup, the same change ranged from 22% slower to 68% faster. ([receipt](/testing/qwen38-27b-fp8-h200-rerun-2026-11-23)) | **Withdrawn** and re-measured |
 
 The [benchmark index](/benchmarks) lists every receipt, including the dated September record.
 
