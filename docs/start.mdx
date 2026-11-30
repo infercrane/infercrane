@@ -14,11 +14,12 @@ model check. A number without a source is shown as `unknown`, with the reason.
 
 A suggested setup is a starting point. The Proof on your own traffic confirms or refuses it.
 
-Sign the CLI in first with `infercrane login`, which opens the dashboard to approve it
-([Sign in the CLI](/features/cli-login)). The same form is in the dashboard at
-[console.infercrane.com/start/workload](https://console.infercrane.com/start/workload).
+Install the CLI and sign in first. With nothing configured, `infercrane login` uses the hosted
+service, `https://api.infercrane.com`; for your own control plane, add `--url`. The same form is in
+the dashboard at [console.infercrane.com/start/workload](https://console.infercrane.com/start/workload).
 
 ```bash
+brew install infercrane/tap/infercrane
 infercrane login
 infercrane start --peak 16 --input-tokens 800 --output-tokens 300 \
   --ttft-p95-ms 1500 --budget 1500 --cloud aws --region us-east-1
