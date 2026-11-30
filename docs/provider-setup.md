@@ -188,6 +188,11 @@ the actual launch or a provider-specific read-only probe supplies evidence.
 
 ## RunPod
 
+On the hosted service, connect your own RunPod account in the dashboard under **Settings →
+Connections**: create an API key in the RunPod console under **Settings → API Keys**, paste it, and
+deploy with `--compute-connection LABEL`. [Your first open model](/first-model) walks every step.
+The rest of this section is for a control plane you run yourself.
+
 Native RunPod Pods are the qualified self-serve BYOC path. Set
 `INFERCRANE_CREDENTIAL_ENCRYPTION_KEY` and `INFERCRANE_WORKER_CREDENTIAL_KEY` to separate random
 values of at least 32 bytes on the control plane, then create a tenant connection through

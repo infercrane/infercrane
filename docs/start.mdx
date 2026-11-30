@@ -21,8 +21,11 @@ service, `https://api.infercrane.com`; for your own control plane, add `--url`.
 brew install infercrane/tap/infercrane
 infercrane login
 infercrane start --peak 16 --input-tokens 800 --output-tokens 300 \
-  --ttft-p95-ms 1500 --budget 1500 --cloud aws --region us-east-1
+  --ttft-p95-ms 1500 --budget 1500 --cloud runpod
 ```
+
+New to the words here (GPU type, engine, token)? [Your first open model](/first-model) explains
+them and walks the whole path, from an account to a first answer.
 
 Use it when you are choosing your first open model and GPU, or when you are leaving a closed API and
 want a setup to run the migration Proof with. Planning changes nothing: it starts no machine and
@@ -40,6 +43,12 @@ reserves no capacity.
 | Budget | `--budget` | Monthly budget in US dollars. Optional. |
 | Closed model today | `--closed-model` | For example `gpt-4o-mini`. See [leaving a closed API](#leaving-a-closed-api). |
 | Cloud | `--cloud`, `--region`, `--gpu` | Where you deploy, and optionally one GPU type. |
+
+On the hosted service, RunPod is the cloud you can connect yourself. For `aws`, `gcp`, or
+`kubernetes` the answer still suggests setups, but a setup whose cloud is not connected carries a
+`Needs` line, for example `Needs provider_connection: AWS workload identity is not configured`, and
+gets no deployment draft. Those clouds are set up with InferCrane's help, or on a control plane you
+run yourself.
 
 ## What you get
 
@@ -137,13 +146,20 @@ copy of your traffic and decides.
 
 ## Deploy and prove
 
-Write the suggested setup as a DeploymentSpec, then deploy it in your own account:
+Write the suggested setup as a DeploymentSpec, then deploy it in your own account. On the hosted
+service that account is a RunPod account you connected in the dashboard under **Settings →
+Connections**; name its label with `--compute-connection`:
 
 ```bash
 infercrane start qwen3-8b --gpu L4 --cloud runpod \
   --peak 16 --input-tokens 40 --output-tokens 250 --spec start.yaml
-infercrane deploy start.yaml --wait
+infercrane deploy start.yaml --compute-connection my-runpod --wait
 ```
+
+`deploy` starts a GPU that your provider bills until you delete the deployment. Without a compute
+connection, the hosted service refuses the deployment with `compute_connection_required`. On a
+control plane you run yourself, with its own provider account, `infercrane deploy start.yaml --wait`
+is enough. [Your first open model](/first-model) has every step, including the RunPod key.
 
 Then prove it on your own traffic: the [Proof report](/features/proof-report) shows what was measured,
 on fresh servers, and what was refused.
