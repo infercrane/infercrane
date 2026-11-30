@@ -44,7 +44,13 @@ type Runtime struct {
 	Adapters    *supplieradapter.Registry
 	Credentials RuntimeCredentialResolver
 	Circuit     CandidateCircuit
-	now         func() time.Time
+	// ReconcileNow, when set, asks the usage reconciler to run soon. It is
+	// called after a request records hold evidence and must not block.
+	ReconcileNow func()
+	// ClientGoneDrain bounds how long a strict supplier answer is read after
+	// the caller disconnects. Zero means DefaultClientGoneDrain.
+	ClientGoneDrain time.Duration
+	now             func() time.Time
 }
 
 func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request ProxyRequest) {
@@ -176,8 +182,9 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 		settlementContext, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		_, _ = rt.Billing.Settle(settlementContext, request.TenantID, reservation.ID, Usage{})
 		cancel()
+		rt.releaseUndelivered(request, reservation.ID, openAICompatibleAdapter, err)
 		if rt.Logger != nil {
-			rt.Logger.Error("hosted model API supplier result is ambiguous", "request_id", request.RequestID, "reservation_id", reservation.ID, "error", err)
+			rt.Logger.Warn("hosted model API supplier call failed before a response", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservation.ID, "error", err)
 		}
 		writeError(w, http.StatusServiceUnavailable, "Inference upstream is unavailable", "server_error")
 		return
@@ -195,6 +202,11 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 		cancel()
 		if settleErr != nil && rt.Logger != nil {
 			rt.Logger.Error("retain failed hosted supplier request for reconciliation", "request_id", request.RequestID, "reservation_id", reservation.ID, "error", settleErr)
+		}
+		// An error status carries no model output, so the caller owes nothing.
+		rt.releaseUndelivered(request, reservation.ID, openAICompatibleAdapter, fmt.Errorf("supplier answered HTTP %d", response.StatusCode))
+		if rt.Logger != nil {
+			rt.Logger.Warn("hosted model API supplier refused the request", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservation.ID, "status", response.StatusCode)
 		}
 		writeError(w, response.StatusCode, "Inference supplier could not serve the request", "upstream_error")
 		return
@@ -214,6 +226,9 @@ func (rt *Runtime) ServeHTTP(w http.ResponseWriter, r *http.Request, request Pro
 	// An upstream response or partial body is terminal. Never fail over after
 	// response start, even when the supplier status is retryable.
 }
+
+// openAICompatibleAdapter names the pass-through path in hold evidence.
+const openAICompatibleAdapter = "openai-compatible"
 
 func (rt *Runtime) currentTime() time.Time {
 	now := time.Now

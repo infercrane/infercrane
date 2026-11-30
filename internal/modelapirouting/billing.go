@@ -96,3 +96,25 @@ type Billing interface {
 	ReleaseUnsent(context.Context, string, string, string) error
 	RecordReconciliationEvidence(context.Context, string, string, ReconciliationEvidence) error
 }
+
+// UsageHold is a hosted reservation that still holds customer balance.
+// HasEvidence reports durable reconciliation evidence the reconciler has not
+// applied yet.
+type UsageHold struct {
+	Reservation
+	HasEvidence bool
+}
+
+const (
+	HoldActionRelease = "release"
+	HoldActionSettle  = "settle"
+)
+
+// HoldResolution is an operator's decision for one open hold. Release returns
+// the whole hold to the customer; settle charges the given token counts at the
+// reservation's pinned retail rate, never above its ceiling.
+type HoldResolution struct {
+	Action                                       string
+	Reason                                       string
+	InputTokens, CachedInputTokens, OutputTokens *int
+}

@@ -163,6 +163,14 @@ class ControlAPI:
         request_path = "/admin/model-api/entitlements"
         return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
 
+    def list_model_a_p_i_usage_holds(self) -> dict[str, Any]:
+        request_path = "/admin/model-api/usage-reservations"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def resolve_model_a_p_i_usage_hold(self, id: str, *, body: dict[str, Any]) -> dict[str, Any]:
+        request_path = f"/admin/model-api/usage-reservations/{quote(id, safe='')}/resolution"
+        return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
+
     def record_model_a_p_i_usage_reconciliation_evidence(self, id: str, *, body: dict[str, Any]) -> dict[str, Any]:
         request_path = f"/admin/model-api/usage-reservations/{quote(id, safe='')}/evidence"
         return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))

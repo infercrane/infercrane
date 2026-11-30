@@ -316,14 +316,7 @@ func (s *Store) ReleaseUnsentModelAPIUsage(ctx context.Context, tenant, reservat
 	if row.State != "reserved" || row.TransmittedAt != nil {
 		return fmt.Errorf("%w: transmitted or response-started usage must be reconciled, not released", ErrConflict)
 	}
-	stamp := modelAPIUsageMutationTime(row, time.Now())
-	if _, err = tx.ExecContext(ctx, `UPDATE managed_wallets SET reserved_microusd=reserved_microusd-?,updated_at=? WHERE tenant_id=?`, row.ReservedMicrousd, stamp, tenant); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_api_usage_reservations SET state='released',resolution=?,updated_at=? WHERE customer_tenant_id=? AND id=?`, reason, stamp, tenant, reservationID); err != nil {
-		return err
-	}
-	if err = reconcileManagedDebtTx(ctx, tx, tenant, stamp.Format(time.RFC3339Nano)); err != nil {
+	if err = releaseModelAPIUsageTx(ctx, tx, row, reason); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -352,17 +345,23 @@ func (s *Store) ConfirmNoChargeModelAPIUsage(ctx context.Context, tenant, reserv
 	if row.State != "pending_reconciliation" && row.State != "transmitted" && row.State != "response_started" {
 		return fmt.Errorf("%w: only ambiguous hosted usage can be confirmed uncharged", ErrConflict)
 	}
-	stamp := modelAPIUsageMutationTime(row, time.Now())
-	if _, err = tx.ExecContext(ctx, `UPDATE managed_wallets SET reserved_microusd=reserved_microusd-?,updated_at=? WHERE tenant_id=?`, row.ReservedMicrousd, stamp, tenant); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_api_usage_reservations SET state='released',resolution=?,updated_at=? WHERE customer_tenant_id=? AND id=?`, "supplier confirmed no charge: "+evidence, stamp, tenant, reservationID); err != nil {
-		return err
-	}
-	if err = reconcileManagedDebtTx(ctx, tx, tenant, stamp.Format(time.RFC3339Nano)); err != nil {
+	if err = releaseModelAPIUsageTx(ctx, tx, row, "released without charge: "+evidence); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// releaseModelAPIUsageTx returns one open hold to the customer's available
+// balance. The caller has locked the row and decided that no charge applies.
+func releaseModelAPIUsageTx(ctx context.Context, tx *tx, row modelapirouting.Reservation, resolution string) error {
+	stamp := modelAPIUsageMutationTime(row, time.Now())
+	if _, err := tx.ExecContext(ctx, `UPDATE managed_wallets SET reserved_microusd=reserved_microusd-?,updated_at=? WHERE tenant_id=?`, row.ReservedMicrousd, stamp, row.TenantID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE model_api_usage_reservations SET state='released',resolution=?,updated_at=? WHERE customer_tenant_id=? AND id=?`, resolution, stamp, row.TenantID, row.ID); err != nil {
+		return err
+	}
+	return reconcileManagedDebtTx(ctx, tx, row.TenantID, stamp.Format(time.RFC3339Nano))
 }
 
 func (s *Store) PendingModelAPIUsageReservations(ctx context.Context, limit int) ([]modelapirouting.Reservation, error) {
@@ -593,7 +592,9 @@ type modelAPIReservationQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-const modelAPIReservationSelect = `SELECT id,request_id,customer_tenant_id,product_id,entitlement_id,operator_tenant_id,supply_plan_id,candidate_id,offer_id,offer_version,supplier,supplier_model_id,target_binding_id,target_binding_digest,supplier_rate_id,supplier_rate_version,supplier_rate_digest,retail_rate_card_id,retail_rate_version,retail_rate_contract_digest,input_microusd_per_million,output_microusd_per_million,reserved_microusd,COALESCE(actual_microusd,0),input_tokens,cached_input_tokens,output_tokens,state,resolution,transmitted_at,response_started_at,created_at,updated_at FROM model_api_usage_reservations`
+const modelAPIReservationColumns = `id,request_id,customer_tenant_id,product_id,entitlement_id,operator_tenant_id,supply_plan_id,candidate_id,offer_id,offer_version,supplier,supplier_model_id,target_binding_id,target_binding_digest,supplier_rate_id,supplier_rate_version,supplier_rate_digest,retail_rate_card_id,retail_rate_version,retail_rate_contract_digest,input_microusd_per_million,output_microusd_per_million,reserved_microusd,COALESCE(actual_microusd,0),input_tokens,cached_input_tokens,output_tokens,state,resolution,transmitted_at,response_started_at,created_at,updated_at`
+
+const modelAPIReservationSelect = `SELECT ` + modelAPIReservationColumns + ` FROM model_api_usage_reservations`
 
 func modelAPIReservationMaybe(ctx context.Context, queryer modelAPIReservationQueryer, tenant, reservationID string) (modelapirouting.Reservation, bool, error) {
 	row, err := scanModelAPIUsageReservation(queryer.QueryRowContext(ctx, modelAPIReservationSelect+` WHERE customer_tenant_id=? AND id=?`, tenant, reservationID))
@@ -611,18 +612,18 @@ func modelAPIReservationForUpdate(ctx context.Context, tx *tx, tenant, reservati
 	return row, err
 }
 
-func scanModelAPIUsageReservation(row interface{ Scan(...any) error }) (modelapirouting.Reservation, error) {
+func scanModelAPIUsageReservation(row interface{ Scan(...any) error }, extra ...any) (modelapirouting.Reservation, error) {
 	var out modelapirouting.Reservation
 	var transmitted, responseStarted sql.NullTime
 	var targetBindingID, targetBindingDigest, supplierRateID, supplierRateDigest sql.NullString
 	var supplierRateVersion sql.NullInt64
-	err := row.Scan(&out.ID, &out.RequestID, &out.TenantID, &out.ProductID, &out.EntitlementID, &out.OperatorTenantID, &out.SupplyPlanID, &out.CandidateID,
+	destinations := []any{&out.ID, &out.RequestID, &out.TenantID, &out.ProductID, &out.EntitlementID, &out.OperatorTenantID, &out.SupplyPlanID, &out.CandidateID,
 		&out.OfferID, &out.OfferVersion, &out.Supplier, &out.SupplierModelID, &targetBindingID, &targetBindingDigest, &supplierRateID, &supplierRateVersion, &supplierRateDigest,
 		&out.RetailRateID, &out.RetailRateVersion,
 		&out.RetailRateDigest, &out.InputMicrousdPerMillion, &out.OutputMicrousdPerMillion, &out.ReservedMicrousd,
 		&out.ActualMicrousd, &out.InputTokens, &out.CachedInputTokens, &out.OutputTokens, &out.State, &out.Resolution, &transmitted,
-		&responseStarted, &out.CreatedAt, &out.UpdatedAt)
-	if err != nil {
+		&responseStarted, &out.CreatedAt, &out.UpdatedAt}
+	if err := row.Scan(append(destinations, extra...)...); err != nil {
 		return modelapirouting.Reservation{}, err
 	}
 	if transmitted.Valid {

@@ -45,8 +45,11 @@ or "fastest model API" is not.
    expired.
 6. Route with session/cache locality when fresh health permits; reliability wins over affinity.
 7. Stream or buffer the supplier response through the stable endpoint.
-8. Settle from reported token usage. If usage is absent, retain the reservation for reconciliation;
-   never invent a charge or assume the request was free.
+8. Settle from reported token usage. When usage is absent, the charge follows what the caller
+   received: nothing delivered is released at once, and a stream that delivered output is charged
+   one output token per output chunk observed. A hold left without evidence (a crash, a lost write)
+   expires after two hours and is released. "What a failed request costs" in the hosted Model API
+   guide lists each case.
 
 Settlement pins the rate in force before transmission and records uncached input, cached input,
 output, and the amount charged in integer micro-USD.
@@ -77,8 +80,8 @@ digest. A changed endpoint or credential reference requires a new binding and pu
 
 The adapter accepts only the canonical RunPod queue-based OpenAI path and the exact configured
 model identity. Buffered responses require complete supplier usage. Streaming responses must end
-with a finish event, one usage event, and `[DONE]`; ambiguous usage remains unsettled rather than
-being guessed. Redirects, unbounded bodies, unsafe credential forms, and supplier error bodies are
+with a finish event, one usage event, and `[DONE]`; a request that ends without usage is settled
+by the rules in step 8 of the request path, never by a guessed token count. Redirects, unbounded bodies, unsafe credential forms, and supplier error bodies are
 rejected or sanitized.
 
 New supply is released through deterministic basis-point weights. A typical migration is upstream
@@ -141,7 +144,7 @@ hosted `reservation_id`, which starts with `model_usage_`. An external binding s
 `reservation_id` starts with `usage_` and names a different table; compute settlements carry
 `spend_reservation_id` instead. Summed over the whole ledger, the entries equal the wallet balance. A
 request whose supplier usage is still being reconciled has no settlement entry yet; its amount stays
-reserved, not spent.
+reserved, not spent, for seconds after a failure and at most two hours.
 
 Every published rate has an expiry. An expired rate is removed from the customer response, and
 requests are rejected before transmission, until an operator publishes a current rate.

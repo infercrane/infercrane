@@ -5074,6 +5074,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		}
 	}
 	var hostedModels *modelapirouting.Runtime
+	reconcileModelAPIUsageNow := make(chan struct{}, 1)
 	if len(cfg.HostedModelAPIEndpoints) > 0 {
 		hostedRoutes := modelapirouting.NewDirectory()
 		targetResolver, resolverErr := modelapirouting.NewRegistryTargetResolver(cfg.HostedModelAPIEndpoints, s, secretResolvers)
@@ -5109,6 +5110,12 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 			Adapters:    supplierAdapters,
 			Credentials: targetResolver,
 			Circuit:     modelapirouting.NewCircuitBreaker(3, 30*time.Second),
+			ReconcileNow: func() {
+				select {
+				case reconcileModelAPIUsageNow <- struct{}{}:
+				default:
+				}
+			},
 		}
 	}
 	modelAPIUsageResolvers, resolverRegistryErr := reconcile.NewSupplierUsageResolverRegistry(
@@ -5122,8 +5129,8 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	modelAPIUsageTelemetry := &reconcile.ModelAPIUsageTelemetry{}
 	go runModelAPIUsageReconciliation(ctx, reconcile.ModelAPIUsageReconciler{
 		Store: s, Resolver: modelAPIUsageResolvers, Logger: logger, Telemetry: modelAPIUsageTelemetry,
-		Limit: 100, InFlightGrace: 10 * time.Minute,
-	}, 30*time.Second, logger)
+		Limit: 100, InFlightGrace: 10 * time.Minute, HoldExpiry: reconcile.DefaultModelAPIUsageHoldExpiry,
+	}, 30*time.Second, reconcileModelAPIUsageNow, logger)
 	controlAPI := controlapi.API{Store: s, APIKey: cfg.APIKey, Authenticator: controlAuthenticator, BenchmarkRunner: benchmark.Runner{}, Diagnostics: diagnostics, Backends: benchmarkBackends, Integrations: integrationRegistry.Snapshot(), GatewayURL: cfg.ControlURL, AIPerfBinary: cfg.AIPerfBinary, PassportPrivateKey: passportKey, EndpointRefresh: rec.RefreshEndpoints, CredentialRefresh: credentialCache.Refresh, DiscoveryClient: nil, Secrets: secretResolvers, SealedSecrets: secretResolvers.Sealed, AlertDeliverer: alert.Deliverer{Store: s, Secrets: secretResolvers}, ContextPassports: contextPassports, ArtifactCacheAdapters: artifactCacheAdapters, ProductVersion: version, GatewayInstanceID: cfg.InstanceID, AdmissionState: admissionPool, OptimizationCosts: optimizationCosts, AcceleratorLabEnabled: acceleratorEngine != nil, AcceleratorLabCatalog: acceleratorCatalog, ModelAPICatalog: modelAPICatalog, ModelAPIProducts: s, SandboxProvider: nativeSandboxProvider, SandboxBilling: cfg.ManagedSandboxPolicy(), SandboxProjectID: cfg.BrezelSandboxProjectID, SandboxPreviews: controlapi.NewSandboxPreviewBroker(), SandboxDefaultTemplate: cfg.BrezelSandboxDefaultTemplate, SandboxModelConnectors: cfg.BrezelSandboxModelConnectors, ModelAPIOperatorTenantID: cfg.ModelAPIOperatorTenantID, ComputeProviders: computeProviders, GPUPriceCatalog: priceCatalog, LaunchProbers: launchProbers, CredentialLaunchProbers: credentialLaunchProbers, DefaultProviderAdapters: defaultProviderAdapters, ManagedDeployments: managedbilling.DeploymentPolicy{Enabled: cfg.ManagedDeploymentsEnabled, Provider: "runpod"}, ConsoleURL: cfg.ConsoleURL, CLISessionUsage: &controlapi.CLISessionUsage{Store: s}, OperatorComputeTenants: cfg.OperatorComputeTenants}
 	controlAPI.ResultReports = &controlapi.ResultReports{}
 	huggingFaceSearch, huggingFaceSearchErr := huggingfacesearch.New(huggingfacesearch.Options{})
@@ -5728,7 +5735,10 @@ func runManagedSandboxReconciliation(ctx context.Context, reconciler managedsand
 	}
 }
 
-func runModelAPIUsageReconciliation(ctx context.Context, reconciler reconcile.ModelAPIUsageReconciler, interval time.Duration, logger *slog.Logger) {
+// runModelAPIUsageReconciliation runs a pass every interval, and sooner when
+// a hosted request records hold evidence, so a failed request's hold returns
+// to the customer within seconds.
+func runModelAPIUsageReconciliation(ctx context.Context, reconciler reconcile.ModelAPIUsageReconciler, interval time.Duration, wake <-chan struct{}, logger *slog.Logger) {
 	if interval <= 0 || interval > time.Minute {
 		interval = 30 * time.Second
 	}
@@ -5745,10 +5755,19 @@ func runModelAPIUsageReconciliation(ctx context.Context, reconciler reconcile.Mo
 		if err != nil && ctx.Err() == nil {
 			logger.Error("hosted Model API usage reconciliation failed", "error", err)
 		}
+		// At most one pass every two seconds, however many requests fail.
+		gap := time.NewTimer(2 * time.Second)
+		select {
+		case <-ctx.Done():
+			gap.Stop()
+			return
+		case <-gap.C:
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-wake:
 		}
 	}
 }

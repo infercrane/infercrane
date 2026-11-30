@@ -23,6 +23,18 @@ type ModelAPIUsageStore interface {
 	ConfirmNoChargeModelAPIUsage(context.Context, string, string, string) error
 }
 
+// ModelAPIUsageHoldExpiry is the storage a reconciler needs to end holds that
+// never received evidence.
+type ModelAPIUsageHoldExpiry interface {
+	ExpiredModelAPIUsageHolds(context.Context, time.Time, int) ([]modelapirouting.Reservation, error)
+	ExpireModelAPIUsageHold(context.Context, string, string, time.Time, string) (bool, error)
+}
+
+// DefaultModelAPIUsageHoldExpiry bounds how long a hosted request can hold
+// customer balance without evidence. It is longer than any request the hosted
+// routes can serve, so it only ends holds left by a crash or a lost write.
+const DefaultModelAPIUsageHoldExpiry = 2 * time.Hour
+
 type ModelAPIUsageEvidence struct {
 	Usage             *modelapirouting.Usage
 	NoChargeConfirmed bool
@@ -116,8 +128,8 @@ func (r *SupplierUsageResolverRegistry) ResolveModelAPIUsage(ctx context.Context
 }
 
 type ModelAPIUsageTelemetry struct {
-	runs, failures, settled, released, waiting atomic.Uint64
-	backlog, oldestAgeSeconds                  atomic.Int64
+	runs, failures, settled, released, waiting, expired atomic.Uint64
+	backlog, oldestAgeSeconds                           atomic.Int64
 }
 
 func (t *ModelAPIUsageTelemetry) observeRun()      { t.runs.Add(1) }
@@ -125,6 +137,7 @@ func (t *ModelAPIUsageTelemetry) observeFailure()  { t.failures.Add(1) }
 func (t *ModelAPIUsageTelemetry) observeSettled()  { t.settled.Add(1) }
 func (t *ModelAPIUsageTelemetry) observeReleased() { t.released.Add(1) }
 func (t *ModelAPIUsageTelemetry) observeWaiting()  { t.waiting.Add(1) }
+func (t *ModelAPIUsageTelemetry) observeExpired()  { t.expired.Add(1) }
 func (t *ModelAPIUsageTelemetry) observeBacklog(count int64, oldest time.Time, now time.Time) {
 	t.backlog.Store(count)
 	age := int64(0)
@@ -143,13 +156,15 @@ func (t *ModelAPIUsageTelemetry) WritePrometheus(w io.Writer) {
 	fmt.Fprintf(w, "# TYPE infercrane_model_api_reconciliation_settled_total counter\ninfercrane_model_api_reconciliation_settled_total %d\n", t.settled.Load())
 	fmt.Fprintf(w, "# TYPE infercrane_model_api_reconciliation_released_total counter\ninfercrane_model_api_reconciliation_released_total %d\n", t.released.Load())
 	fmt.Fprintf(w, "# TYPE infercrane_model_api_reconciliation_waiting_total counter\ninfercrane_model_api_reconciliation_waiting_total %d\n", t.waiting.Load())
+	fmt.Fprintf(w, "# TYPE infercrane_model_api_reconciliation_expired_total counter\ninfercrane_model_api_reconciliation_expired_total %d\n", t.expired.Load())
 	fmt.Fprintf(w, "# TYPE infercrane_model_api_reconciliation_backlog gauge\ninfercrane_model_api_reconciliation_backlog %d\n", t.backlog.Load())
 	fmt.Fprintf(w, "# TYPE infercrane_model_api_reconciliation_oldest_age_seconds gauge\ninfercrane_model_api_reconciliation_oldest_age_seconds %d\n", t.oldestAgeSeconds.Load())
 }
 
 // ModelAPIUsageReconciler resolves ambiguous supplier usage without guessing.
-// Unknown evidence remains reserved; an explicit no-charge confirmation or
-// complete token usage is required to mutate customer money.
+// Evidence settles or releases a hold. A hold with no evidence stays reserved
+// until HoldExpiry after the request started, then is released without
+// charge, so no customer balance is held indefinitely.
 type ModelAPIUsageReconciler struct {
 	Store         ModelAPIUsageStore
 	Resolver      ModelAPIUsageResolver
@@ -157,6 +172,7 @@ type ModelAPIUsageReconciler struct {
 	Telemetry     *ModelAPIUsageTelemetry
 	Limit         int
 	InFlightGrace time.Duration
+	HoldExpiry    time.Duration
 	now           func() time.Time
 }
 
@@ -214,8 +230,11 @@ func (r ModelAPIUsageReconciler) Once(ctx context.Context) error {
 			}
 			if releaseErr := r.Store.ConfirmNoChargeModelAPIUsage(ctx, reservation.TenantID, reservation.ID, evidence.Evidence); releaseErr != nil {
 				failures = append(failures, releaseErr)
-			} else if r.Telemetry != nil {
-				r.Telemetry.observeReleased()
+			} else {
+				if r.Telemetry != nil {
+					r.Telemetry.observeReleased()
+				}
+				r.logHold(reservation, "released", evidence.Evidence)
 			}
 			continue
 		}
@@ -227,10 +246,14 @@ func (r ModelAPIUsageReconciler) Once(ctx context.Context) error {
 		}
 		if _, settleErr := r.Store.SettleModelAPIUsage(ctx, reservation.TenantID, reservation.ID, *evidence.Usage); settleErr != nil {
 			failures = append(failures, settleErr)
-		} else if r.Telemetry != nil {
-			r.Telemetry.observeSettled()
+		} else {
+			if r.Telemetry != nil {
+				r.Telemetry.observeSettled()
+			}
+			r.logHold(reservation, "settled", evidence.Evidence)
 		}
 	}
+	failures = append(failures, r.expireHolds(ctx, now)...)
 	count, oldest, backlogErr := r.Store.ModelAPIUsageReconciliationBacklog(ctx)
 	if backlogErr != nil {
 		failures = append(failures, backlogErr)
@@ -246,4 +269,49 @@ func (r ModelAPIUsageReconciler) Once(ctx context.Context) error {
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// expireHolds releases holds older than HoldExpiry that never received
+// evidence. A request whose supplier result is unknown after that long was
+// left by a crash or a lost write; the customer is not charged for it.
+func (r ModelAPIUsageReconciler) expireHolds(ctx context.Context, now time.Time) []error {
+	store, ok := r.Store.(ModelAPIUsageHoldExpiry)
+	if !ok {
+		return nil
+	}
+	expiry := r.HoldExpiry
+	if expiry <= 0 {
+		expiry = DefaultModelAPIUsageHoldExpiry
+	}
+	cutoff := now.Add(-expiry)
+	holds, err := store.ExpiredModelAPIUsageHolds(ctx, cutoff, r.Limit)
+	if err != nil {
+		return []error{err}
+	}
+	var failures []error
+	resolution := "hold expired after " + expiry.String() + " without supplier usage evidence; released without charge"
+	for _, hold := range holds {
+		released, expireErr := store.ExpireModelAPIUsageHold(ctx, hold.TenantID, hold.ID, cutoff, resolution)
+		if expireErr != nil {
+			failures = append(failures, expireErr)
+			continue
+		}
+		if !released {
+			continue
+		}
+		if r.Telemetry != nil {
+			r.Telemetry.observeExpired()
+		}
+		if r.Logger != nil {
+			r.Logger.Warn("hosted model API hold released", "outcome", "expired", "workspace", hold.TenantID, "request_id", hold.RequestID, "reservation_id", hold.ID, "state", hold.State, "reserved_microusd", hold.ReservedMicrousd, "created_at", hold.CreatedAt)
+		}
+	}
+	return failures
+}
+
+// logHold records the end of a hold with identifiers only, never content.
+func (r ModelAPIUsageReconciler) logHold(reservation modelapirouting.Reservation, outcome, evidence string) {
+	if r.Logger != nil {
+		r.Logger.Info("hosted model API hold released", "outcome", outcome, "workspace", reservation.TenantID, "request_id", reservation.RequestID, "reservation_id", reservation.ID, "evidence", evidence)
+	}
 }
