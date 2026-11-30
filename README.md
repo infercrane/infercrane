@@ -146,29 +146,49 @@ dials out only, and keeps prompts and answers in your network
 
 ## Install
 
-Install the `v2.2.0` CLI with Homebrew, or the SDKs from the release:
+Install the `v2.3.0` CLI with Homebrew, or the SDKs from the release:
 
 ```bash
 brew install infercrane/tap/infercrane
 python3 -m venv .venv
 .venv/bin/python -m pip install \
-  'https://github.com/infercrane/infercrane/releases/download/v2.2.0/infercrane-2.2.0-py3-none-any.whl'
-npm install '@infercrane/sdk@2.2.0'
+  'https://github.com/infercrane/infercrane/releases/download/v2.3.0/infercrane-2.3.0-py3-none-any.whl'
+npm install '@infercrane/sdk@2.3.0'
 ```
 
 The Python SDK goes into a virtual environment: macOS has no `python` command, and Homebrew's
 `python3` refuses `pip install` outside one. Run your code with `.venv/bin/python`, or
 `source .venv/bin/activate` first.
 
+Then sign in. With nothing configured, `infercrane login` uses the hosted service,
+`https://api.infercrane.com`, and you approve the sign-in at
+[console.infercrane.com](https://console.infercrane.com):
+
+```bash
+infercrane login
+infercrane doctor
+```
+
+The SDKs read the control plane from `INFERCRANE_URL`. Set it with a key from the dashboard
+(Settings → Keys):
+
+```bash
+export INFERCRANE_URL=https://api.infercrane.com
+export INFERCRANE_API_KEY=YOUR_CONTROL_API_KEY
+```
+
+For your own control plane, use `infercrane login --url https://YOUR_CONTROL_PLANE` and set
+`INFERCRANE_URL` to that address. See [Sign in the CLI](docs/features/cli-login.mdx).
+
 Release archives and Terraform provider binaries are on the
-[`v2.2.0` release](https://github.com/infercrane/infercrane/releases/tag/v2.2.0). Other interfaces:
+[`v2.3.0` release](https://github.com/infercrane/infercrane/releases/tag/v2.3.0). Other interfaces:
 the control API, a [GitHub Action](docs/integrations/github-actions.mdx), a
 [Terraform provider](docs/integrations/terraform.mdx), and a read-only [MCP server](docs/integrations/mcp.mdx).
 `main` holds work for the next release; the hosted documentation follows `main`.
 
 ## Status
 
-`v2.2.0` is the current stable release. Every model, engine, GPU and provider combination has its own
+`v2.3.0` is the current stable release. Every model, engine, GPU and provider combination has its own
 qualification state, and absence from the evidence means unqualified, not incompatible:
 
 - Local race, PostgreSQL, fault-injection, Docker, Kind, KWOK, package, migration, security, and
