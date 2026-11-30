@@ -58,6 +58,11 @@ func (s *Store) OperatorModelAPIUsageReservation(ctx context.Context, operatorTe
 	return hold, nil
 }
 
+// ModelAPIHoldOperatorGrace is how old a hold must be before an operator may
+// resolve it. A younger request may still be streaming or draining, and its
+// own settlement must win.
+const ModelAPIHoldOperatorGrace = 30 * time.Minute
+
 // ResolveOperatorModelAPIUsageHold applies an operator's decision to one open
 // hold. A transmitted hold first gets immutable operator-verified evidence, so
 // the decision is recorded even if applying it fails; the reconciler then
@@ -74,6 +79,10 @@ func (s *Store) ResolveOperatorModelAPIUsageHold(ctx context.Context, operatorTe
 		return modelapirouting.Reservation{}, err
 	}
 	row := hold.Reservation
+	open := row.State == "reserved" || row.State == "transmitted" || row.State == "response_started" || row.State == "pending_reconciliation"
+	if open && time.Since(row.CreatedAt) < ModelAPIHoldOperatorGrace {
+		return modelapirouting.Reservation{}, fmt.Errorf("%w: the request started less than %s ago and may still be running; it resolves itself, or retry after %s", ErrConflict, ModelAPIHoldOperatorGrace, row.CreatedAt.Add(ModelAPIHoldOperatorGrace).UTC().Format(time.RFC3339))
+	}
 	switch decision.Action {
 	case modelapirouting.HoldActionRelease:
 		if decision.InputTokens != nil || decision.CachedInputTokens != nil || decision.OutputTokens != nil {

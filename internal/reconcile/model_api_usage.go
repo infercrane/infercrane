@@ -164,7 +164,7 @@ func (t *ModelAPIUsageTelemetry) WritePrometheus(w io.Writer) {
 // ModelAPIUsageReconciler resolves ambiguous supplier usage without guessing.
 // Evidence settles or releases a hold. A hold with no evidence stays reserved
 // until HoldExpiry after the request started, then is released without
-// charge, so no customer balance is held indefinitely.
+// charge. A hold whose evidence cannot be applied stays for an operator.
 type ModelAPIUsageReconciler struct {
 	Store         ModelAPIUsageStore
 	Resolver      ModelAPIUsageResolver

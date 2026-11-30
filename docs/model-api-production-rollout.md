@@ -339,7 +339,7 @@ within seconds:
 | Supplier error status (400, 401, 403, 429, 5xx, 504) | Released, no charge |
 | A 200 answer that fails validation before any of it reaches the caller | Released, no charge |
 | Stream broken before any output | Released, no charge |
-| Caller disconnects before the answer ends | The supplier answer is read for up to 60 seconds more; its usage settles the request |
+| Caller disconnects before the answer ends | The supplier answer is read for up to 5 more minutes; its usage settles the request |
 | Stream broken after output, no supplier usage | Charged one output token per non-empty output chunk observed, no input tokens |
 | Supplier usage observed at any point | Settled at that usage, capped at the reservation |
 
@@ -347,7 +347,10 @@ Supplier cost for a released request is InferCrane's, tracked as COGS
 variance against the supplier invoice. A hold with no evidence at all, left by
 a crash or a failed evidence write, is released without charge two hours after
 the request started (`infercrane_model_api_reconciliation_expired_total`). No
-hosted request runs that long.
+hosted request runs that long. Expiry can let delivered output go uncharged
+when no evidence was written: a crash mid-stream, a failed settlement write,
+or a pass-through (non-adapter) stream that broke. Watch the expired counter;
+a steady rise means one of these is happening.
 
 The operator can end a hold sooner:
 
@@ -359,7 +362,9 @@ The operator can end a hold sooner:
   settles it at the pinned retail rate. Both need the operator workspace's
   key, record immutable operator-verified evidence for a transmitted hold, and
   write an audit event in the customer's workspace. Repeating a decision is a
-  no-op; the opposite decision on a resolved hold is refused with 409.
+  no-op; the opposite decision on a resolved hold is refused with 409, and so
+  is a hold whose request started less than 30 minutes ago, because it may
+  still be running.
 
 `POST /api/v1/admin/model-api/usage-reservations/{id}/evidence` remains for
 evidence from a supplier ledger or invoice that the reconciler should apply.

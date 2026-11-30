@@ -103,8 +103,10 @@ func (rt *Runtime) serveStrictBuffered(w http.ResponseWriter, r *http.Request, u
 	usage := routingUsage(status, response.Usage)
 	body, err := publicBufferedResponse(request.publicModelID(), response)
 	if err != nil {
+		// The answer cannot be shown to the caller, so it is not charged.
 		rt.observeCandidate(candidateID, false)
-		rt.settleStrict(request, reservationID, usage)
+		rt.settleStrict(request, reservationID, Usage{StatusCode: status})
+		rt.releaseUndelivered(request, reservationID, adapter.Name(), &supplieradapter.Error{Code: supplieradapter.ErrorProtocol, SupplierRequestID: response.SupplierRequestID})
 		writeError(w, http.StatusBadGateway, "Inference supplier returned an invalid response", "upstream_error")
 		return
 	}
@@ -347,8 +349,10 @@ func detachFromCaller(parent context.Context, drain time.Duration) (context.Cont
 }
 
 // DefaultClientGoneDrain is how long a supplier answer is still read after the
-// caller disconnects, to learn its usage.
-const DefaultClientGoneDrain = 60 * time.Second
+// caller disconnects, to learn its usage. It covers a full 32,768-token answer
+// at about 110 tokens a second, so a caller cannot avoid paying for input by
+// hanging up early.
+const DefaultClientGoneDrain = 5 * time.Minute
 
 func (rt *Runtime) clientGoneDrain() time.Duration {
 	if rt.ClientGoneDrain > 0 {

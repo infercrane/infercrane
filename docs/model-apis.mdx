@@ -291,7 +291,7 @@ fails, you pay only for output you could have received:
 | The model provider refused the request or failed before answering (`400`, `429`, `502`, `503`, `504`) | Nothing. The hold returns within seconds |
 | A buffered answer failed before any of it reached you | Nothing |
 | A stream broke before any text | Nothing |
-| You disconnected before the answer finished | The tokens the model provider reports. InferCrane keeps reading its answer for up to 60 seconds after you leave to learn the count |
+| You disconnected before the answer finished | The tokens the model provider reports. InferCrane keeps reading its answer for up to 5 minutes after you leave to learn the count |
 | A stream broke after some text, without a usage report | One output token per text chunk the model produced before the break, and no input tokens |
 
 A hold InferCrane cannot resolve, for example after a restart, is released without charge two

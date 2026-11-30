@@ -96,7 +96,7 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 	rate, err := modelapiproduct.NewRetailRate(modelapiproduct.RetailRateDraft{
 		ID: product.ID + "-rate", ProductID: product.ID, Version: 1,
 		InputMicrousdPerMillion: 200_000, OutputMicrousdPerMillion: 600_000,
-		PublishedAt: now.Add(-2 * time.Minute), ValidFrom: now.Add(-time.Minute), ValidUntil: validUntil,
+		PublishedAt: now.Add(-4 * time.Hour), ValidFrom: now.Add(-3 * time.Hour), ValidUntil: validUntil,
 		PublicProvenance: "integration retail rate",
 	})
 	if err != nil {
@@ -116,7 +116,7 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 		CostRate: modelapisupply.CostRate{
 			Currency: "USD", InputMicrousdPerMTok: &inputCost, CachedInputMicrousdPerMTok: &cachedCost,
 			OutputMicrousdPerMTok: &outputCost, Provenance: "integration supplier contract",
-			ValidFrom: now.Add(-time.Minute), ValidUntil: validUntil,
+			ValidFrom: now.Add(-3 * time.Hour), ValidUntil: validUntil,
 		},
 		Commercial: modelapisupply.CommercialAuthorization{State: modelapisupply.CommercialReady, TermsRef: "contract://runpod-test", ValidUntil: validUntil},
 	}
@@ -133,8 +133,8 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 		ID: "cogs-binding-" + suffix, OperatorTenantID: operator, ProductID: product.ID,
 		Kind: modelapitarget.KindServerlessGPU, OfferID: offer.ID, OfferVersion: offer.Version,
 		Adapter: offer.Adapter, SupplierModelID: offer.SupplierModelID, EndpointReference: endpointReference,
-		EndpointConfigDigest: endpointDigest, Region: offer.Region, CreatedAt: now.Add(-2 * time.Minute),
-		ValidFrom: now.Add(-time.Minute), ValidUntil: validUntil,
+		EndpointConfigDigest: endpointDigest, Region: offer.Region, CreatedAt: now.Add(-4 * time.Hour),
+		ValidFrom: now.Add(-3 * time.Hour), ValidUntil: validUntil,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +193,7 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 		CustomerWorkspaceID: customer, ProductID: product.ID, OperatorWorkspaceID: operator,
 		ServingPlanID: servingPlanID, RetailRateID: rate.ID, RetailRateVersion: rate.Version,
 		State: modelapiproduct.EntitlementActive, Limits: modelapiproduct.CustomerLimits{MaxRequestMicrousd: &maxRequest},
-		ValidFrom: now.Add(-time.Minute),
+		ValidFrom: now.Add(-3 * time.Hour),
 	}
 	if entitlement, err = s.SaveModelAPIProductEntitlement(ctx, customer, entitlement); err != nil {
 		t.Fatal(err)
@@ -358,7 +358,8 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 	// Holds left open: two from September in pending_reconciliation, one
 	// reserved row a crash left before transmission, and two recent holds.
 	// Settlement checks the supplier rate at reservation time, so the hold
-	// the operator settles stays inside this fixture's rate window.
+	// the operator settles is backdated only inside this fixture's rate
+	// window.
 	holdsBefore, err := restarted.ManagedWallet(ctx, customer)
 	if err != nil {
 		t.Fatal(err)
@@ -432,6 +433,11 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 		t.Fatalf("settling a released hold: %v", settleErr)
 	}
 	operatorInput, operatorOutput := 100, 20
+	// A request that started minutes ago may still be running: refused.
+	if _, recentErr := restarted.ResolveOperatorModelAPIUsageHold(ctx, operator, "billing-operator", settleHold.ID, modelapirouting.HoldResolution{Action: modelapirouting.HoldActionSettle, Reason: "too early", InputTokens: &operatorInput, OutputTokens: &operatorOutput}); !errors.Is(recentErr, ErrConflict) || !strings.Contains(recentErr.Error(), "may still be running") {
+		t.Fatalf("resolving a hold inside the operator grace: %v", recentErr)
+	}
+	backdate(settleHold.ID, now.Add(-time.Hour), true)
 	settledHold, err := restarted.ResolveOperatorModelAPIUsageHold(ctx, operator, "billing-operator", settleHold.ID, modelapirouting.HoldResolution{Action: modelapirouting.HoldActionSettle, Reason: "supplier ledger line 9", InputTokens: &operatorInput, OutputTokens: &operatorOutput})
 	if err != nil || settledHold.State != "settled" || settledHold.ActualMicrousd <= 0 || settledHold.ActualMicrousd > maxRequest {
 		t.Fatalf("settled=%+v err=%v", settledHold, err)
