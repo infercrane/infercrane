@@ -5994,7 +5994,15 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "deployment lookup failed")
 		return
 	}
-	request := workflows.DeleteRequest{DeploymentID: resolved.Deployment.ID, Name: resolved.Deployment.Name, Actor: principal.Name, TenantID: principal.TenantID, ForgetUnreachable: forgetUnreachable}
+	if forgetUnreachable {
+		// Forgetting acts only on a deployment whose delete already stalled.
+		// A name that resolves is a live deployment, possibly a new one that
+		// reuses the name of the one the caller meant, and must get a normal
+		// delete that reaches its provider.
+		writeError(w, http.StatusConflict, "forget_requires_stalled_delete", fmt.Sprintf("Nothing was changed. %s is a live deployment, and forget_unreachable applies only to a deployment whose delete already failed. Delete it normally first (infercrane delete %s --yes). If that delete fails with provider_backend_unavailable, run it again with --forget-unreachable.", resolved.Deployment.Name, resolved.Deployment.Name))
+		return
+	}
+	request := workflows.DeleteRequest{DeploymentID: resolved.Deployment.ID, Name: resolved.Deployment.Name, Actor: principal.Name, TenantID: principal.TenantID}
 	encoded, _ := json.Marshal(request)
 	deleteKind := workflows.DeleteKind
 	for _, target := range resolved.Targets {
@@ -6007,10 +6015,6 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 	// still needs the serverless cleanup.
 	if open, openErr := a.Store.ActiveOperationForResource(r.Context(), principal.TenantID, "deployment", resolved.Deployment.Name); openErr == nil && open.Kind == workflows.ServerlessConvergeKind {
 		deleteKind = workflows.ServerlessDeleteKind
-	}
-	if forgetUnreachable && deleteKind == workflows.ServerlessDeleteKind {
-		writeForgetUnreachableServerless(w)
-		return
 	}
 	deletion, err := a.Store.SubmitDeploymentDeleteCancelling(r.Context(), principal.TenantID, resolved.Deployment.Name, resolved.Deployment.ID, domain.Operation{Kind: deleteKind, IdempotencyKey: key, RequestJSON: string(encoded)}, workflows.DeleteCancelsKinds())
 	var open *store.OpenOperationError

@@ -2565,7 +2565,7 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 	wait := fs.Bool("wait", false, "wait for provider cleanup")
 	waitTimeout := fs.Duration("wait-timeout", 0, "stop waiting after this duration; provider cleanup continues")
 	idempotencyKey := fs.String("idempotency-key", "", "safe retry key")
-	forgetUnreachable := fs.Bool("forget-unreachable", false, "remove replicas on a provider this control plane cannot reach from InferCrane's records only")
+	forgetUnreachable := fs.Bool("forget-unreachable", false, "after a delete failed with provider_backend_unavailable, remove replicas on a provider this control plane cannot reach from InferCrane's records only")
 	output := fs.String("output", "human", "human or json")
 	name, err := parseSubjectFlags(fs, args, 0, "usage: infercrane delete DEPLOYMENT [--plan | --yes] [--wait] [--forget-unreachable] [--output human|json]")
 	if err != nil {
@@ -2579,7 +2579,7 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 	}
 	actions := []string{"withdraw deployment from new routing", "delete every provider resource and verify inventory absence", "delete the endpoint InferCrane created for the deployment unless another backend is bound to it", "release the deployment name so it can be deployed again"}
 	if *forgetUnreachable {
-		actions = []string{"withdraw deployment from new routing", "delete every provider resource on a provider this control plane can reach, and verify inventory absence", "remove replicas on a provider this control plane cannot reach from InferCrane's records only; nothing at that provider is touched, so delete what is left there yourself", "delete the endpoint InferCrane created for the deployment unless another backend is bound to it", "release the deployment name so it can be deployed again"}
+		actions = []string{"act only if an earlier delete of this deployment failed; a live deployment is refused with nothing changed, so delete it normally first", "retry that delete: delete every provider resource on a provider this control plane can reach, and verify inventory absence", "remove replicas on a provider this control plane cannot reach from InferCrane's records only; nothing at that provider is touched, so delete what is left there yourself", "delete the endpoint InferCrane created for the deployment unless another backend is bound to it", "release the deployment name so it can be deployed again"}
 	}
 	if *planOnly {
 		if *output == "json" {
