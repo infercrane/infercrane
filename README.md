@@ -17,21 +17,47 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start"><strong>Quick start</strong></a>
+  <a href="#try-it"><strong>Try it</strong></a>
   · <a href="#results-and-receipts">Results and receipts</a>
   · <a href="docs/integrations/kubernetes-install.mdx">Run it on your GPU cluster</a>
   · <a href="https://docs.infercrane.com">Documentation</a>
 </p>
 
-InferCrane is the platform for running the AI you own: start an open model in your own cloud,
-serve it with less compute on the same GPUs, prove every change on your own traffic, and keep it
-that way as models, engines and GPUs change.
+InferCrane runs open-weight models in your own cloud and proves every serving change on your own
+GPUs and traffic before your users see it.
 
-Use it when you serve open-weight models on GPUs you control, or want to leave a closed API for
-them, and every change to the model, engine or settings has to be shown safe before your users see
-it.
+## Try it
+
+Sign in to the hosted service and get a starting setup for your workload. Planning starts no
+machine and reserves no capacity.
+
+```bash
+brew install infercrane/tap/infercrane
+infercrane login
+infercrane start
+```
+
+With no flags, `start` plans for chat traffic, 8 requests at once, about 1,024 tokens in and 256
+out, and names each default it used. Set your own with `--peak`, `--input-tokens`,
+`--output-tokens` and `--budget` ([Start from your workload](docs/start.mdx)). In a browser, use
+[console.infercrane.com](https://console.infercrane.com). To try it with no sign-in, run the
+[local tour](#quick-start).
+
+## The receipt
+
+Through the product's migration Proof, Qwen3-4B passed against Qwen3-8B on 500 GSM8K items: the
+95% interval for the drop was −1.53% to +3.65%, inside the default 5% margin. The run checked
+answer quality only; speed and cost were not compared
+([receipt](docs/testing/qwen3-8b-to-4b-migration-l4-2026-11-29.md)). Every other result, with its
+disclosures, is under [Results and receipts](#results-and-receipts).
 
 ## What it does
+
+InferCrane is the platform for running the AI you own: start an open model in your own cloud,
+serve it with less compute on the same GPUs, prove every change on your own traffic, and keep it
+that way as models, engines and GPUs change. Use it when you serve open-weight models on GPUs you
+control, or want to leave a closed API for them, and every change to the model, engine or settings
+has to be shown safe before your users see it.
 
 | Job | Works today | Planned |
 |---|---|---|
@@ -49,7 +75,7 @@ they are, drives load with [AIPerf](https://github.com/ai-dynamo/aiperf), and si
 
 ## Quick start
 
-No GPU, cloud account or sign-in. Three commands start a local control plane with a fake engine,
+The local tour needs no GPU, cloud account or sign-in. Three commands start a local control plane with a fake engine,
 send a request through it, have Release Guard refuse an unready candidate, check that production
 traffic didn't move, and remove everything:
 
