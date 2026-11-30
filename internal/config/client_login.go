@@ -105,6 +105,9 @@ func SaveClientLogin(login ClientLogin) (StoredLogin, error) {
 
 	secrets := secretStore()
 	account, accountErr := clientKeychainAccount(login.Context, parsed.Host)
+	if errors.Is(accountErr, errKeychainAccountTooLong) {
+		return StoredLogin{}, accountErr
+	}
 	if accountErr == nil {
 		accountErr = secrets.Set(account, login.APIKey)
 	}
@@ -161,7 +164,9 @@ func ClearClientCredential(contextName string) (ClearedLogin, error) {
 	if !ok {
 		return result, nil
 	}
-	if selected.CredentialStore == CredentialStoreKeychain && selected.KeychainAccount != "" {
+	// An unscoped item read from a non-default config file may be the default
+	// config's own login; only the context entry is cleared then.
+	if selected.CredentialStore == CredentialStoreKeychain && selected.KeychainAccount != "" && ownsKeychainAccount(selected.KeychainAccount) {
 		secrets := secretStore()
 		if deleteErr := secrets.Delete(selected.KeychainAccount); deleteErr == nil {
 			result.Removed = append(result.Removed, secrets.Name())
@@ -225,13 +230,35 @@ func clientKeychainAccount(contextName, host string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return keychain.ScopedAccountName(contextName, host, scope)
+	return scopedKeychainAccount(contextName+"@"+host, scope, func() (string, error) {
+		return keychain.ScopedAccountName(contextName, host, scope)
+	})
 }
 
+// errKeychainAccountTooLong refuses a context whose keychain item name would
+// pass the 128 characters the keychain tools accept. Login fails instead of
+// quietly storing the key in the config file.
+var errKeychainAccountTooLong = errors.New("keychain item name is too long")
+
+// scopedKeychainAccount checks the length of base plus its scope before
+// naming the item.
+func scopedKeychainAccount(base, scope string, name func() (string, error)) (string, error) {
+	length := len(base)
+	if scope != "" {
+		length += 1 + len(scope)
+	}
+	if length > keychainAccountLimit {
+		return "", fmt.Errorf("%w: %q needs %d characters for its keychain item, over the %d allowed; use a shorter context name", errKeychainAccountTooLong, base, length, keychainAccountLimit)
+	}
+	return name()
+}
+
+const keychainAccountLimit = 128
+
 // ownsKeychainAccount reports whether this config file alone uses a keychain
-// item, so replacing its key may delete the item. A non-default config file
-// owns only items carrying its own scope: an unscoped item it saved before
-// scoping existed may be the default config file's as well.
+// item, so replacing or clearing its key may delete the item. A non-default
+// config file owns only items carrying its own scope: an unscoped item it
+// saved before scoping existed may be the default config file's as well.
 func ownsKeychainAccount(account string) bool {
 	scope, err := configKeychainScope()
 	if err != nil {
@@ -241,7 +268,9 @@ func ownsKeychainAccount(account string) bool {
 }
 
 // configKeychainScope is empty for the default config file and "config-"
-// plus 10 hex characters of the SHA-256 of the absolute config path otherwise.
+// plus 10 hex characters of the SHA-256 of the config path otherwise. Both
+// paths are compared and hashed with symlinks resolved, so /tmp and
+// /private/tmp, or a symlinked XDG_CONFIG_HOME, name one file once.
 func configKeychainScope() (string, error) {
 	path, err := clientConfigPath()
 	if err != nil {
@@ -250,11 +279,29 @@ func configKeychainScope() (string, error) {
 	if path, err = filepath.Abs(path); err != nil {
 		return "", fmt.Errorf("resolve client config path: %w", err)
 	}
-	if home, homeErr := os.UserHomeDir(); homeErr == nil && path == filepath.Join(home, ".config", "infercrane", "config.json") {
+	path = resolveExistingPath(path)
+	if home, homeErr := os.UserHomeDir(); homeErr == nil && path == resolveExistingPath(filepath.Join(home, ".config", "infercrane", "config.json")) {
 		return "", nil
 	}
 	sum := sha256.Sum256([]byte(path))
 	return "config-" + hex.EncodeToString(sum[:])[:10], nil
+}
+
+// resolveExistingPath resolves symlinks in the longest part of an absolute
+// path that exists; the config file itself may not exist yet.
+func resolveExistingPath(path string) string {
+	dir, rest := filepath.Clean(path), ""
+	for {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return path
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+		dir = parent
+	}
 }
 
 // ClientConfigPath is the config file the CLI reads and writes:

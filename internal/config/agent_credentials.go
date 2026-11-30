@@ -110,9 +110,14 @@ func SaveAgentCredential(contextName, controlURL string, credential AgentCredent
 	if err != nil {
 		return AgentCredential{}, err
 	}
-	account := "agent:" + slot
-	if scope != "" {
-		account += ":" + scope
+	account, err := scopedKeychainAccount("agent:"+slot, scope, func() (string, error) {
+		if scope == "" {
+			return "agent:" + slot, nil
+		}
+		return "agent:" + slot + ":" + scope, nil
+	})
+	if err != nil {
+		return AgentCredential{}, err
 	}
 	result := AgentCredential{AgentID: credential.AgentID, Name: credential.Name, Key: credential.Key, Store: CredentialFromConfigFile, Path: path}
 	if setErr := secrets.Set(account, credential.Key); setErr == nil {
@@ -178,7 +183,7 @@ func ClearAgentCredential(contextName, controlURL string) error {
 	if !ok {
 		return nil
 	}
-	if entry.KeychainAccount != "" {
+	if entry.KeychainAccount != "" && ownsKeychainAccount(entry.KeychainAccount) {
 		_ = secretStore().Delete(entry.KeychainAccount)
 	}
 	delete(stored.Agents, slot)

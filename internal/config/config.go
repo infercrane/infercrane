@@ -155,16 +155,59 @@ func LoadClient() (Config, error) {
 }
 
 func LoadClientContext(contextName string) (Config, error) {
-	return loadClientContext(contextName, true)
+	return loadClientContext(contextName, clientLoad{requireCredential: true})
 }
 
 // LoadClientTarget resolves the control plane, dashboard, and TLS settings of
-// a context without requiring a credential. login, logout, and open use it.
+// a context without requiring a credential. logout, open, doctor, and agent
+// run use it. A named context that does not exist is an error.
 func LoadClientTarget(contextName string) (Config, error) {
-	return loadClientContext(contextName, false)
+	return loadClientContext(contextName, clientLoad{})
 }
 
-func loadClientContext(contextName string, requireCredential bool) (Config, error) {
+// LoadLoginTarget is LoadClientTarget for `infercrane login`: the context may
+// not exist yet, and with no control plane named the sign-in goes to the
+// hosted service even in an environment that holds a key, because login
+// never sends one.
+func LoadLoginTarget(contextName string) (Config, error) {
+	return loadClientContext(contextName, clientLoad{login: true})
+}
+
+type clientLoad struct {
+	requireCredential bool
+	login             bool
+}
+
+// ErrNoControlPlane refuses to pick a control plane for a key the client did
+// not get from a sign-in to it. A server or CI environment holds its own
+// operator key in INFERCRANE_API_KEY; sending it to the hosted service
+// because nothing named a URL would leak it.
+var ErrNoControlPlane = errors.New("no control plane is named for the key in this environment: set INFERCRANE_URL (https://api.infercrane.com for the hosted service)")
+
+// ClientURLFromEnvironment returns the control-plane URL the environment
+// names: INFERCRANE_CONTROL_URL, then INFERCRANE_URL, the same order as the
+// SDKs. The second result is the variable it came from.
+func ClientURLFromEnvironment() (string, string) {
+	for _, name := range []string{"INFERCRANE_CONTROL_URL", "INFERCRANE_URL"} {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return value, name
+		}
+	}
+	return "", ""
+}
+
+// environmentHoldsKey reports a key, or a server configuration, that did not
+// come from signing in to a particular control plane.
+func environmentHoldsKey() bool {
+	for _, name := range []string{"INFERCRANE_API_KEY", "INFERCRANE_AGENT_KEY", "INFERCRANE_DATABASE_URL"} {
+		if os.Getenv(name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func loadClientContext(contextName string, options clientLoad) (Config, error) {
 	stored, err := readClientFile()
 	if err != nil {
 		return Config{}, err
@@ -176,23 +219,29 @@ func loadClientContext(contextName string, requireCredential bool) (Config, erro
 	if contextName != "" {
 		var ok bool
 		selected, ok = stored.Contexts[contextName]
-		if !ok && requireCredential {
-			return Config{}, fmt.Errorf("InferCrane context %q was not found", contextName)
+		if !ok && !options.login {
+			return Config{}, fmt.Errorf("InferCrane context %q was not found; run infercrane context list, or infercrane login --context %s", contextName, contextName)
 		}
 	} else {
 		contextName = "default"
 	}
 	controlURL, savedConsole := selected.URL, selected.ConsoleURL
-	if value := os.Getenv("INFERCRANE_URL"); value != "" {
+	if value, _ := ClientURLFromEnvironment(); value != "" {
 		controlURL = value
 		// A context's saved dashboard belongs to its own control plane. Another
-		// control plane named in INFERCRANE_URL, such as a local stack, gets no
-		// link from it, so a local run never points at the hosted dashboard.
+		// control plane named in the environment, such as a local stack, gets
+		// no link from it, so a local run never points at the hosted dashboard.
 		if strings.TrimRight(value, "/") != strings.TrimRight(selected.URL, "/") {
 			savedConsole = ""
 		}
 	}
 	if controlURL == "" {
+		// The hosted service is the default only where no key could be sent to
+		// it by mistake: a machine with no key yet, or a login.
+		keySaved := selected.APIKey != "" || selected.CredentialStore != ""
+		if !options.login && (environmentHoldsKey() || keySaved) {
+			return Config{}, ErrNoControlPlane
+		}
 		controlURL = HostedControlURL
 	}
 	parsed, parseErr := url.Parse(controlURL)
@@ -210,7 +259,7 @@ func loadClientContext(contextName string, requireCredential bool) (Config, erro
 		secrets := secretStore()
 		apiKey, err = secrets.Get(selected.KeychainAccount)
 		if err != nil {
-			if requireCredential {
+			if options.requireCredential {
 				return Config{}, fmt.Errorf("read the InferCrane credential from the %s: %w; run infercrane login again or set INFERCRANE_API_KEY", secrets.Name(), err)
 			}
 			apiKey = ""
@@ -219,7 +268,7 @@ func loadClientContext(contextName string, requireCredential bool) (Config, erro
 	}
 	if apiKey == "" {
 		source = ""
-		if requireCredential {
+		if options.requireCredential {
 			return Config{}, ErrNotSignedIn
 		}
 	}
@@ -243,7 +292,9 @@ func InitializeClientContext(name, controlURL, apiKey string, selectContext bool
 		name = "default"
 	}
 	if controlURL == "" {
-		controlURL = HostedControlURL
+		// init stores a key it did not get from a sign-in, so it never picks
+		// the hosted service on its own.
+		return "", ErrNoControlPlane
 	}
 	parsed, err := url.Parse(controlURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {

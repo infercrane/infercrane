@@ -24,11 +24,11 @@ Use the SDK version from the same InferCrane release as the control plane.
 
 ## Connect
 
-The SDK talks to the hosted service, `https://api.infercrane.com`, unless you name another control
-plane. Create a key in the dashboard under Settings → Keys, or with `infercrane principal create`,
-and set it in the environment:
+Name the control plane and the key in the environment. For the hosted service, create a key in the
+dashboard under Settings → Keys, or with `infercrane principal create`:
 
 ```bash
+export INFERCRANE_URL=https://api.infercrane.com
 export INFERCRANE_API_KEY=YOUR_KEY
 ```
 
@@ -38,20 +38,23 @@ from infercrane import InferCrane
 client = InferCrane()
 ```
 
-For a self-hosted or local control plane, pass `base_url` or set `INFERCRANE_URL`:
+For a self-hosted or local control plane, set `INFERCRANE_URL` to its address, or pass `base_url`.
+A key passed in code with no control plane named goes to the hosted service:
 
 ```python
-client = InferCrane(base_url="https://infercrane.internal")
+client = InferCrane(api_key="...")  # no URL named: the hosted service
 ```
 
-| Setting | Read from, first match wins | Default |
+| Setting | Read from, first match wins | When none is set |
 |---|---|---|
-| Control URL | `base_url`, `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL` | `https://api.infercrane.com` |
+| Control URL | `base_url`, `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL` | the hosted service for a `api_key` passed in code; an error for a key from `INFERCRANE_API_KEY` |
 | Gateway URL | `gateway_url` | the control URL's host |
 | Key | `api_key`, `INFERCRANE_API_KEY` | none; the constructor raises without one |
 
-`INFERCRANE_URL` is the variable the CLI reads, so one setting points both at the same control
-plane. An empty variable counts as unset.
+The CLI reads `INFERCRANE_CONTROL_URL` and `INFERCRANE_URL` in the same order, so one setting points
+both at the same control plane. An empty variable counts as unset. A key from the environment is
+never sent to the hosted service unasked: a server's environment often holds its own operator key in
+`INFERCRANE_API_KEY`.
 
 ## Submit durable work
 

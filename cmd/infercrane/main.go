@@ -555,7 +555,7 @@ func runLegacy(ctx context.Context, args []string) error {
 }
 func initCommand(args []string) error {
 	fs := newFlagSet("init")
-	controlURL := fs.String("url", "", "control-plane URL (default: INFERCRANE_URL or the hosted service https://api.infercrane.com)")
+	controlURL := fs.String("url", "", "control-plane URL, such as https://api.infercrane.com for the hosted service (default: INFERCRANE_CONTROL_URL or INFERCRANE_URL)")
 	apiKey := fs.String("api-key", "", "existing control-plane credential (prefer INFERCRANE_API_KEY to avoid shell history)")
 	contextName := fs.String("context", "default", "context name")
 	skipCheck := fs.Bool("skip-check", false, "store configuration without validating the control plane")
@@ -567,10 +567,12 @@ func initCommand(args []string) error {
 		return errors.New("--output must be human or json")
 	}
 	if *controlURL == "" {
-		*controlURL = os.Getenv("INFERCRANE_URL")
+		*controlURL, _ = config.ClientURLFromEnvironment()
 	}
 	if *controlURL == "" {
-		*controlURL = config.HostedControlURL
+		// init stores a key it did not get from a sign-in to this control
+		// plane, so it never sends one to the hosted service unasked.
+		return errors.New("init needs the control plane: pass --url (https://api.infercrane.com for the hosted service) or set INFERCRANE_URL")
 	}
 	credential := *apiKey
 	if credential == "" {

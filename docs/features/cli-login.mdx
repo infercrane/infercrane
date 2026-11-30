@@ -24,8 +24,10 @@ View in dashboard → https://console.infercrane.com/settings/cli-sessions
 
 With no `--url`, no `INFERCRANE_URL`, and no saved context, `login` signs in to the hosted service,
 `https://api.infercrane.com`, approved at `https://console.infercrane.com`. A local or self-hosted
-control plane is named with `--url` (saved in the context) or `INFERCRANE_URL`; see
-[Run on this machine](/run-on-this-machine).
+control plane is named with `--url` (saved in the context), `INFERCRANE_CONTROL_URL`, or
+`INFERCRANE_URL`; see [Run on this machine](/run-on-this-machine). Other commands use the hosted
+service by default only when no key comes from the environment; see
+[which control plane a command uses](/cli#which-control-plane-a-command-uses).
 
 ## How it works
 

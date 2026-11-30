@@ -272,6 +272,17 @@ test("the control URL defaults to the hosted service and reads both variables", 
       ),
       ["https://argument.example/api/v1/deployments", "https://gateway.example/v1/chat/completions"],
     );
+    // A key from the environment never goes to the hosted service unasked.
+    const savedKey = process.env["INFERCRANE_API_KEY"];
+    delete process.env["INFERCRANE_CONTROL_URL"];
+    delete process.env["INFERCRANE_URL"];
+    process.env["INFERCRANE_API_KEY"] = "operator-key";
+    try {
+      assert.throws(() => new InferCrane(), /INFERCRANE_URL/);
+    } finally {
+      if (savedKey === undefined) delete process.env["INFERCRANE_API_KEY"];
+      else process.env["INFERCRANE_API_KEY"] = savedKey;
+    }
   } finally {
     for (const [name, value] of [
       ["INFERCRANE_CONTROL_URL", saved.control],

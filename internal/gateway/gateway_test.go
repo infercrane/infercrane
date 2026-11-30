@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -917,7 +918,7 @@ func TestManagedModelAPIInsufficientPrepaidBalanceNeverReachesSupplier(t *testin
 		requests++
 		return nil, errors.New("must not be called")
 	})}
-	billing := &captureManagedBilling{authorizeErr: errors.New("insufficient")}
+	billing := &captureManagedBilling{authorizeErr: fmt.Errorf("conflict: %w: prepaid balance is insufficient", domain.ErrInsufficientCredits)}
 	directory := routes.New()
 	directory.Put(routes.Snapshot{TenantID: "global", Alias: "managed", UpstreamModel: "supplier/model", RouterURL: "https://supplier.invalid/v1", Provider: "runpod-serverless-api", ComputeMode: "external", ExternalPolicyID: "policy"})
 	handler := (&Gateway{Routes: directory, APIKey: "secret", Client: client, ExternalAuthorizer: &oneRequestBudget{remaining: 1}, ManagedBilling: billing}).Handler()
@@ -930,6 +931,28 @@ func TestManagedModelAPIInsufficientPrepaidBalanceNeverReachesSupplier(t *testin
 	}
 	if body := response.Body.String(); !strings.Contains(body, `"code":"insufficient_balance"`) || !strings.Contains(body, "Billing") {
 		t.Fatalf("body=%s", body)
+	}
+}
+
+// Any other billing refusal (an expired rate card, a policy mismatch, a
+// database error) is not a low balance: no 402 and no "add credits".
+func TestManagedModelAPIOtherBillingRefusalsDoNotAskForCredits(t *testing.T) {
+	requests := 0
+	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("must not be called")
+	})}
+	billing := &captureManagedBilling{authorizeErr: errors.New("conflict: managed rate card expired; supplier request was not sent")}
+	directory := routes.New()
+	directory.Put(routes.Snapshot{TenantID: "global", Alias: "managed", UpstreamModel: "supplier/model", RouterURL: "https://supplier.invalid/v1", Provider: "runpod-serverless-api", ComputeMode: "external", ExternalPolicyID: "policy"})
+	handler := (&Gateway{Routes: directory, APIKey: "secret", Client: client, ExternalAuthorizer: &oneRequestBudget{remaining: 1}, ManagedBilling: billing}).Handler()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"managed","messages":[]}`))
+	request.Header.Set("Authorization", "Bearer secret")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	body := response.Body.String()
+	if response.Code != http.StatusServiceUnavailable || requests != 0 || strings.Contains(body, "insufficient_balance") || strings.Contains(body, "credits") || !strings.Contains(body, `"code":null`) {
+		t.Fatalf("response=%d requests=%d body=%s", response.Code, requests, body)
 	}
 }
 

@@ -401,7 +401,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 	}
 	switch name {
 	case "login":
-		stringFlag("url", "", "control-plane URL (default: INFERCRANE_URL, the context's URL, or https://api.infercrane.com)")
+		stringFlag("url", "", "control-plane URL (default: INFERCRANE_CONTROL_URL, INFERCRANE_URL, the context's URL, or https://api.infercrane.com)")
 		stringFlag("console-url", "", "dashboard URL that approves the sign-in")
 		boolFlag("no-browser", "print the URL and code instead of opening a browser")
 	case "open":
@@ -577,7 +577,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("idempotency-key", "", "stable safe-retry key")
 		boolFlag("yes", "stage the destination candidate")
 	case "init":
-		stringFlag("url", "", "control-plane URL (default: INFERCRANE_URL or https://api.infercrane.com)")
+		stringFlag("url", "", "control-plane URL, such as https://api.infercrane.com (default: INFERCRANE_CONTROL_URL or INFERCRANE_URL)")
 		stringFlag("api-key", "", "existing control-plane credential")
 		stringFlag("context", "default", "context name")
 		boolFlag("skip-check", "store configuration without validating connectivity")

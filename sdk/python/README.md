@@ -17,10 +17,11 @@ Use the SDK version from the same InferCrane release as the control plane.
 
 ## Configure
 
-The SDK talks to the hosted service, `https://api.infercrane.com`, unless you name another control
-plane. Create a key in the dashboard under Settings → Keys, or with `infercrane principal create`.
+Name the control plane and the key in the environment. For the hosted service, create a key in the
+dashboard under Settings → Keys, or with `infercrane principal create`:
 
 ```bash
+export INFERCRANE_URL=https://api.infercrane.com
 export INFERCRANE_API_KEY=YOUR_CONTROL_API_KEY
 ```
 
@@ -30,15 +31,14 @@ from infercrane import InferCrane
 infercrane = InferCrane()
 ```
 
-For a self-hosted or local control plane, set its URL as well:
+For a self-hosted or local control plane, set `INFERCRANE_URL` to its address instead.
 
-```bash
-export INFERCRANE_URL=https://infercrane.internal
-```
-
-The control URL comes from the first of: the `base_url` argument, `INFERCRANE_CONTROL_URL`,
-`INFERCRANE_URL` (the variable the CLI reads), and the hosted service. The gateway URL is
-`gateway_url` when given, otherwise the control URL's host.
+The control URL comes from the first of: the `base_url` argument, `INFERCRANE_CONTROL_URL`, and
+`INFERCRANE_URL` (the CLI reads the same two variables in the same order). An empty variable counts
+as unset. With none of them, a key passed as `api_key` goes to the hosted service; a key from
+`INFERCRANE_API_KEY` is refused with an error instead, because a server's environment often holds
+its own operator key there. The gateway URL is `gateway_url` when given, otherwise the control
+URL's host.
 
 Pass `base_url`, `gateway_url`, or `api_key` to the constructor when environment configuration is not
 appropriate. Use `ca_file`, `cert_file`, and `key_file` for a private CA or mutual TLS. Keep

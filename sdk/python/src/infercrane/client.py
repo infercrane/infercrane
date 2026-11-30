@@ -24,9 +24,10 @@ from .generated.api import ControlAPI
 from .generated.models import Deployment, Operation
 
 
-# The hosted service. A local or self-hosted control plane is named with
-# base_url, INFERCRANE_CONTROL_URL, or INFERCRANE_URL (the CLI's variable), in
-# that order. The gateway defaults to the same host.
+# The hosted service, used when api_key is passed and no control plane is
+# named with base_url, INFERCRANE_CONTROL_URL, or INFERCRANE_URL (in that
+# order, as in the CLI). A key from INFERCRANE_API_KEY needs one of them. The
+# gateway defaults to the control plane's host.
 DEFAULT_CONTROL_URL = "https://api.infercrane.com"
 
 
@@ -131,8 +132,17 @@ class InferCrane:
             base_url
             or os.getenv("INFERCRANE_CONTROL_URL", "")
             or os.getenv("INFERCRANE_URL", "")
-            or DEFAULT_CONTROL_URL
         )
+        if not resolved_url:
+            if not api_key:
+                # A key from the environment may be a server's own operator
+                # key; it is never sent to the hosted service unasked.
+                raise ValueError(
+                    "INFERCRANE_API_KEY is set but no control plane is named: "
+                    "set INFERCRANE_URL (https://api.infercrane.com for the "
+                    "hosted service) or pass base_url"
+                )
+            resolved_url = DEFAULT_CONTROL_URL
         if timeout <= 0 or poll_interval <= 0:
             raise ValueError("timeout and poll_interval must be positive")
         if bool(cert_file) != bool(key_file):

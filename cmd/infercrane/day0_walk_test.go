@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -129,5 +130,34 @@ func TestPrincipalListShowsKeysWithoutSecrets(t *testing.T) {
 	}
 	if err = principalAPICommand(context.Background(), cfg, []string{"list", "extra"}); err == nil {
 		t.Fatal("a stray argument must be refused")
+	}
+}
+
+// An operator key in the environment never goes to the hosted service
+// because nothing named a control plane, for any command or for init.
+func TestEnvironmentKeyNeedsANamedControlPlane(t *testing.T) {
+	isolatedClientConfig(t)
+	t.Setenv("INFERCRANE_CONTROL_URL", "")
+	t.Setenv("INFERCRANE_API_KEY", "operator-key-000000000000000000")
+	for _, args := range [][]string{{"deployments"}, {"whoami"}, {"init"}, {"init", "--skip-check"}} {
+		_, stderr, err := runCLI(t, args...)
+		if err == nil || !strings.Contains(stderr, "INFERCRANE_URL") || !strings.Contains(stderr, "https://api.infercrane.com") {
+			t.Fatalf("%v: err=%v stderr=%q", args, err, stderr)
+		}
+	}
+	// The help line says so instead of claiming the hosted service.
+	output, err := captureStdout(t, func() error { return run(context.Background(), nil) })
+	if err != nil || !strings.Contains(output, "no control plane is named") {
+		t.Fatalf("err=%v help=%s", err, output)
+	}
+}
+
+// INFERCRANE_CONTROL_URL comes before INFERCRANE_URL, as in the SDKs.
+func TestCLIReadsTheSDKControlURLVariableFirst(t *testing.T) {
+	recorder := useFakeControlPlane(t)
+	t.Setenv("INFERCRANE_CONTROL_URL", os.Getenv("INFERCRANE_URL"))
+	t.Setenv("INFERCRANE_URL", "http://127.0.0.1:1")
+	if _, _, err := runCLI(t, "integrations", "--output", "json"); err != nil || len(recorder.seen()) != 1 {
+		t.Fatalf("err=%v seen=%v", err, recorder.seen())
 	}
 }

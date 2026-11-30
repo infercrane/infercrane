@@ -81,9 +81,10 @@ writes a `healthy` line.
    `INFERCRANE_API_KEY`, `INFERCRANE_CREDENTIAL_ENCRYPTION_KEY`, and
    `INFERCRANE_WORKER_CREDENTIAL_KEY` from that Secret. There is no Helm chart for the control plane
    yet; `tools/eks-agent-run/manifests/hosted.yaml` is the manifest the qualification ran.
-4. Check it from inside the cluster, naming the control plane's own address (the CLI otherwise
-   targets the hosted service), for example in its pod:
-   `INFERCRANE_URL=http://127.0.0.1:8080 infercrane doctor --kubernetes`.
+4. Check it from inside the cluster. With the operator key in its environment, the CLI needs the
+   control plane's own address and refuses to run without one. In its pod, use the Service name
+   its certificate carries:
+   `INFERCRANE_URL=https://infercrane.infercrane-system.svc:8443 SSL_CERT_FILE=/tls/tls.crt infercrane doctor --kubernetes`.
 
 ## Deploy and serve
 

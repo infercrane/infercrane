@@ -156,6 +156,13 @@ spec:
                 secretKeyRef:
                   name: control-plane
                   key: api-key
+            # The CLI in this pod (doctor, kubectl exec) talks to this control
+            # plane by the name its certificate carries; with the operator key
+            # in the environment and no URL it refuses to run. Pass
+            # SSL_CERT_FILE=/tls/tls.crt on the command (lib.sh icli does);
+            # setting it here would replace the server's own trust roots.
+            - name: INFERCRANE_URL
+              value: "https://infercrane.@@NAMESPACE_HOSTED@@.svc:8443"
             # Stores the keys of servers connected with
             # `infercrane connect --token-env` (the migration's source).
             - name: INFERCRANE_CREDENTIAL_ENCRYPTION_KEY

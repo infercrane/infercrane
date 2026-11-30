@@ -179,7 +179,7 @@ infercrane login --url http://127.0.0.1:8080 --console-url http://127.0.0.1:3200
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--url` | `INFERCRANE_URL`, the context's URL, or the hosted service `https://api.infercrane.com` | Control-plane base URL |
+| `--url` | `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL`, the context's URL, or the hosted service `https://api.infercrane.com` | Control-plane base URL |
 | `--console-url` | `INFERCRANE_CONSOLE_URL`, the control plane's advertised dashboard, or the hosted dashboard | Dashboard that approves the sign-in |
 | `--context` | current context | Context to store the key in |
 | `--no-browser` | off | Print the URL and code instead of opening a browser |
@@ -225,12 +225,22 @@ INFERCRANE_API_KEY='ISSUED_CREDENTIAL' \
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--url` | `INFERCRANE_URL`, or the hosted service `https://api.infercrane.com` | Control-plane base URL |
+| `--url` | `INFERCRANE_CONTROL_URL` or `INFERCRANE_URL`; required otherwise (`https://api.infercrane.com` for the hosted service) | Control-plane base URL |
 | `--context` | `default` | Context name to create and select |
 | `--api-key` | environment | Existing credential; prefer `INFERCRANE_API_KEY` to avoid shell history |
 | `--output` | `human` | `human` or `json` |
 
 `init` verifies authentication through the read-only identity endpoint before writing configuration. Use `--skip-check` only when intentionally configuring an offline control plane. It does not create or enroll a principal.
+
+### Which control plane a command uses
+
+The first of: `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL` (the SDKs read the same two in the same
+order), and the selected context's saved URL. With none of them, a machine with no key at all
+uses the hosted service, `https://api.infercrane.com`, and so does `login`, which never sends a key.
+A key from `INFERCRANE_API_KEY` or `INFERCRANE_AGENT_KEY`, or a server environment with
+`INFERCRANE_DATABASE_URL`, is never sent there unasked: the command stops with
+`set INFERCRANE_URL (https://api.infercrane.com for the hosted service)`. A `--context` that does
+not exist is an error before any request.
 
 ### Contexts and authentication
 

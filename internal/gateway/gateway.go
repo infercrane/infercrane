@@ -532,8 +532,16 @@ func (g *Gateway) forward(r *http.Request, call upstreamCall, route routes.Snaps
 			// cannot reuse a settled charge for another supplier transmission.
 			billingRequestID := "usage_" + randomID()
 			result.billing, err = g.ManagedBilling.AuthorizeManagedUsage(r.Context(), call.tenantID, route.ExternalPolicyID, billingRequestID, route.Provider, route.UpstreamModel)
-			if err != nil {
+			if errors.Is(err, domain.ErrInsufficientCredits) {
 				return result, &refusal{status: http.StatusPaymentRequired, errorType: "prepaid_balance_insufficient", message: modelapirouting.InsufficientBalanceMessage, publicType: "billing_error", code: modelapirouting.InsufficientBalanceCode}
+			}
+			if err != nil {
+				// An expired rate card, a policy mismatch, or a database error:
+				// adding credits would not help, so the caller is not told to.
+				if g.Logger != nil {
+					g.Logger.Error("authorize managed usage", "request_id", call.requestID, "error", err)
+				}
+				return result, &refusal{status: http.StatusServiceUnavailable, errorType: "managed_billing_unavailable", message: "Usage authorization is temporarily unavailable", publicType: "billing_error"}
 			}
 		}
 		if g.ExternalAuthorizer == nil {

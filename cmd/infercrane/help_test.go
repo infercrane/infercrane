@@ -18,6 +18,9 @@ func isolatedClientConfig(t *testing.T) {
 	t.Setenv("INFERCRANE_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
 	t.Setenv("INFERCRANE_API_KEY", "")
 	t.Setenv("INFERCRANE_URL", "")
+	t.Setenv("INFERCRANE_CONTROL_URL", "")
+	t.Setenv("INFERCRANE_AGENT_KEY", "")
+	t.Setenv("INFERCRANE_DATABASE_URL", "")
 	t.Setenv("INFERCRANE_CONTEXT", "")
 }
 

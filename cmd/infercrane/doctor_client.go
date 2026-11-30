@@ -24,7 +24,8 @@ type doctorReport struct {
 	Checks       []doctor.Check      `json:"checks"`
 	Capabilities []doctor.Capability `json:"capabilities,omitempty"`
 	// ServerChecks is "included", "operator_only" (this principal may not
-	// read them), or "not_run" (no reachable, signed-in control plane).
+	// read them), "unavailable" (the control plane did not return them), or
+	// "not_run" (no reachable, signed-in control plane).
 	ServerChecks string `json:"server_checks"`
 	// NotChecked names what this run could not check, in plain words.
 	NotChecked []string `json:"not_checked,omitempty"`
@@ -33,6 +34,7 @@ type doctorReport struct {
 const (
 	serverChecksIncluded     = "included"
 	serverChecksOperatorOnly = "operator_only"
+	serverChecksUnavailable  = "unavailable"
 	serverChecksNotRun       = "not_run"
 )
 
@@ -65,11 +67,8 @@ func clientDoctorChecks(ctx context.Context, cfg config.Config) (checks []doctor
 	case len(settings.Contexts) == 0:
 		checks = append(checks, doctor.Check{Name: "CLI config", Status: doctor.Pass, Message: "No saved context in " + path + "; using " + cfg.ControlURL})
 	default:
-		if _, known := settings.Contexts[cfg.ClientContextName]; !known && cfg.ClientContextName != "default" {
-			checks = append(checks, doctor.Check{Name: "CLI config", Status: doctor.Fail, Message: fmt.Sprintf("Context %q is not in %s", cfg.ClientContextName, path), Remediation: "Run infercrane context list, or infercrane login --context " + cfg.ClientContextName + "."})
-		} else {
-			checks = append(checks, doctor.Check{Name: "CLI config", Status: doctor.Pass, Message: "Context " + cfg.ClientContextName + " in " + path})
-		}
+		// A named context that does not exist failed before doctor ran.
+		checks = append(checks, doctor.Check{Name: "CLI config", Status: doctor.Pass, Message: "Context " + cfg.ClientContextName + " in " + path})
 	}
 
 	reach := cfg
@@ -170,9 +169,10 @@ func doctorCommand(ctx context.Context, cfg config.Config, args []string) error 
 			report.ServerChecks = serverChecksIncluded
 			report.Checks = append(report.Checks, server.Checks...)
 			report.Capabilities = server.Capabilities
-		case errors.As(err, &controlErr) && controlErr.StatusCode == http.StatusForbidden:
+		case errors.As(err, &controlErr) && controlErr.StatusCode == http.StatusForbidden && controlErr.Code == "diagnostics_operator_only":
 			report.ServerChecks = serverChecksOperatorOnly
 		default:
+			report.ServerChecks = serverChecksUnavailable
 			report.Checks = append(report.Checks, doctor.Check{Name: "Server checks", Status: doctor.Warn, Message: "The control plane's own checks could not be read: " + err.Error()})
 		}
 	}
@@ -182,6 +182,8 @@ func doctorCommand(ctx context.Context, cfg config.Config, args []string) error 
 		if *cloud || *serverless || *aws || *gcp || *kubernetes {
 			report.NotChecked = append(report.NotChecked, "--cloud, --serverless, --aws, --gcp, and --kubernetes check the operator's provider credentials and run only for the operator.")
 		}
+	case serverChecksUnavailable:
+		report.NotChecked = append(report.NotChecked, "The control plane's own checks: it did not return them.")
 	case serverChecksNotRun:
 		report.NotChecked = append(report.NotChecked, "The control plane's own checks: sign in first.")
 	}
@@ -223,7 +225,9 @@ func doctorCommand(ctx context.Context, cfg config.Config, args []string) error 
 }
 
 // loadDoctorConfig resolves the selected context without requiring a key, so
-// doctor can report a missing sign-in as a check instead of failing first.
+// doctor can report a missing sign-in as a check instead of failing first. A
+// named context that does not exist, or a key in the environment with no
+// control plane named, fails here, before any request.
 func loadDoctorConfig() (config.Config, error) {
 	return config.LoadClientTarget(os.Getenv("INFERCRANE_CONTEXT"))
 }
