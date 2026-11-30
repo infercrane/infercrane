@@ -78,7 +78,7 @@ falling back. `INFERCRANE_API_KEY` still overrides a stored key, which suits CI.
   with `infercrane principal revoke ID`.
 - **Settings → CLI sessions** in the dashboard lists your CLI sessions with their device, CLI
   version, last use, and expiry, and revokes any of them. Administrators see every member's
-  sessions. The CLI names its version in its `User-Agent` (`infercrane-cli/2.3.0`) on every call, so
+  sessions. The CLI names its version in its `User-Agent` (`infercrane-cli/2.3.1`) on every call, so
   the version shown is the one that last used the session (recorded at most once a minute), not only the one that signed in. Calls
   that name no version, such as a script using the key with `curl`, update last use and keep the
   recorded version.
