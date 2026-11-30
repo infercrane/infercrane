@@ -18946,6 +18946,100 @@
           "observations"
         ],
         "type": "object"
+      },
+      "WorkspaceSuspension": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "suspended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "suspended_by": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "reason",
+          "suspended_by",
+          "suspended_at"
+        ],
+        "type": "object"
+      },
+      "WorkspaceSuspensionEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "type": "boolean"
+          },
+          "data": {
+            "$ref": "#/components/schemas/WorkspaceSuspension"
+          },
+          "in_effect": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "created",
+          "in_effect"
+        ],
+        "type": "object"
+      },
+      "WorkspaceSuspensionLift": {
+        "additionalProperties": false,
+        "properties": {
+          "in_effect": {
+            "type": "boolean"
+          },
+          "lifted": {
+            "type": "boolean"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "lifted",
+          "in_effect"
+        ],
+        "type": "object"
+      },
+      "WorkspaceSuspensionList": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSuspension"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "WorkspaceSuspensionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 400,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -19823,6 +19917,154 @@
         "summary": "Release or settle one open hosted hold with a reason, audited",
         "tags": [
           "Model API administration"
+        ]
+      }
+    },
+    "/api/v1/admin/workspaces/suspensions": {
+      "get": {
+        "operationId": "listWorkspaceSuspensions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSuspensionList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List suspended workspaces using bootstrap authority",
+        "tags": [
+          "Workspace administration"
+        ]
+      }
+    },
+    "/api/v1/admin/workspaces/{id}/suspension": {
+      "delete": {
+        "operationId": "liftWorkspaceSuspension",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceSuspensionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSuspensionLift"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Lift a workspace suspension, audited",
+        "tags": [
+          "Workspace administration"
+        ]
+      },
+      "post": {
+        "operationId": "suspendWorkspace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceSuspensionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSuspensionEnvelope"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Suspend a workspace's API keys, sessions, and model calls, audited",
+        "tags": [
+          "Workspace administration"
         ]
       }
     },
@@ -32631,6 +32873,9 @@
     },
     {
       "name": "Training lineage"
+    },
+    {
+      "name": "Workspace administration"
     }
   ]
 }

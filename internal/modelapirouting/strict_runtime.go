@@ -70,6 +70,8 @@ func (rt *Runtime) serveStrictCandidate(w http.ResponseWriter, r *http.Request, 
 		}
 		rt.settleStrict(request, reservation.ID, Usage{})
 		rt.releaseUndelivered(request, reservation.ID, adapter.Name(), err)
+		code, _ := failureIdentity(err)
+		rt.Telemetry.supplierError(code)
 		if rt.Logger != nil {
 			rt.Logger.Warn("strict hosted model API supplier call failed before a response", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservation.ID, "error", err)
 		}
@@ -204,6 +206,8 @@ func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, ups
 		rt.observeCandidate(candidateID, true)
 	} else if upstreamCtx.Err() == nil && tripsCandidateCircuit(supplierErr) {
 		rt.observeCandidate(candidateID, false)
+		code, _ := failureIdentity(supplierErr)
+		rt.Telemetry.supplierError(code)
 	}
 	rt.settleStrict(request, reservationID, usage)
 	if usage.InputTokens == nil || usage.OutputTokens == nil {
@@ -270,6 +274,11 @@ func (rt *Runtime) chargeObservedOutput(request ProxyRequest, reservationID, ada
 func (rt *Runtime) recordHoldEvidence(request ProxyRequest, reservationID string, evidence ReconciliationEvidence) {
 	evidenceContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	outcome := "no_charge"
+	if evidence.Outcome == ReconciliationUsage {
+		outcome = "observed_output"
+	}
+	rt.Telemetry.holdOutcome(outcome)
 	if err := rt.Billing.RecordReconciliationEvidence(evidenceContext, request.TenantID, reservationID, evidence); err != nil {
 		if rt.Logger != nil {
 			rt.Logger.Error("record hosted model API hold evidence", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservationID, "outcome", evidence.Outcome, "error", err)
@@ -419,8 +428,9 @@ func (rt *Runtime) writeStrictError(w http.ResponseWriter, request ProxyRequest,
 	case supplieradapter.ErrorTimeout:
 		status, message = http.StatusGatewayTimeout, "Inference upstream timed out"
 	}
+	rt.Telemetry.supplierError(supplierErr.Code)
 	if rt.Logger != nil {
-		rt.Logger.Warn("strict hosted model API request failed", "request_id", request.RequestID, "reservation_id", reservationID, "code", supplierErr.Code, "supplier_request_id", supplierErr.SupplierRequestID)
+		rt.Logger.Warn("strict hosted model API request failed", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservationID, "code", supplierErr.Code, "status", status, "supplier_request_id", supplierErr.SupplierRequestID)
 	}
 	writeOpenAIError(w, status, message, errorType, "", param)
 }

@@ -13,6 +13,21 @@ import (
 var ErrNotFound = errors.New("not found")
 var ErrConflict = errors.New("conflict")
 
+// ErrWorkspaceSuspended refuses a principal whose workspace an operator has
+// suspended.
+var ErrWorkspaceSuspended = errors.New("workspace suspended")
+
+// ErrRateLimited refuses work that would exceed a configured rate.
+var ErrRateLimited = errors.New("rate limited")
+
+// WorkspaceSuspension is an operator's block on one workspace.
+type WorkspaceSuspension struct {
+	TenantID    string    `json:"workspace_id"`
+	Reason      string    `json:"reason"`
+	SuspendedBy string    `json:"suspended_by"`
+	SuspendedAt time.Time `json:"suspended_at"`
+}
+
 // ErrResidency refuses a binding, route, or request that would let request
 // content leave a customer-cloud endpoint. It is a conflict.
 var ErrResidency = fmt.Errorf("%w: endpoint residency customer-cloud allows only servers an InferCrane agent owns", ErrConflict)

@@ -346,7 +346,10 @@ type API struct {
 	PassportPrivateKey       ed25519.PrivateKey
 	EndpointRefresh          func(context.Context) error
 	CredentialRefresh        func(context.Context) error
-	DiscoveryClient          *http.Client
+	// SuspensionRefresh reloads the in-memory suspended-workspace snapshot
+	// after an operator suspends or lifts a workspace.
+	SuspensionRefresh func(context.Context) error
+	DiscoveryClient   *http.Client
 	// HuggingFaceSearch answers live searches of the public Hugging Face
 	// models API. Nil disables the search route with a typed 503.
 	HuggingFaceSearch *huggingfacesearch.Searcher
@@ -767,6 +770,9 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/billing/ledger", a.auth(authz.Read, a.managedWalletLedger))
 	mux.HandleFunc("POST /api/v1/billing/checkout-sessions", a.auth(authz.Read, a.createManagedCheckoutSession))
 	mux.HandleFunc("POST /api/v1/billing/webhooks/stripe", a.managedStripeWebhook)
+	mux.HandleFunc("GET /api/v1/admin/workspaces/suspensions", a.auth(authz.ManageTenant, a.listWorkspaceSuspensions))
+	mux.HandleFunc("POST /api/v1/admin/workspaces/{id}/suspension", a.auth(authz.ManageTenant, a.suspendWorkspace))
+	mux.HandleFunc("DELETE /api/v1/admin/workspaces/{id}/suspension", a.auth(authz.ManageTenant, a.liftWorkspaceSuspension))
 	mux.HandleFunc("POST /api/v1/admin/billing/credits", a.auth(authz.ManageTenant, a.creditManagedWallet))
 	mux.HandleFunc("GET /api/v1/admin/billing/reservations", a.auth(authz.ManageTenant, a.managedUsageReservations))
 	mux.HandleFunc("POST /api/v1/admin/billing/reservations/{id}/settlement", a.auth(authz.ManageTenant, a.settleManagedUsage))
@@ -7856,6 +7862,15 @@ func (a API) auth(action authz.Action, next http.HandlerFunc) http.HandlerFunc {
 			principal = domain.Principal{ID: "bootstrap", TenantID: "global", Name: "bootstrap", Role: string(authz.Admin), Kind: "bootstrap", Scopes: authz.DefaultScopeNames(authz.Admin)}
 		} else if a.Authenticator != nil && token != "" {
 			resolved, err := a.Authenticator.AuthenticatePrincipal(r.Context(), token)
+			if errors.Is(err, domain.ErrWorkspaceSuspended) {
+				writeError(w, http.StatusForbidden, "workspace_suspended", "this workspace is suspended; contact InferCrane to restore access")
+				return
+			}
+			if errors.Is(err, domain.ErrRateLimited) {
+				w.Header().Set("Retry-After", "60")
+				writeError(w, http.StatusTooManyRequests, "signup_rate_limited", "Many people are signing up right now, so your workspace could not be created yet. Your sign-in worked; reload the page in a minute.")
+				return
+			}
 			if err == nil {
 				principal = resolved
 			}

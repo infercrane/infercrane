@@ -261,6 +261,11 @@ field in `message` and in `param`:
 
 ## Handle capacity safely
 
+Each workspace can send 300 hosted requests a minute, with bursts of 60, and have 32 running at once.
+Over either limit, the request answers `429` with `error.code` `rate_limit_exceeded` and a
+`Retry-After` header, and nothing is reserved from your balance. A `429` without that code comes
+from the model provider.
+
 InferCrane returns `429 Too Many Requests` before an overloaded request enters an unbounded queue.
 Retry with exponential backoff and jitter. Respect `Retry-After` when it is present, and reuse your
 application request ID when retrying an operation that must be idempotent.

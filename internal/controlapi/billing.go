@@ -5,10 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
@@ -117,30 +121,36 @@ func releaseFundingIntentLease(requestContext context.Context, store managedBill
 
 func (a API) managedStripeWebhook(w http.ResponseWriter, r *http.Request) {
 	if a.BillingCheckout == nil {
+		stripeWebhookFailed("unconfigured", "", "", nil)
 		writeError(w, http.StatusServiceUnavailable, "funding_unavailable", "payment webhook is not configured")
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
+		stripeWebhookFailed("invalid_body", "", "", err)
 		writeError(w, http.StatusBadRequest, "invalid_request", "payment webhook body is invalid")
 		return
 	}
 	payment, err := a.BillingCheckout.ParseWebhook(body, r.Header.Get("Stripe-Signature"))
 	if err != nil {
+		stripeWebhookFailed(stripeWebhookParseFailure(err), "", "", err)
 		writeError(w, http.StatusBadRequest, "invalid_signature", "payment webhook could not be verified")
 		return
 	}
 	store, ok := a.Store.(managedBillingStore)
 	if !ok {
+		stripeWebhookFailed("unconfigured", payment.EventID, payment.EventType, nil)
 		writeError(w, http.StatusNotImplemented, "capability_unavailable", "managed billing storage is not configured")
 		return
 	}
 	result, err := store.ProcessManagedPaymentEvent(r.Context(), payment)
 	if errors.Is(err, domain.ErrConflict) {
+		stripeWebhookFailed("conflict", payment.EventID, payment.EventType, err)
 		writeError(w, http.StatusConflict, "payment_conflict", "verified payment event conflicts with recorded funding intent")
 		return
 	}
 	if err != nil {
+		stripeWebhookFailed("processing_failed", payment.EventID, payment.EventType, err)
 		writeError(w, http.StatusInternalServerError, "payment_processing_failed", "verified payment event could not be persisted")
 		return
 	}
@@ -310,4 +320,61 @@ func (a API) releaseManagedUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: request.TenantID, Actor: actor.Name, Action: "managed_usage.release", ResourceType: "managed_usage_reservation", ResourceName: reservationID, Outcome: "succeeded"})
 	writeJSON(w, http.StatusOK, map[string]any{"released": true, "reservation_id": reservationID})
+}
+
+// stripeWebhookFailures counts refused Stripe webhook deliveries by reason.
+// Stripe's own delivery log was the only record of these before.
+var stripeWebhookFailures = struct {
+	sync.Mutex
+	byReason map[string]uint64
+	loggedAt map[string]time.Time
+}{byReason: map[string]uint64{}, loggedAt: map[string]time.Time{}}
+
+// stripeWebhookParseFailure classifies a webhook that failed verification or
+// decoding. The classes match the messages in managedbilling.
+func stripeWebhookParseFailure(err error) string {
+	message := err.Error()
+	switch {
+	case strings.Contains(message, "livemode"):
+		return "livemode_mismatch"
+	case strings.HasPrefix(message, "verify Stripe webhook"), strings.Contains(message, "signature are required"):
+		return "invalid_signature"
+	default:
+		return "invalid_event"
+	}
+}
+
+func stripeWebhookFailed(reason, eventID, eventType string, err error) {
+	// The endpoint is public, so unverified deliveries log once a minute per
+	// reason; verified events with an ID always log.
+	stripeWebhookFailures.Lock()
+	stripeWebhookFailures.byReason[reason]++
+	now := time.Now()
+	if eventID == "" && now.Sub(stripeWebhookFailures.loggedAt[reason]) < time.Minute {
+		stripeWebhookFailures.Unlock()
+		return
+	}
+	stripeWebhookFailures.loggedAt[reason] = now
+	stripeWebhookFailures.Unlock()
+	attributes := []any{"reason", reason, "event_id", eventID, "event_type", eventType}
+	if err != nil {
+		attributes = append(attributes, "error", err.Error())
+	}
+	slog.Default().Warn("Stripe webhook refused", attributes...)
+}
+
+// WriteStripeWebhookPrometheus writes refused Stripe webhook deliveries by
+// reason.
+func WriteStripeWebhookPrometheus(w io.Writer) {
+	stripeWebhookFailures.Lock()
+	defer stripeWebhookFailures.Unlock()
+	reasons := make([]string, 0, len(stripeWebhookFailures.byReason))
+	for reason := range stripeWebhookFailures.byReason {
+		reasons = append(reasons, reason)
+	}
+	sort.Strings(reasons)
+	fmt.Fprintf(w, "# TYPE infercrane_stripe_webhook_failures_total counter\n")
+	for _, reason := range reasons {
+		fmt.Fprintf(w, "infercrane_stripe_webhook_failures_total{reason=%q} %d\n", reason, stripeWebhookFailures.byReason[reason])
+	}
 }
