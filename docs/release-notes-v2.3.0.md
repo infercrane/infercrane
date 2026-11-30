@@ -53,6 +53,13 @@ infercrane doctor
 - **A low balance says so.** When your prepaid balance is too low, the hosted service answers 402
   with `code: "insufficient_balance"` and says to add credits under Billing. `infercrane request`
   prints a refusal as one line with the next step, the code and the request ID, never the raw body.
+- **Common OpenAI clients work with hosted models.** The hosted API accepts
+  `stream_options.include_usage`, `max_completion_tokens`, `top_p`, `stop`, `seed`, the penalties,
+  `n: 1` and `user`, so the OpenAI SDKs, LangChain and the Vercel AI SDK call it unchanged. A refusal
+  names the field, for example `Field 'tools' is not supported for glm-5.3-flash`. Read
+  [Request fields](/model-apis#request-fields).
+- **Checkout returns to your billing page with its session.** After a Stripe payment the dashboard
+  receives the Checkout session ID.
 - **Hosted spend is in the billing ledger.** `GET /api/v1/billing/ledger` lists each hosted Model
   API charge as a `settlement`, so the entries add up to your wallet balance.
 - **Every hosted call has a request ID you can look up.** `infercrane request` prints the
