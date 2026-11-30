@@ -2565,8 +2565,9 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 	wait := fs.Bool("wait", false, "wait for provider cleanup")
 	waitTimeout := fs.Duration("wait-timeout", 0, "stop waiting after this duration; provider cleanup continues")
 	idempotencyKey := fs.String("idempotency-key", "", "safe retry key")
+	forgetUnreachable := fs.Bool("forget-unreachable", false, "remove replicas on a provider this control plane cannot reach from InferCrane's records only")
 	output := fs.String("output", "human", "human or json")
-	name, err := parseSubjectFlags(fs, args, 0, "usage: infercrane delete DEPLOYMENT [--plan | --yes] [--wait] [--output human|json]")
+	name, err := parseSubjectFlags(fs, args, 0, "usage: infercrane delete DEPLOYMENT [--plan | --yes] [--wait] [--forget-unreachable] [--output human|json]")
 	if err != nil {
 		return err
 	}
@@ -2577,6 +2578,9 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 		return errors.New("--wait-timeout must be non-negative and requires --wait")
 	}
 	actions := []string{"withdraw deployment from new routing", "delete every provider resource and verify inventory absence", "delete the endpoint InferCrane created for the deployment unless another backend is bound to it", "release the deployment name so it can be deployed again"}
+	if *forgetUnreachable {
+		actions = []string{"withdraw deployment from new routing", "delete every provider resource on a provider this control plane can reach, and verify inventory absence", "remove replicas on a provider this control plane cannot reach from InferCrane's records only; nothing at that provider is touched, so delete what is left there yourself", "delete the endpoint InferCrane created for the deployment unless another backend is bound to it", "release the deployment name so it can be deployed again"}
+	}
 	if *planOnly {
 		if *output == "json" {
 			encoded, _ := json.MarshalIndent(map[string]any{"deployment": name, "actions": actions}, "", "  ")
@@ -2604,7 +2608,11 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 		Operation          domain.Operation  `json:"operation"`
 		CancelledOperation *domain.Operation `json:"cancelled_operation"`
 	}
-	if err := controlJSON(ctx, cfg, http.MethodDelete, "/api/v1/deployments/"+url.PathEscape(name), *idempotencyKey, nil, &response); err != nil {
+	deletePath := "/api/v1/deployments/" + url.PathEscape(name)
+	if *forgetUnreachable {
+		deletePath += "?forget_unreachable=true"
+	}
+	if err := controlJSON(ctx, cfg, http.MethodDelete, deletePath, *idempotencyKey, nil, &response); err != nil {
 		return fmt.Errorf("%w; safe retry key: %s", err, *idempotencyKey)
 	}
 	if response.CancelledOperation != nil && *output == "human" {
@@ -2629,8 +2637,41 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 		fmt.Println(string(encoded))
 	} else if *output == "human" {
 		fmt.Printf("Deployment  %s\nOperation   %s\nStatus      %s\nRetry key   %s\n", name, response.Operation.ID, outputTheme(*output).badge(response.Operation.Status), *idempotencyKey)
+		if *forgetUnreachable && response.Operation.Status == "succeeded" {
+			var finished struct {
+				Result json.RawMessage `json:"result"`
+			}
+			if err := controlJSON(ctx, cfg, http.MethodGet, "/api/v1/operations/"+url.PathEscape(response.Operation.ID), "", nil, &finished); err == nil {
+				fmt.Print(forgottenReplicasText(finished.Result))
+			}
+		}
 	}
 	return nil
+}
+
+// forgottenReplicasText says which replicas a delete removed from
+// InferCrane's records only, and that nothing at their provider was touched.
+// It is empty when the delete touched every provider it needed.
+func forgottenReplicasText(resultJSON []byte) string {
+	var result struct {
+		RecordsOnly []struct {
+			Ordinal            int    `json:"ordinal"`
+			Provider           string `json:"provider"`
+			ProviderResourceID string `json:"provider_resource_id"`
+			ExternalKey        string `json:"external_key"`
+		} `json:"records_only"`
+	}
+	if json.Unmarshal(resultJSON, &result) != nil || len(result.RecordsOnly) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\nRemoved from InferCrane's records only. Nothing at the provider was touched for:\n")
+	for _, replica := range result.RecordsOnly {
+		resource := emptyAs(replica.ProviderResourceID, emptyAs(replica.ExternalKey, "unknown resource"))
+		fmt.Fprintf(&b, "  replica %d on %s: %s\n", replica.Ordinal, emptyAs(replica.Provider, "an unrecorded provider"), resource)
+	}
+	b.WriteString("Check that provider and delete anything still running there yourself.\n")
+	return b.String()
 }
 
 func controlJSON(ctx context.Context, cfg config.Config, method, path, idempotencyKey string, requestBody, responseBody any) error {

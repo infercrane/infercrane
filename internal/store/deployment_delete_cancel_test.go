@@ -153,3 +153,58 @@ func TestDeleteRefusesAnUnfinishedOperationOfAnotherKind(t *testing.T) {
 		t.Fatalf("plain delete err=%v", err)
 	}
 }
+
+// Written for PostgreSQL (INFERCRANE_TEST_DATABASE_URL); it skips without it.
+func TestAFailedDeleteCanBeResubmittedOnceAndOnlyWhileStalled(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, ctx)
+	deleteKinds := []string{"deployment.delete", "deployment.serverless.delete"}
+	name := "stalled-" + time.Now().UTC().Format("150405.000000000")
+	deployment, _ := submitStuckDeploy(t, ctx, s, name)
+	if _, err := s.StalledDeploymentDeleteForTenant(ctx, "global", name, deleteKinds); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a serving deployment reported a stalled delete: %v", err)
+	}
+	deletion, err := s.SubmitDeploymentDeleteCancelling(ctx, "global", name, deployment.ID, deleteRequest(deployment), deployKinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// While the delete is unresolved it has not stalled.
+	if _, err = s.StalledDeploymentDeleteForTenant(ctx, "global", name, deleteKinds); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unresolved delete reported stalled: %v", err)
+	}
+	if _, err = s.ExecContext(ctx, `UPDATE operations SET status='failed',error_code='provider_backend_unavailable',completed_at=NOW() WHERE id=?`, deletion.Operation.ID); err != nil {
+		t.Fatal(err)
+	}
+	stalled, err := s.StalledDeploymentDeleteForTenant(ctx, "global", name, deleteKinds)
+	if err != nil || stalled.DeploymentID != deployment.ID || stalled.Kind != "deployment.delete" {
+		t.Fatalf("stalled=%+v err=%v", stalled, err)
+	}
+	retry := domain.Operation{Kind: "deployment.delete", IdempotencyKey: "retry-" + name, RequestJSON: `{"deployment_id":"` + deployment.ID + `","name":"` + name + `","tenant_id":"global","forget_unreachable":true}`}
+	resubmitted, err := s.ResubmitDeploymentDelete(ctx, "global", name, deployment.ID, retry)
+	if err != nil || !resubmitted.Created || resubmitted.Operation.Status != "pending" || resubmitted.Operation.ID == deletion.Operation.ID {
+		t.Fatalf("resubmitted=%+v err=%v", resubmitted, err)
+	}
+	// The same key returns the same retry; a new key conflicts with it.
+	again, err := s.ResubmitDeploymentDelete(ctx, "global", name, deployment.ID, retry)
+	if err != nil || again.Created || again.Operation.ID != resubmitted.Operation.ID {
+		t.Fatalf("again=%+v err=%v", again, err)
+	}
+	retry.IdempotencyKey = "second-" + name
+	if _, err = s.ResubmitDeploymentDelete(ctx, "global", name, deployment.ID, retry); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second concurrent retry err=%v", err)
+	}
+	// A finished delete has nothing left to retry.
+	if _, err = s.ExecContext(ctx, `UPDATE operations SET status='succeeded',completed_at=NOW() WHERE id=?`, resubmitted.Operation.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteDeploymentForTenant(ctx, "global", name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.StalledDeploymentDeleteForTenant(ctx, "global", name, deleteKinds); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a deleted deployment reported a stalled delete: %v", err)
+	}
+	retry.IdempotencyKey = "third-" + name
+	if _, err = s.ResubmitDeploymentDelete(ctx, "global", name, deployment.ID, retry); err == nil {
+		t.Fatal("a deleted deployment accepted another delete")
+	}
+}

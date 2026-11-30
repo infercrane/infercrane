@@ -148,6 +148,34 @@ The cleanup of an InferCrane Cloud deployment at the end of its prepaid runtime 
 it cancels an unfinished deploy no worker holds and deletes the deployment, and otherwise tries again
 on its next pass. See [managed deployments](/architecture/managed-deployments).
 
+### Retry a delete that failed
+
+A delete withdraws the deployment from routing before its cleanup runs. If that cleanup then fails or
+is cancelled, the deployment no longer appears in `infercrane deployments`, but its records stay
+until a delete finishes. Run `infercrane delete NAME --yes` again: InferCrane queues the same cleanup
+again (`retried_stalled_delete: true` in the response) instead of answering `not_found`.
+
+### Delete a deployment on a provider this control plane cannot reach
+
+Each replica is deleted through the replica backend registered for its provider. A deployment
+created by another build or configuration of InferCrane can name a provider that has no backend
+here. Its delete then fails with `provider_backend_unavailable`, and the message says that nothing at
+the provider was touched.
+
+To remove such a deployment from InferCrane's records, delete it with `--forget-unreachable`:
+
+```bash
+infercrane delete mistral-7b-instruct-production --plan --forget-unreachable
+infercrane delete mistral-7b-instruct-production --yes --wait --forget-unreachable
+```
+
+For each replica whose provider has no backend here, InferCrane removes its record without any
+provider call. Nothing at that provider is touched, so a server or cluster it started may still be
+running and billing there. The command lists those replicas with their provider resource IDs, and
+the operation result lists them under `records_only`. Check the provider and delete what is left
+there yourself. Replicas on a provider that does have a backend here are still deleted at the
+provider and verified absent. The API form is `DELETE /api/v1/deployments/{name}?forget_unreachable=true`.
+
 ## Deploy a deleted name again
 
 Once a delete, or the cleanup after a cancelled first deploy, has finished, the same name can be

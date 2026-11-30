@@ -36,3 +36,38 @@ func TestDeleteSaysWhichUnfinishedDeployItCancelled(t *testing.T) {
 		t.Fatalf("output=%q err=%v", output, err)
 	}
 }
+
+func TestDeleteForgetUnreachableSaysWhatWasLeftAtTheProvider(t *testing.T) {
+	var deleteQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/deployments/qwen":
+			deleteQuery = r.URL.RawQuery
+			_, _ = w.Write([]byte(`{"operation":{"id":"delete-1","kind":"deployment.delete","status":"pending"},"created":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/operations/delete-1":
+			_, _ = w.Write([]byte(`{"id":"delete-1","kind":"deployment.delete","status":"succeeded","progress":100,"result":{"deleted":true,"records_only":[{"ordinal":0,"provider":"retired-adapter","provider_resource_id":"cluster-r0","external_key":"qwen-r0"}]}}`))
+		default:
+			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	cfg := config.Config{ControlURL: server.URL, APIKey: "secret"}
+	output, err := captureStdout(t, func() error {
+		return deleteAPICommand(context.Background(), cfg, []string{"qwen", "--yes", "--wait", "--forget-unreachable", "--idempotency-key", "delete-1"})
+	})
+	if err != nil || deleteQuery != "forget_unreachable=true" {
+		t.Fatalf("query=%q output=%q err=%v", deleteQuery, output, err)
+	}
+	for _, want := range []string{"Removed from InferCrane's records only. Nothing at the provider was touched", "replica 0 on retired-adapter: cluster-r0", "delete anything still running there yourself"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("output %q does not say %q", output, want)
+		}
+	}
+
+	output, err = captureStdout(t, func() error {
+		return deleteAPICommand(context.Background(), cfg, []string{"qwen", "--plan", "--forget-unreachable"})
+	})
+	if err != nil || !strings.Contains(output, "nothing at that provider is touched") {
+		t.Fatalf("plan output=%q err=%v", output, err)
+	}
+}

@@ -5939,17 +5939,25 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key is required and must not exceed 128 characters")
 		return
 	}
+	forgetUnreachable := false
+	if raw, present := r.URL.Query()["forget_unreachable"]; present {
+		if len(raw) != 1 || (raw[0] != "true" && raw[0] != "false") {
+			writeError(w, http.StatusBadRequest, "invalid_request", "forget_unreachable must be true or false")
+			return
+		}
+		forgetUnreachable = raw[0] == "true"
+	}
 	principal := r.Context().Value(identityKey{}).(domain.Principal)
 	resolved, err := a.Store.ResolveForTenant(r.Context(), principal.TenantID, r.PathValue("name"))
 	if errors.Is(err, domain.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		a.resubmitStalledDeploymentDelete(w, r, principal, key, forgetUnreachable)
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "deployment lookup failed")
 		return
 	}
-	request := workflows.DeleteRequest{DeploymentID: resolved.Deployment.ID, Name: resolved.Deployment.Name, Actor: principal.Name, TenantID: principal.TenantID}
+	request := workflows.DeleteRequest{DeploymentID: resolved.Deployment.ID, Name: resolved.Deployment.Name, Actor: principal.Name, TenantID: principal.TenantID, ForgetUnreachable: forgetUnreachable}
 	encoded, _ := json.Marshal(request)
 	deleteKind := workflows.DeleteKind
 	for _, target := range resolved.Targets {
@@ -5985,6 +5993,50 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", "/api/v1/operations/"+deletion.Operation.ID)
 	writeJSON(w, http.StatusAccepted, response)
+}
+
+type stalledDeploymentDeleteStore interface {
+	StalledDeploymentDeleteForTenant(context.Context, string, string, []string) (store.StalledDeploymentDelete, error)
+	ResubmitDeploymentDelete(context.Context, string, string, string, domain.Operation) (store.DeploymentDeletion, error)
+}
+
+// resubmitStalledDeploymentDelete retries the delete of a deployment whose
+// earlier delete was accepted but failed or was cancelled. Routing was
+// withdrawn then, so the deployment no longer resolves by name; only its
+// cleanup is queued again, with the same operation kind.
+func (a API) resubmitStalledDeploymentDelete(w http.ResponseWriter, r *http.Request, principal domain.Principal, key string, forgetUnreachable bool) {
+	stalledStore, ok := a.Store.(stalledDeploymentDeleteStore)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		return
+	}
+	name := r.PathValue("name")
+	stalled, err := stalledStore.StalledDeploymentDeleteForTenant(r.Context(), principal.TenantID, name, []string{workflows.DeleteKind, workflows.ServerlessDeleteKind})
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "deployment lookup failed")
+		return
+	}
+	request := workflows.DeleteRequest{DeploymentID: stalled.DeploymentID, Name: name, Actor: principal.Name, TenantID: principal.TenantID, ForgetUnreachable: forgetUnreachable}
+	encoded, _ := json.Marshal(request)
+	deletion, err := stalledStore.ResubmitDeploymentDelete(r.Context(), principal.TenantID, name, stalled.DeploymentID, domain.Operation{Kind: stalled.Kind, IdempotencyKey: key, RequestJSON: string(encoded)})
+	if errors.Is(err, domain.ErrConflict) {
+		writeError(w, http.StatusConflict, "conflict", err.Error())
+		return
+	}
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "deletion could not be submitted")
+		return
+	}
+	w.Header().Set("Location", "/api/v1/operations/"+deletion.Operation.ID)
+	writeJSON(w, http.StatusAccepted, map[string]any{"operation": operationResponse(deletion.Operation), "created": deletion.Created, "retried_stalled_delete": true})
 }
 
 // unresolvedOperationMessage says why a delete left the deployment's

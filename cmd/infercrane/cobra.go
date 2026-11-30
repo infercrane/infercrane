@@ -664,6 +664,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 		boolFlag("yes", "confirm destructive deletion")
 		boolFlag("wait", "follow provider cleanup")
 		stringFlag("idempotency-key", "", "stable safe-retry key")
+		boolFlag("forget-unreachable", "remove replicas on a provider this control plane cannot reach from InferCrane's records only, without touching the provider")
 	case "benchmark":
 		intFlag("requests", 100, "request count")
 		intFlag("concurrency", 10, "concurrent requests")
@@ -854,7 +855,7 @@ func completionFor(command string) func(*cobra.Command, []string, string) ([]str
 		"status":      {"--watch", "--output"},
 		"logs":        {"--follow", "--since", "--type", "--output"},
 		"events":      {"--output"},
-		"delete":      {"--plan", "--yes", "--wait", "--idempotency-key", "--output"},
+		"delete":      {"--plan", "--yes", "--wait", "--forget-unreachable", "--idempotency-key", "--output"},
 		"migrate":     {"--binding", "--window", "--max-requests", "--authority", "--input-usd", "--cached-input-usd", "--output-usd", "--valid-until", "--source", "--verdict", "--percent", "--output"},
 		"benchmark":   {"--requests", "--concurrency", "--input-tokens", "--output-tokens", "--random-seed", "--profile", "--revision", "--streaming", "--ttft-slo-ms", "--tpot-slo-ms", "--latency-slo-ms", "--output"},
 		"recipe":      {"--name", "--version", "--benchmark", "--output"},
