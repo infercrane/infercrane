@@ -376,7 +376,9 @@ class ControlURLTest(unittest.TestCase):
 
     def test_hosted_service_is_the_default(self):
         client = self._client({})
-        self.assertEqual(client._transport.base_url, "https://api.infercrane.com/api/v1")
+        self.assertEqual(
+            client._transport.base_url, "https://api.infercrane.com/api/v1"
+        )
         self.assertEqual(client.gateway_url, "https://api.infercrane.com")
 
     def test_cli_variable_names_a_self_hosted_control_plane(self):
@@ -423,7 +425,9 @@ class ControlURLTest(unittest.TestCase):
 
     def test_empty_variables_fall_through_to_the_hosted_service(self):
         client = self._client({"INFERCRANE_CONTROL_URL": "", "INFERCRANE_URL": ""})
-        self.assertEqual(client._transport.base_url, "https://api.infercrane.com/api/v1")
+        self.assertEqual(
+            client._transport.base_url, "https://api.infercrane.com/api/v1"
+        )
 
 
 if __name__ == "__main__":

@@ -208,6 +208,11 @@ func environmentHoldsKey() bool {
 }
 
 func loadClientContext(contextName string, options clientLoad) (Config, error) {
+	// A half-configured client TLS identity is reported before anything else.
+	clientCert, clientKey := env("INFERCRANE_CLIENT_TLS_CERT_FILE", ""), env("INFERCRANE_CLIENT_TLS_KEY_FILE", "")
+	if (clientCert == "") != (clientKey == "") {
+		return Config{}, errors.New("INFERCRANE_CLIENT_TLS_CERT_FILE and INFERCRANE_CLIENT_TLS_KEY_FILE must be configured together")
+	}
 	stored, err := readClientFile()
 	if err != nil {
 		return Config{}, err
@@ -271,10 +276,6 @@ func loadClientContext(contextName string, options clientLoad) (Config, error) {
 		if options.requireCredential {
 			return Config{}, ErrNotSignedIn
 		}
-	}
-	clientCert, clientKey := env("INFERCRANE_CLIENT_TLS_CERT_FILE", ""), env("INFERCRANE_CLIENT_TLS_KEY_FILE", "")
-	if (clientCert == "") != (clientKey == "") {
-		return Config{}, errors.New("INFERCRANE_CLIENT_TLS_CERT_FILE and INFERCRANE_CLIENT_TLS_KEY_FILE must be configured together")
 	}
 	return Config{ControlURL: controlURL, APIKey: apiKey, ConsoleURL: consoleURL, ClientContextName: contextName, CredentialSource: source, ClientTLSCertFile: clientCert, ClientTLSKeyFile: clientKey, ClientTLSCAFile: env("INFERCRANE_CLIENT_TLS_CA_FILE", "")}, nil
 }
