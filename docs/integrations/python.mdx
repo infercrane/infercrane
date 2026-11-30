@@ -22,16 +22,40 @@ a virtual environment, so a bare `python -m pip install` fails there.
 
 Use the SDK version from the same InferCrane release as the control plane.
 
-## Submit durable work
+## Connect
+
+The SDK talks to the hosted service, `https://api.infercrane.com`, unless you name another control
+plane. Create a key in the dashboard under Settings → Keys, or with `infercrane principal create`,
+and set it in the environment:
+
+```bash
+export INFERCRANE_API_KEY=YOUR_KEY
+```
 
 ```python
 from infercrane import InferCrane
 
-client = InferCrane(
-    api_key="...",
-    base_url="https://infercrane.internal",
-)
+client = InferCrane()
+```
 
+For a self-hosted or local control plane, pass `base_url` or set `INFERCRANE_URL`:
+
+```python
+client = InferCrane(base_url="https://infercrane.internal")
+```
+
+| Setting | Read from, first match wins | Default |
+|---|---|---|
+| Control URL | `base_url`, `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL` | `https://api.infercrane.com` |
+| Gateway URL | `gateway_url` | the control URL's host |
+| Key | `api_key`, `INFERCRANE_API_KEY` | none; the constructor raises without one |
+
+`INFERCRANE_URL` is the variable the CLI reads, so one setting points both at the same control
+plane. An empty variable counts as unset.
+
+## Submit durable work
+
+```python
 operation = client.deploy(
     name="qwen-prod",
     model="Qwen/Qwen3-8B",
@@ -60,7 +84,7 @@ for event in client.stream_chat(
 ```python Async operation
 from infercrane import AsyncInferCrane
 
-client = AsyncInferCrane(api_key="...", base_url="https://infercrane.internal")
+client = AsyncInferCrane()  # same settings as InferCrane
 operation = await client.deploy(
     name="qwen-prod",
     model="Qwen/Qwen3-8B",

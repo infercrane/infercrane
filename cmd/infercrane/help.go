@@ -163,7 +163,7 @@ func accountLine(t theme) string {
 		host = parsed.Host
 	}
 	if host == "" {
-		host = "127.0.0.1:8080"
+		host = strings.TrimPrefix(config.HostedControlURL, "https://")
 	}
 	label := "Using " + host
 	if known && name != "" {
@@ -342,6 +342,9 @@ func humanError(err error) (string, []string) {
 				code += " · safe to retry"
 			}
 			hints = append(hints, code)
+		}
+		if controlErr.RequestID != "" {
+			hints = append(hints, "Request ID: "+controlErr.RequestID)
 		}
 		return message, hints
 	}

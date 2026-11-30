@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,10 @@ const (
 	CredentialFromConfigFile  = "config file"
 	// HostedConsoleURL is the InferCrane dashboard for the hosted product.
 	HostedConsoleURL = "https://console.infercrane.com"
+	// HostedControlURL is the hosted control plane. A client command uses it
+	// when no URL comes from a flag, INFERCRANE_URL, or a saved context. A
+	// local or self-hosted control plane is named with one of those.
+	HostedControlURL = "https://api.infercrane.com"
 )
 
 // secretStore is replaced in tests so they never touch a real keychain.
@@ -98,7 +104,7 @@ func SaveClientLogin(login ClientLogin) (StoredLogin, error) {
 	result := StoredLogin{Context: login.Context, Store: CredentialFromConfigFile}
 
 	secrets := secretStore()
-	account, accountErr := keychain.AccountName(login.Context, parsed.Host)
+	account, accountErr := clientKeychainAccount(login.Context, parsed.Host)
 	if accountErr == nil {
 		accountErr = secrets.Set(account, login.APIKey)
 	}
@@ -112,7 +118,7 @@ func SaveClientLogin(login ClientLogin) (StoredLogin, error) {
 		next.APIKey = login.APIKey
 		result.KeychainError = accountErr.Error()
 	}
-	if previous.CredentialStore == CredentialStoreKeychain && previous.KeychainAccount != "" && previous.KeychainAccount != next.KeychainAccount {
+	if previous.CredentialStore == CredentialStoreKeychain && previous.KeychainAccount != "" && previous.KeychainAccount != next.KeychainAccount && ownsKeychainAccount(previous.KeychainAccount) {
 		_ = secrets.Delete(previous.KeychainAccount)
 	}
 	contexts[login.Context] = next
@@ -207,3 +213,50 @@ func writeClientFile(file clientFile) (string, error) {
 	}
 	return path, nil
 }
+
+// clientKeychainAccount names the keychain item for a context's key. The
+// default config file (~/.config/infercrane/config.json) keeps CONTEXT@HOST,
+// so existing logins resolve as before. Any other config file, chosen with
+// INFERCRANE_CONFIG or XDG_CONFIG_HOME, appends a digest of its path: a login
+// there never replaces the key another config file stored for the same
+// context and host. Saved contexts keep the account they were stored under.
+func clientKeychainAccount(contextName, host string) (string, error) {
+	scope, err := configKeychainScope()
+	if err != nil {
+		return "", err
+	}
+	return keychain.ScopedAccountName(contextName, host, scope)
+}
+
+// ownsKeychainAccount reports whether this config file alone uses a keychain
+// item, so replacing its key may delete the item. A non-default config file
+// owns only items carrying its own scope: an unscoped item it saved before
+// scoping existed may be the default config file's as well.
+func ownsKeychainAccount(account string) bool {
+	scope, err := configKeychainScope()
+	if err != nil {
+		return false
+	}
+	return scope == "" || strings.HasSuffix(account, ":"+scope)
+}
+
+// configKeychainScope is empty for the default config file and "config-"
+// plus 10 hex characters of the SHA-256 of the absolute config path otherwise.
+func configKeychainScope() (string, error) {
+	path, err := clientConfigPath()
+	if err != nil {
+		return "", err
+	}
+	if path, err = filepath.Abs(path); err != nil {
+		return "", fmt.Errorf("resolve client config path: %w", err)
+	}
+	if home, homeErr := os.UserHomeDir(); homeErr == nil && path == filepath.Join(home, ".config", "infercrane", "config.json") {
+		return "", nil
+	}
+	sum := sha256.Sum256([]byte(path))
+	return "config-" + hex.EncodeToString(sum[:])[:10], nil
+}
+
+// ClientConfigPath is the config file the CLI reads and writes:
+// INFERCRANE_CONFIG, then XDG_CONFIG_HOME, then ~/.config/infercrane.
+func ClientConfigPath() (string, error) { return clientConfigPath() }

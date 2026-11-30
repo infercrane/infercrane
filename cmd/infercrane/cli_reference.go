@@ -62,6 +62,7 @@ var commandActions = map[string][][2]string{
 		{"delete ID --yes", "delete a secret"},
 	},
 	"principal": {
+		{"list", "list API keys and service accounts (never their secrets)"},
 		{"create NAME --role ROLE", "create an API key"},
 		{"rotate ID", "replace a key with a new one"},
 		{"revoke ID", "revoke a key"},
@@ -249,7 +250,10 @@ var moreExamples = map[string]string{
 	"secret": `  # Save a Hugging Face token, sealed in the control plane
   infercrane secret create hf-token --sealed-from-env HF_TOKEN
   infercrane secret list`,
-	"principal": `  # A key for CI that can deploy
+	"principal": `  # The workspace's API keys and service accounts
+  infercrane principal list
+
+  # A key for CI that can deploy
   infercrane principal create ci-deployer --role operator
   infercrane principal rotate PRINCIPAL_ID`,
 	"logout": `  infercrane logout`,

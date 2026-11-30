@@ -194,7 +194,7 @@ func renderCampaign(t theme, view optimizationCampaignView, described map[string
 
 func renderDeploymentList(t theme, deployments []deploymentSummary, now time.Time) string {
 	if len(deployments) == 0 {
-		return t.muted("No deployments.") + "\n"
+		return t.muted(noDeploymentsLine) + "\n"
 	}
 	wide := t.width >= 100
 	columns := []column{{header: "Name"}, {header: "Status"}, {header: "Model", wrap: true}, {header: "Runtime"}}

@@ -218,3 +218,67 @@ test("SLO and recommendation helpers preserve explicit evidence policy", async (
     TypeError,
   );
 });
+
+test("the control URL defaults to the hosted service and reads both variables", async () => {
+  const saved = {
+    control: process.env["INFERCRANE_CONTROL_URL"],
+    cli: process.env["INFERCRANE_URL"],
+  };
+  const urlsFor = async (env, options = {}) => {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    const seen = [];
+    const fetch = async (url) => {
+      seen.push(String(url));
+      return url.toString().endsWith("/chat/completions")
+        ? json({ choices: [] })
+        : json({ data: [] });
+    };
+    const client = new InferCrane({ apiKey: "secret", fetch, ...options });
+    await client.api.listDeployments();
+    await client
+      .streamChat("m", [{ role: "user", content: "hi" }])
+      .next()
+      .catch(() => undefined);
+    return seen;
+  };
+  try {
+    assert.deepEqual(
+      await urlsFor({ INFERCRANE_CONTROL_URL: undefined, INFERCRANE_URL: undefined }),
+      [
+        "https://api.infercrane.com/api/v1/deployments",
+        "https://api.infercrane.com/v1/chat/completions",
+      ],
+    );
+    assert.deepEqual(
+      await urlsFor({ INFERCRANE_CONTROL_URL: "", INFERCRANE_URL: "http://127.0.0.1:8080" }),
+      ["http://127.0.0.1:8080/api/v1/deployments", "http://127.0.0.1:8080/v1/chat/completions"],
+    );
+    assert.equal(
+      (
+        await urlsFor({
+          INFERCRANE_CONTROL_URL: "https://control.example",
+          INFERCRANE_URL: "http://127.0.0.1:8080",
+        })
+      )[0],
+      "https://control.example/api/v1/deployments",
+    );
+    assert.deepEqual(
+      await urlsFor(
+        { INFERCRANE_CONTROL_URL: "https://control.example", INFERCRANE_URL: "http://127.0.0.1:8080" },
+        { baseUrl: "https://argument.example", gatewayUrl: "https://gateway.example" },
+      ),
+      ["https://argument.example/api/v1/deployments", "https://gateway.example/v1/chat/completions"],
+    );
+  } finally {
+    for (const [name, value] of [
+      ["INFERCRANE_CONTROL_URL", saved.control],
+      ["INFERCRANE_URL", saved.cli],
+    ]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});

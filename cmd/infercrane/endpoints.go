@@ -233,6 +233,10 @@ func endpointCommand(ctx context.Context, cfg config.Config, args []string) erro
 		if *output == "json" {
 			return printJSON(response.Data)
 		}
+		if len(response.Data) == 0 {
+			fmt.Println(noEndpointsLine)
+			return nil
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(w, "ENDPOINT\tSTATE\tACTIVE PLAN\tCANDIDATE")
 		for _, item := range response.Data {

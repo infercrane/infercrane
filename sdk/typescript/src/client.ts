@@ -48,6 +48,13 @@ export interface DeployRequest {
   idempotencyKey?: string;
 }
 
+/**
+ * The hosted service. A local or self-hosted control plane is named with
+ * `baseUrl`, `INFERCRANE_CONTROL_URL`, or `INFERCRANE_URL` (the CLI's
+ * variable), in that order. The gateway defaults to the same host.
+ */
+const DEFAULT_CONTROL_URL = "https://api.infercrane.com";
+
 function controlUrl(value: string): string {
   const clean = value.replace(/\/$/, "");
   return clean.endsWith("/api/v1") ? clean : `${clean}/api/v1`;
@@ -147,7 +154,10 @@ export class InferCrane {
     const apiKey = options.apiKey ?? process.env["INFERCRANE_API_KEY"] ?? "";
     if (!apiKey) throw new TypeError("apiKey or INFERCRANE_API_KEY is required");
     const baseUrl =
-      options.baseUrl ?? process.env["INFERCRANE_CONTROL_URL"] ?? "http://127.0.0.1:18000";
+      options.baseUrl ||
+      process.env["INFERCRANE_CONTROL_URL"] ||
+      process.env["INFERCRANE_URL"] ||
+      DEFAULT_CONTROL_URL;
     const timeoutMs = options.timeoutMs ?? 30_000;
     const pollIntervalMs = options.pollIntervalMs ?? 1_000;
     if (timeoutMs <= 0 || pollIntervalMs <= 0)

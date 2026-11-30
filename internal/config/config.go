@@ -193,7 +193,7 @@ func loadClientContext(contextName string, requireCredential bool) (Config, erro
 		}
 	}
 	if controlURL == "" {
-		controlURL = "http://127.0.0.1:8080"
+		controlURL = HostedControlURL
 	}
 	parsed, parseErr := url.Parse(controlURL)
 	if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
@@ -243,7 +243,7 @@ func InitializeClientContext(name, controlURL, apiKey string, selectContext bool
 		name = "default"
 	}
 	if controlURL == "" {
-		controlURL = "http://127.0.0.1:8080"
+		controlURL = HostedControlURL
 	}
 	parsed, err := url.Parse(controlURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
@@ -271,7 +271,7 @@ func InitializeClientContext(name, controlURL, apiKey string, selectContext bool
 		}
 	}
 	previous := contexts[name]
-	if previous.CredentialStore == CredentialStoreKeychain && previous.KeychainAccount != "" {
+	if previous.CredentialStore == CredentialStoreKeychain && previous.KeychainAccount != "" && ownsKeychainAccount(previous.KeychainAccount) {
 		// The pasted key replaces a keychain credential; do not leave the old
 		// secret behind.
 		_ = secretStore().Delete(previous.KeychainAccount)

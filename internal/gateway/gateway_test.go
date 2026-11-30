@@ -928,6 +928,9 @@ func TestManagedModelAPIInsufficientPrepaidBalanceNeverReachesSupplier(t *testin
 	if response.Code != http.StatusPaymentRequired || requests != 0 {
 		t.Fatalf("response=%d requests=%d body=%s", response.Code, requests, response.Body.String())
 	}
+	if body := response.Body.String(); !strings.Contains(body, `"code":"insufficient_balance"`) || !strings.Contains(body, "Billing") {
+		t.Fatalf("body=%s", body)
+	}
 }
 
 func TestManagedModelAPIBillingIdentityIgnoresReusedClientRequestID(t *testing.T) {

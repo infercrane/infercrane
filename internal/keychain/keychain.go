@@ -65,7 +65,18 @@ func execRunner(ctx context.Context, stdin string, name string, args ...string) 
 // AccountName derives the keychain account for a CLI context and control
 // plane host.
 func AccountName(contextName, host string) (string, error) {
+	return ScopedAccountName(contextName, host, "")
+}
+
+// ScopedAccountName is AccountName with a scope appended as ":SCOPE". The CLI
+// passes a short digest of a non-default config file's path as the scope, so
+// two config folders signed in to the same context and host keep separate
+// keychain items instead of overwriting each other's.
+func ScopedAccountName(contextName, host, scope string) (string, error) {
 	account := contextName + "@" + host
+	if scope != "" {
+		account += ":" + scope
+	}
 	if !accountPattern.MatchString(account) {
 		return "", fmt.Errorf("%w: context %q cannot be used as a keychain account name", ErrUnavailable, contextName)
 	}

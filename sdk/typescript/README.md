@@ -14,8 +14,10 @@ Node.js 20 or newer is required.
 
 ## Configure
 
+The SDK talks to the hosted service, `https://api.infercrane.com`, unless you name another control
+plane. Create a key in the dashboard under Settings → Keys, or with `infercrane principal create`.
+
 ```bash
-export INFERCRANE_CONTROL_URL=https://infercrane.internal
 export INFERCRANE_API_KEY=YOUR_CONTROL_API_KEY
 ```
 
@@ -24,6 +26,16 @@ import { InferCrane } from '@infercrane/sdk';
 
 const infercrane = new InferCrane();
 ```
+
+For a self-hosted or local control plane, set its URL as well:
+
+```bash
+export INFERCRANE_URL=https://infercrane.internal
+```
+
+The control URL comes from the first of: the `baseUrl` option, `INFERCRANE_CONTROL_URL`,
+`INFERCRANE_URL` (the variable the CLI reads), and the hosted service. An empty variable counts as
+unset. The gateway URL is `gatewayUrl` when given, otherwise the control URL's host.
 
 Pass `baseUrl`, `gatewayUrl`, or `apiKey` to the constructor when environment configuration is not
 appropriate. Keep control-plane credentials in trusted server processes, not browser bundles.

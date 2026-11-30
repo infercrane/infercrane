@@ -299,10 +299,18 @@ func validateStart(request Request) error {
 	return nil
 }
 
+// DefaultInputTokens and DefaultOutputTokens size a Start workload the caller
+// did not describe, with modelcheck.DefaultConcurrency requests at once. The
+// dashboard's Start form and `infercrane start` use the same values.
+const (
+	DefaultInputTokens  = 1024
+	DefaultOutputTokens = 256
+)
+
 // startWorkload applies defaults to a Start request's workload and says
 // which.
 func startWorkload(request Request) StartWorkload {
-	out := StartWorkload{Kind: WorkloadChat, PeakConcurrentRequests: modelcheck.DefaultConcurrency, InputTokens: 1024, OutputTokens: 256, MonthlyBudgetUSD: request.MonthlyBudgetUSD, DefaultsApplied: []string{}}
+	out := StartWorkload{Kind: WorkloadChat, PeakConcurrentRequests: modelcheck.DefaultConcurrency, InputTokens: DefaultInputTokens, OutputTokens: DefaultOutputTokens, MonthlyBudgetUSD: request.MonthlyBudgetUSD, DefaultsApplied: []string{}}
 	workload := request.Workload
 	if workload == nil {
 		out.DefaultsApplied = append(out.DefaultsApplied, "kind", "peak_concurrent_requests", "input_tokens", "output_tokens")

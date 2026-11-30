@@ -128,7 +128,7 @@ kubectl get pods -A | grep -i -E 'nvidia-device-plugin|gpu-operator|gpu-feature-
     every permission without creating a workload:
 
     ```bash Check the control plane's access
-    infercrane doctor --kubernetes
+    INFERCRANE_URL=YOUR_CONTROL_PLANE_URL infercrane doctor --kubernetes
     ```
 
     Record your GPU's hourly cost as a rate card in `INFERCRANE_OPTIMIZATION_PRICES_JSON`

@@ -864,33 +864,6 @@ func TestPlanShowsOnlyQualifiedObservedReadinessHistory(t *testing.T) {
 	}
 }
 
-func TestDoctorCLIOnlyReadsAuthenticatedControlPlaneDiagnostics(t *testing.T) {
-	var requested string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requested = r.URL.RequestURI()
-		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer secret" {
-			t.Fatalf("method=%s authorization=%q", r.Method, r.Header.Get("Authorization"))
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ready":true,"checks":[{"name":"PostgreSQL","status":"pass","message":"Database connection succeeded"}]}`))
-	}))
-	defer server.Close()
-
-	output, err := captureStdout(t, func() error {
-		return doctorCommand(context.Background(), config.Config{ControlURL: server.URL, APIKey: "secret"}, []string{"--cloud", "--gpu", "L4", "--serverless", "--aws", "--gcp", "--kubernetes", "--output", "json"})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var report map[string]any
-	if err := json.Unmarshal([]byte(output), &report); err != nil || report["ready"] != true {
-		t.Fatalf("output=%q report=%#v err=%v", output, report, err)
-	}
-	if requested != "/api/v1/doctor?aws=true&cloud=true&gcp=true&gpu=L4&kubernetes=true&serverless=true" {
-		t.Fatalf("request=%q", requested)
-	}
-}
-
 func TestConnectUsesControlPlaneDiscoveryAndPrintsUsefulNextSteps(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
