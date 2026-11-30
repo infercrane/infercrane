@@ -6163,7 +6163,8 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 	ownedCompute := request.BillingMode == "provider_account" && request.ComputeConnectionID == "" && a.workspaceOwnsProvider(principal, request.Cloud)
 	if request.BillingMode == "provider_account" && principal.ID != "bootstrap" && !ownedCompute {
 		if request.ComputeConnectionID == "" || a.ComputeConnections == nil {
-			writeError(w, http.StatusConflict, "compute_connection_required", "provider-account deployments require a verified tenant compute connection or an operator compute grant for this workspace")
+			message, remediation := computeConnectionRequired(request.Cloud, a.ComputeConnections != nil)
+			writeErrorWithRemediation(w, http.StatusConflict, "compute_connection_required", message, remediation)
 			return
 		}
 		connection, connectionErr := a.ComputeConnections.Get(r.Context(), principal.TenantID, request.ComputeConnectionID)
@@ -6201,6 +6202,10 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	if request.BillingMode != "provider_account" || principal.ID == "bootstrap" {
 		if !a.computeProviderSupports(request.Cloud, request.BillingMode) && (principal.ID != "bootstrap" || len(a.ComputeProviders) > 0) {
+			if request.BillingMode == "customer_wallet" {
+				writeErrorWithRemediation(w, http.StatusConflict, "compute_connection_required", "Prepaid GPUs (InferCrane Cloud) are not open on this control plane.", "Deploy on your own RunPod account instead: connect it in the dashboard under Settings → Connections, then deploy with --compute-connection NAME.")
+				return
+			}
 			writeError(w, http.StatusConflict, "compute_connection_required", "this control plane has no ready compute connection for "+request.Cloud)
 			return
 		}
@@ -8007,6 +8012,31 @@ func operationResponse(op domain.Operation) map[string]any {
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	category, retryable, remediation := classifyError(status, code)
 	writeJSON(w, status, map[string]any{"error": map[string]any{"code": code, "category": category, "message": message, "retryable": retryable, "remediation": remediation}})
+}
+
+// writeErrorWithRemediation is writeError for a refusal with one known fix,
+// which replaces the remediation its status class would get.
+func writeErrorWithRemediation(w http.ResponseWriter, status int, code, message, remediation string) {
+	category, retryable, _ := classifyError(status, code)
+	writeJSON(w, status, map[string]any{"error": map[string]any{"code": code, "category": category, "message": message, "retryable": retryable, "remediation": remediation}})
+}
+
+// computeConnectionRequired words the refusal of a deployment by a workspace
+// that has no compute of its own on the cloud: what is missing, and the one
+// place or command that fixes it. A workspace can connect only its own RunPod
+// account, and only where the control plane can store the key.
+func computeConnectionRequired(cloud string, connectionsStored bool) (message, remediation string) {
+	switch {
+	case !connectionsStored:
+		return "This workspace has no compute of its own on " + cloud + ", and this control plane cannot store compute connections.",
+			"Ask its operator to set INFERCRANE_CREDENTIAL_ENCRYPTION_KEY so workspaces can connect a RunPod account, or to open " + cloud + " to this workspace with INFERCRANE_OPERATOR_COMPUTE_TENANTS."
+	case cloud == "runpod":
+		return "No RunPod account is connected for this deployment. A deployment here runs on your own RunPod account.",
+			"Connect your RunPod account in the dashboard under Settings → Connections, then deploy again with --compute-connection NAME (compute_connection_id in the API)."
+	default:
+		return "This workspace has no compute of its own on " + cloud + ".",
+			"Deploy on a RunPod account you connect in the dashboard under Settings → Connections (--cloud runpod --compute-connection NAME), or ask this control plane's operator to open " + cloud + " to this workspace."
+	}
 }
 
 func classifyError(status int, code string) (category string, retryable bool, remediation string) {
