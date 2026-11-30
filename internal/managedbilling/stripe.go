@@ -84,8 +84,10 @@ func (s Stripe) CreateCheckoutSession(ctx context.Context, tenant, fundingIntent
 	success := *base
 	successQuery := success.Query()
 	successQuery.Set("checkout", "success")
-	successQuery.Set("session_id", "{CHECKOUT_SESSION_ID}")
-	success.RawQuery = successQuery.Encode()
+	successQuery.Del("session_id")
+	// Stripe substitutes the literal {CHECKOUT_SESSION_ID} template only when
+	// its braces are not percent-encoded, so it is appended after Encode.
+	success.RawQuery = successQuery.Encode() + "&session_id={CHECKOUT_SESSION_ID}"
 	cancel := *base
 	cancelQuery := cancel.Query()
 	cancelQuery.Set("checkout", "cancelled")

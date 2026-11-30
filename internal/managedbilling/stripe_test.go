@@ -35,11 +35,31 @@ func TestStripeCheckoutUsesConfiguredFixedPrice(t *testing.T) {
 	if checkout.params == nil || len(checkout.params.LineItems) != 1 || checkout.params.LineItems[0].Price == nil || *checkout.params.LineItems[0].Price != prices[50_000_000] || checkout.params.LineItems[0].PriceData != nil {
 		t.Fatalf("checkout did not use the fixed server-side price: %+v", checkout.params)
 	}
-	if checkout.params.SuccessURL == nil || !strings.Contains(*checkout.params.SuccessURL, "session_id=%7BCHECKOUT_SESSION_ID%7D") || checkout.params.CancelURL == nil || !strings.Contains(*checkout.params.CancelURL, "checkout=cancelled") {
+	if checkout.params.SuccessURL == nil || *checkout.params.SuccessURL != "https://console.infercrane.com/settings/billing?checkout=success&session_id={CHECKOUT_SESSION_ID}" || checkout.params.CancelURL == nil || *checkout.params.CancelURL != "https://console.infercrane.com/settings/billing?checkout=cancelled" {
 		t.Fatalf("unexpected return URLs: success=%v cancel=%v", checkout.params.SuccessURL, checkout.params.CancelURL)
 	}
 	if checkout.params.IdempotencyKey == nil || *checkout.params.IdempotencyKey != "funding-test-1" || checkout.params.Metadata["infercrane_funding_intent_id"] != "funding-test-1" || checkout.params.PaymentIntentData == nil || checkout.params.PaymentIntentData.Metadata["infercrane_funding_intent_id"] != "funding-test-1" || checkout.params.PaymentIntentData.Metadata["infercrane_tenant_id"] != "tenant-a" {
 		t.Fatalf("Checkout and PaymentIntent did not preserve funding identity: %+v", checkout.params)
+	}
+}
+
+// Stripe replaces {CHECKOUT_SESSION_ID} only when the braces arrive
+// unencoded, and the dashboard's billing page lives behind ?view=billing.
+func TestStripeCheckoutReturnURLsKeepBaseQueryAndLiteralSessionTemplate(t *testing.T) {
+	checkout := &fakeStripeCheckout{row: &stripe.CheckoutSession{ID: "cs_test", URL: "https://checkout.stripe.com/c/pay/test", ExpiresAt: time.Now().Add(time.Hour).Unix()}}
+	provider := Stripe{Checkout: checkout, ReturnURL: "https://console.infercrane.com/usage?view=billing&session_id=stale", PriceIDs: fixtureStripePrices()}
+	if _, err := provider.CreateCheckoutSession(context.Background(), "tenant-a", "funding-test-2", 50_000_000); err != nil {
+		t.Fatal(err)
+	}
+	success, cancel := *checkout.params.SuccessURL, *checkout.params.CancelURL
+	if success != "https://console.infercrane.com/usage?checkout=success&view=billing&session_id={CHECKOUT_SESSION_ID}" {
+		t.Fatalf("success URL=%s", success)
+	}
+	if strings.Contains(success, "%7B") || strings.Count(success, "session_id=") != 1 {
+		t.Fatalf("success URL must carry exactly one literal session template: %s", success)
+	}
+	if cancel != "https://console.infercrane.com/usage?checkout=cancelled&session_id=stale&view=billing" {
+		t.Fatalf("cancel URL=%s", cancel)
 	}
 }
 

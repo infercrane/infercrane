@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,7 +45,7 @@ func (a *RunPodSGLangLBAdapter) BuildRequest(ctx context.Context, target Target,
 		return nil, runPodInvalidRequest(err.Error())
 	}
 	if err := validateRunPodSGLangLBRequest(request); err != nil {
-		return nil, runPodInvalidRequest(err.Error())
+		return nil, refuseRequest(err)
 	}
 	if credentials == nil {
 		return nil, runPodInternalBeforeTransmission("supplier credential resolver is unavailable", nil)
@@ -61,27 +60,7 @@ func (a *RunPodSGLangLBAdapter) BuildRequest(ctx context.Context, target Target,
 		return nil, runPodInternalBeforeTransmission("supplier credential is invalid", nil)
 	}
 
-	type wireMessage struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
-	}
-	payload := struct {
-		Model         string          `json:"model"`
-		Messages      []wireMessage   `json:"messages"`
-		MaxTokens     int             `json:"max_tokens"`
-		Temperature   *float64        `json:"temperature,omitempty"`
-		Stream        bool            `json:"stream"`
-		StreamOptions map[string]bool `json:"stream_options,omitempty"`
-	}{
-		Model: target.SupplierModelID, Messages: make([]wireMessage, 0, len(request.Messages)),
-		MaxTokens: *request.MaxOutputTokens, Temperature: request.Temperature, Stream: request.Stream,
-	}
-	if request.Stream {
-		payload.StreamOptions = map[string]bool{"include_usage": true}
-	}
-	for _, message := range request.Messages {
-		payload.Messages = append(payload.Messages, wireMessage{Role: message.Role, Content: message.Content[0].Text})
-	}
+	payload := runPodSamplingPayload(target.SupplierModelID, request)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, runPodInternalBeforeTransmission("supplier request could not be encoded", err)
@@ -213,12 +192,8 @@ func validateRunPodSGLangLBTarget(target Target) error {
 	return nil
 }
 
+var runPodSGLangLBTextChatLimits = textChatLimits{maxOutputTokens: RunPodQwen38MaxOutputTokens, maxTemperature: 2, maxStop: MaxStopSequences, penalties: true}
+
 func validateRunPodSGLangLBRequest(request Request) error {
-	if err := validateRunPodVLLMRequest(request); err != nil {
-		return err
-	}
-	if request.MaxOutputTokens == nil || *request.MaxOutputTokens > RunPodQwen38MaxOutputTokens {
-		return fmt.Errorf("max output tokens must be set and cannot exceed %d for the provisional Qwen3.8 recipe", RunPodQwen38MaxOutputTokens)
-	}
-	return nil
+	return validateTextChatRequest(request, runPodSGLangLBTextChatLimits)
 }

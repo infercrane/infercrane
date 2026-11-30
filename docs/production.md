@@ -56,7 +56,7 @@ fly secrets set -a YOUR_APP_NAME \
   INFERCRANE_STRIPE_SECRET_KEY='sk_test_...' \
   INFERCRANE_STRIPE_WEBHOOK_SECRET='whsec_...' \
   INFERCRANE_STRIPE_LIVEMODE='false' \
-  INFERCRANE_BILLING_RETURN_URL='https://console.infercrane.com/usage' \
+  INFERCRANE_BILLING_RETURN_URL='https://console.infercrane.com/usage?view=billing' \
   INFERCRANE_STRIPE_PRICE_IDS_JSON='{"25":"price_...","50":"price_...","100":"price_...","250":"price_...","500":"price_..."}'
 fly deploy -a YOUR_APP_NAME -c deploy/fly/control-plane.toml
 fly checks list -a YOUR_APP_NAME
@@ -119,6 +119,10 @@ The provider-neutral runtime requirements, scale-out gates, and Fly-to-ECS/Kuber
 defined in [Control-plane hosting](/architecture/control-plane-hosting). The maintained Fly
 profile remains deliberately single-machine until those real failure and rolling-upgrade gates are
 recorded as passing.
+
+`INFERCRANE_BILLING_RETURN_URL` is the dashboard's billing page. Stripe Checkout returns there with
+the URL's own query kept and `checkout=success&session_id={CHECKOUT_SESSION_ID}` added, which Stripe
+replaces with the Checkout session ID, or with `checkout=cancelled` added.
 
 Use test-mode Stripe keys until the complete checkout, signed webhook, idempotent ledger-credit,
 refund, and replay journey passes. The hosted verifier accepts either
