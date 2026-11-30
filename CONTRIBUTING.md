@@ -1,8 +1,98 @@
 # Contributing to InferCrane
 
-Start with [docs/index.mdx](docs/index.mdx), [docs/compatibility.md](docs/compatibility.md), and
-the relevant feature documentation. Implementation and tests are authoritative when prose and
-behavior disagree.
+InferCrane has one maintainer, and outside contributions are welcome: a fix to the documentation, an
+error message that names the next step, a test, an example, or a larger piece such as an engine or
+provider adapter. [docs/vision.mdx](docs/vision.mdx) says where the project is going.
+
+Read [docs/index.mdx](docs/index.mdx), [docs/compatibility.md](docs/compatibility.md), and the
+feature documentation for the area you change. Implementation and tests are authoritative when prose
+and behavior disagree.
+
+## Your first pull request
+
+### What you need
+
+| To do this | You need |
+|---|---|
+| Build the CLI and run Go tests | Go 1.21 or newer. `go.mod` pins the exact version, and Go downloads it on first use. With asdf, `asdf install` reads `.tool-versions` |
+| Check documentation changes | Node.js 20 or newer |
+| Run `make dev-check` | The above, plus `jq`, Python 3.10 or newer, and Docker with Compose v2 |
+| Run `make dev-check-full` | The above, plus a running Docker daemon and free disk for the images it builds |
+
+No GPU, cloud account or InferCrane sign-in is needed to build, test or run the
+[local tour](README.md#quick-start).
+
+### Build it and run one test
+
+Fork the repository on GitHub, then:
+
+```bash
+git clone https://github.com/YOUR_GITHUB_USER/infercrane.git
+cd infercrane
+go build ./cmd/infercrane
+./infercrane version
+go test -race -count=1 ./internal/router
+```
+
+Run a single test by name with `-run`:
+
+```bash
+go test -race -count=1 -run TestCommandUsesUpstreamPolicyAndSingleAttempt ./internal/router
+```
+
+On 30 November 2026, on an Apple-silicon laptop with empty Go caches, the module and toolchain
+download took 23 seconds, the build 24 seconds and the first test of a package 13 seconds. A repeat
+of the same test took 2 seconds.
+
+### Run the check that fits your change
+
+| You changed | Run |
+|---|---|
+| Go code in one package | `go test -race -count=1 ./internal/PACKAGE`, then `gofmt -l cmd internal tools` (it must print nothing) and `go vet ./...` |
+| A page under `docs/` | `npm --prefix docs ci` once, then `make docs-check` |
+| The control API | `make generate-api`, and commit the regenerated files. Never edit them by hand |
+| A provider adapter | `make test-provider-contracts` |
+| Several packages, a migration or the gateway | `make dev-check`, then `make dev-check-full` |
+
+For a small change, the focused test is enough before you open the pull request. CI runs the whole
+gate on every pull request, which takes about 17 minutes. On your first pull request from a fork,
+GitHub waits for a maintainer to approve the workflow run before it starts.
+
+`make hygiene-check` names any file the repository refuses, such as `AGENTS.md`, `CLAUDE.md`,
+`docs/adr`, `docs/roadmap`, `docs/workplans` and editor backup files.
+
+### Sign off every commit
+
+Every commit needs a `Signed-off-by` line, and CI rejects a pull request without one. The line is
+your statement that you wrote the change, or have the right to submit it, under the project's
+licence. That statement is the [Developer Certificate of Origin](https://developercertificate.org/),
+a short text you can read in a minute. It is not a contributor licence agreement, and you keep your
+copyright. `git commit -s` adds the line from your Git `user.name` and `user.email`:
+
+```bash
+git config user.name "Your Name"
+git config user.email "you@example.com"
+git commit -s -m "docs: fix the broken benchmarking link"
+```
+
+CI compares the line with the commit's author, so the name and email must be the same in both. If
+you forgot, `git commit --amend --signoff` fixes the last commit and `git rebase --signoff
+origin/main` fixes every commit on your branch; then push with `git push --force-with-lease`. Edits
+made in GitHub's web editor are signed off for you.
+
+### What happens next
+
+I aim to give a first answer on an issue or a pull request within three working days. If a week
+passes with no answer, comment on it again: a reminder is welcome. Ask questions in
+[Discussions](https://github.com/infercrane/infercrane/discussions), under Q&A.
+
+Before you write code for a control API change, a database migration, a new dependency or a new
+provider or engine adapter, open an issue or a discussion first. Those touch the
+[system invariants](docs/architecture/invariants.md), and agreeing on the shape first saves you a
+rewrite.
+
+Public pages follow [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). A performance, availability or
+price statement needs a measurement behind it; what was not measured is written as unknown.
 
 ## Engineering contract
 
@@ -26,17 +116,19 @@ go mod download
 make dev-check
 ```
 
-Use `make dev-check` for the normal seconds-scale loop. Before opening or updating a pull request,
-run `make dev-check-full` to exercise the isolated Docker stack, failure recovery, production
-configuration, and documentation. Logs are retained under `.infercrane/dev-check/`. Each run removes
+Use a focused `go test` for the seconds-scale loop. `make dev-check` runs the whole repository
+verifier (formatting, hygiene, generated-code checks, every Go test with the race detector, and the
+SDK checks); the same verifier takes about ten minutes on a GitHub runner. Before opening or
+updating a pull request that changes behavior across packages, run `make dev-check-full` to
+exercise the isolated Docker stack, failure recovery, production configuration, and
+documentation. Logs are retained under `.infercrane/dev-check/`. Each run removes
 the containers, volumes, networks and images it created when it ends, on success, failure or
 interrupt, keeps pulled images and the build cache, and fails if anything named after the run is left.
 Further signals are ignored while it cleans up, so a Docker daemon that hangs then can be stopped
 only with Ctrl-\ or `kill -9`.
 
 Provider adapters must pass `make test-provider-contracts`. Real-cloud tests are explicit paid
-qualification, not part of ordinary development. Use `make dev-check` for the normal contributor
-loop and `make dev-check-full` before submitting a substantial change.
+qualification, not part of ordinary development, and no contributor is asked to run them.
 Release maintainers use `make qualify-local` for machine-readable package proof and `make
 qualify-rc` only on a clean frozen commit with explicit paid-resource authorization.
 
@@ -79,7 +171,7 @@ its tool under `tools/`.
 Keep changes cohesive and explain the operational consequences. A pull request is complete when:
 
 - Behavior is covered by race-enabled tests.
-- `make verify` passes.
+- `make verify` passes. CI runs it on every pull request.
 - CI dead-code and vulnerability analysis passes; reported code is reviewed before removal.
 - Relevant feature documentation is updated.
 - Architecture, security, ownership, and integration documentation reflects the resulting design.
@@ -91,11 +183,7 @@ Keep changes cohesive and explain the operational consequences. A pull request i
 
 Generated artifacts are review aids, not substitutes for understanding the implementation.
 
-Sign commits with:
-
-```bash
-git commit -s
-```
+Sign commits with `git commit -s` ([how the sign-off works](#sign-off-every-commit)).
 
 By contributing, you agree that your contribution is licensed under the repository's Apache
 License 2.0, including its contribution and patent terms.
