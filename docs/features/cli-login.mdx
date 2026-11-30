@@ -63,8 +63,12 @@ falling back. `INFERCRANE_API_KEY` still overrides a stored key, which suits CI.
 - `infercrane logout` revokes the key on the control plane and removes it from this machine. A key
   pasted with `infercrane init` stays active, because a service account may be shared; revoke it
   with `infercrane principal revoke ID`.
-- **Settings → CLI sessions** in the dashboard lists your CLI sessions with their device, last use,
-  and expiry, and revokes any of them. Administrators see every member's sessions.
+- **Settings → CLI sessions** in the dashboard lists your CLI sessions with their device, CLI
+  version, last use, and expiry, and revokes any of them. Administrators see every member's
+  sessions. The CLI names its version in its `User-Agent` (`infercrane-cli/2.2.0`) on every call, so
+  the version shown is the one that last used the session, not only the one that signed in. Calls
+  that name no version, such as a script using the key with `curl`, update last use and keep the
+  recorded version.
 - Removing a member from the organization does not revoke their CLI sessions. Revoke them in
   **Settings → CLI sessions** first.
 

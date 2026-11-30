@@ -7819,7 +7819,7 @@ func (a API) auth(action authz.Action, next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if principal.Kind == clilogin.PrincipalKind {
-			a.CLISessionUsage.Touch(r.Context(), principal.ID)
+			a.CLISessionUsage.Touch(r.Context(), principal.ID, r.Header.Get("User-Agent"))
 		}
 		if !authz.AllowedScoped(authz.Role(principal.Role), principal.Scopes, action) {
 			writeError(w, http.StatusForbidden, "forbidden", "principal is not allowed to perform this action")

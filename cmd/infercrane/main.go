@@ -5431,7 +5431,20 @@ func controlHTTPClient(cfg config.Config, timeout time.Duration) (*http.Client, 
 		}
 		transport.TLSClientConfig = tlsConfig
 	}
-	return &http.Client{Transport: transport, Timeout: timeout}, nil
+	return &http.Client{Transport: cliUserAgent{next: transport}, Timeout: timeout}, nil
+}
+
+// cliUserAgent names this CLI and its version on every control-plane call
+// that does not name itself, so a signed-in CLI session records the version
+// that last used it, not only the one that signed in.
+type cliUserAgent struct{ next http.RoundTripper }
+
+func (c cliUserAgent) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Header.Get("User-Agent") == "" {
+		request = request.Clone(request.Context())
+		request.Header.Set("User-Agent", clilogin.UserAgent(version))
+	}
+	return c.next.RoundTrip(request)
 }
 
 func serverTLSConfig(cfg config.Config) (*tls.Config, error) {

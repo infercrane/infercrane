@@ -84,3 +84,19 @@ func TestRequestInspectShowsAHostedCallAndWhatIsNotRecorded(t *testing.T) {
 		}
 	}
 }
+
+func TestControlCallsNameTheCLIVersion(t *testing.T) {
+	var userAgent string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		userAgent = r.Header.Get("User-Agent")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	var response map[string]any
+	if err := controlJSON(context.Background(), config.Config{ControlURL: server.URL, APIKey: "secret"}, http.MethodGet, "/api/v1/whoami", "", nil, &response); err != nil {
+		t.Fatal(err)
+	}
+	if userAgent != "infercrane-cli/"+version {
+		t.Fatalf("User-Agent=%q", userAgent)
+	}
+}

@@ -119,15 +119,32 @@ func TestCLILoginMintsExactlyOneTenantScopedKey(t *testing.T) {
 		t.Fatalf("tenant filter leaked %#v", other)
 	}
 	used := now.Add(time.Minute)
-	if err = s.TouchCLISession(ctx, principal.ID, used, time.Minute); err != nil {
+	if err = s.TouchCLISession(ctx, principal.ID, "", used, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.TouchCLISession(ctx, principal.ID, used.Add(10*time.Second), time.Minute); err != nil {
+	if err = s.TouchCLISession(ctx, principal.ID, "", used.Add(10*time.Second), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	session, err := s.CLISession(ctx, "acme", principal.ID)
 	if err != nil || session.LastUsedAt == nil || !session.LastUsedAt.Equal(used) {
 		t.Fatalf("session=%#v err=%v", session, err)
+	}
+	signedInVersion := session.ClientVersion
+	// A newer CLI using the same session is recorded at once, inside the gap.
+	upgraded := used.Add(20 * time.Second)
+	if err = s.TouchCLISession(ctx, principal.ID, "infercrane 9.9.9", upgraded, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	session, err = s.CLISession(ctx, "acme", principal.ID)
+	if err != nil || session.ClientVersion != "infercrane 9.9.9" || session.LastUsedAt == nil || !session.LastUsedAt.Equal(upgraded) || signedInVersion == "infercrane 9.9.9" {
+		t.Fatalf("upgraded session=%#v signed_in_version=%q err=%v", session, signedInVersion, err)
+	}
+	// A call that names no version keeps the recorded one.
+	if err = s.TouchCLISession(ctx, principal.ID, "", upgraded.Add(2*time.Minute), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if session, err = s.CLISession(ctx, "acme", principal.ID); err != nil || session.ClientVersion != "infercrane 9.9.9" {
+		t.Fatalf("versionless use changed version: %#v err=%v", session, err)
 	}
 	if _, err = s.CLISession(ctx, "global", principal.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cross-tenant session err=%v", err)

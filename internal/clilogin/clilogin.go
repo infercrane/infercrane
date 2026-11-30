@@ -88,6 +88,33 @@ func clean(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }
 
+// UserAgentProduct is the User-Agent product token of the InferCrane CLI.
+const UserAgentProduct = "infercrane-cli"
+
+// ClientVersion is how a CLI session records the CLI version, at sign-in and
+// on use: "infercrane 2.2.0".
+func ClientVersion(version string) string { return "infercrane " + version }
+
+// UserAgent is the User-Agent the CLI sends with its version.
+func UserAgent(version string) string { return UserAgentProduct + "/" + version }
+
+// VersionFromUserAgent returns the CLI version named by a User-Agent the CLI
+// sent. Anything else, including a version that is not a plain version
+// string of at most 64 characters, yields false.
+func VersionFromUserAgent(userAgent string) (string, bool) {
+	product, _, _ := strings.Cut(strings.TrimSpace(userAgent), " ")
+	name, version, found := strings.Cut(product, "/")
+	if !found || name != UserAgentProduct || version == "" || len(version) > 64 {
+		return "", false
+	}
+	for _, r := range version {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '.' || r == '-' || r == '+' || r == '_') {
+			return "", false
+		}
+	}
+	return version, true
+}
+
 // NewUserCode returns a code such as "WXZB-KLMN" drawn from a crypto RNG.
 func NewUserCode() (string, error) {
 	var b strings.Builder
