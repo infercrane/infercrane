@@ -39,14 +39,30 @@ cd infercrane
 make demo
 ```
 
-It needs Docker with Compose v2, Python 3, curl and jq. The first run builds the images locally,
-which takes several minutes. It proves the control plane's behaviour, not GPU speed or model
-quality.
+It needs Docker with Compose v2, Python 3, curl and jq. It proves the control plane's behaviour,
+not GPU speed or model quality.
 
-**Hosted service (private beta).** Request access at
-[console.infercrane.com/sign-up](https://console.infercrane.com/sign-up). Once your request is
-approved, sign in and get a starting setup for your workload. Planning starts no machine and
-reserves no capacity.
+The first run builds the images locally. Timed on 2 December 2026 on a clean clone, on a 2021
+MacBook Pro (M1 Pro, Docker Desktop with 8 CPUs and 14 GB): about 5 minutes from `git clone` to the
+first answer, which is 3 seconds to clone, 4 minutes 53 seconds to build the images, and 12 seconds
+from there to the answer. The base images were already on that machine, so a first run elsewhere
+also downloads them. Once the images are built, the whole tour takes 18 seconds.
+
+To plan for your own workload with no account, start the same local stack and ask it:
+
+```bash
+docker compose up --build -d
+docker compose exec infercrane infercrane start
+docker compose down
+```
+
+`start` answers with starting setups for chat traffic, each with its source, memory fit, license
+and engine command; set your own workload with the flags below. With no cloud connected, prices
+read `unknown` and nothing can be deployed from the answer.
+
+**Hosted service.** [Request access (private beta)](https://console.infercrane.com/request-access).
+Once your request is approved, sign in and get a starting setup for your workload. Planning starts
+no machine and reserves no capacity.
 
 ```bash
 brew install infercrane/tap/infercrane
@@ -101,7 +117,7 @@ they are, drives load with [AIPerf](https://github.com/ai-dynamo/aiperf), and si
 | keep prompts and answers inside your network | [The InferCrane agent](docs/architecture/agent.mdx) |
 | prove changes to AIBrix, llm-d or Dynamo | [AIBrix](docs/integrations/aibrix.mdx), [llm-d](docs/integrations/llm-d.mdx), [Dynamo](docs/integrations/dynamo.mdx) |
 | run with no outside connection | [Run with no outside connection](docs/offline.mdx) |
-| work in a dashboard | [console.infercrane.com](https://console.infercrane.com) (private beta: [request access](https://console.infercrane.com/sign-up)) |
+| work in a dashboard | [console.infercrane.com](https://console.infercrane.com): [Request access (private beta)](https://console.infercrane.com/request-access) |
 
 <p align="center">
   <img alt="InferCrane plans a model deployment and persists its durable operation" src="docs/images/product/github-product-demo.gif" width="960">
@@ -188,8 +204,8 @@ The Python SDK goes into a virtual environment: macOS has no `python` command, a
 
 Then sign in. With nothing configured, `infercrane login` uses the hosted service,
 `https://api.infercrane.com`, and you approve the sign-in at
-[console.infercrane.com](https://console.infercrane.com). The hosted service is in private beta:
-[request access](https://console.infercrane.com/sign-up) first.
+[console.infercrane.com](https://console.infercrane.com). The hosted service needs an account:
+[Request access (private beta)](https://console.infercrane.com/request-access).
 
 ```bash
 infercrane login
