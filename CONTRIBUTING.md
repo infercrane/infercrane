@@ -20,7 +20,7 @@ and behavior disagree.
 | Run `make dev-check-full` | The above, plus a running Docker daemon and free disk for the images it builds |
 
 No GPU, cloud account or InferCrane sign-in is needed to build, test or run the
-[local tour](README.md#quick-start).
+[local tour](README.md#try-it).
 
 ### Build it and run one test
 

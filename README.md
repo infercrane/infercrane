@@ -29,8 +29,24 @@ GPUs and traffic before your users see it.
 
 ## Try it
 
-Sign in to the hosted service and get a starting setup for your workload. Planning starts no
-machine and reserves no capacity.
+**With no account: the local tour.** It needs no GPU, cloud account or sign-in. Three commands
+start a local control plane with a fake engine, send a request through it, have Release Guard
+refuse an unready candidate, check that production traffic didn't move, and remove everything:
+
+```bash
+git clone https://github.com/infercrane/infercrane.git
+cd infercrane
+make demo
+```
+
+It needs Docker with Compose v2, Python 3, curl and jq. The first run builds the images locally,
+which takes several minutes. It proves the control plane's behaviour, not GPU speed or model
+quality.
+
+**Hosted service (private beta).** Request access at
+[console.infercrane.com/sign-up](https://console.infercrane.com/sign-up). Once your request is
+approved, sign in and get a starting setup for your workload. Planning starts no machine and
+reserves no capacity.
 
 ```bash
 brew install infercrane/tap/infercrane
@@ -41,8 +57,7 @@ infercrane start
 With no flags, `start` plans for chat traffic, 8 requests at once, about 1,024 tokens in and 256
 out, and names each default it used. Set your own with `--peak`, `--input-tokens`,
 `--output-tokens` and `--budget` ([Start from your workload](docs/start.mdx)). In a browser, use
-[console.infercrane.com](https://console.infercrane.com). To try it with no sign-in, run the
-[local tour](#quick-start).
+[console.infercrane.com](https://console.infercrane.com).
 
 ## The receipt
 
@@ -74,22 +89,6 @@ they are, drives load with [AIPerf](https://github.com/ai-dynamo/aiperf), and si
 [NVIDIA Dynamo](docs/integrations/dynamo.mdx), [AIBrix](docs/integrations/aibrix.mdx) and
 [llm-d](docs/integrations/llm-d.mdx).
 
-## Quick start
-
-The local tour needs no GPU, cloud account or sign-in. Three commands start a local control plane with a fake engine,
-send a request through it, have Release Guard refuse an unready candidate, check that production
-traffic didn't move, and remove everything:
-
-```bash
-git clone https://github.com/infercrane/infercrane.git
-cd infercrane
-make demo
-```
-
-It needs Docker with Compose v2, Python 3, curl and jq. The first run builds the images locally,
-which takes several minutes. It proves the control plane's behaviour, not GPU speed or model
-quality.
-
 ## Start here
 
 | You want to… | Start here |
@@ -102,7 +101,7 @@ quality.
 | keep prompts and answers inside your network | [The InferCrane agent](docs/architecture/agent.mdx) |
 | prove changes to AIBrix, llm-d or Dynamo | [AIBrix](docs/integrations/aibrix.mdx), [llm-d](docs/integrations/llm-d.mdx), [Dynamo](docs/integrations/dynamo.mdx) |
 | run with no outside connection | [Run with no outside connection](docs/offline.mdx) |
-| work in a dashboard | [console.infercrane.com](https://console.infercrane.com) |
+| work in a dashboard | [console.infercrane.com](https://console.infercrane.com) (private beta: [request access](https://console.infercrane.com/sign-up)) |
 
 <p align="center">
   <img alt="InferCrane plans a model deployment and persists its durable operation" src="docs/images/product/github-product-demo.gif" width="960">
@@ -189,7 +188,8 @@ The Python SDK goes into a virtual environment: macOS has no `python` command, a
 
 Then sign in. With nothing configured, `infercrane login` uses the hosted service,
 `https://api.infercrane.com`, and you approve the sign-in at
-[console.infercrane.com](https://console.infercrane.com):
+[console.infercrane.com](https://console.infercrane.com). The hosted service is in private beta:
+[request access](https://console.infercrane.com/sign-up) first.
 
 ```bash
 infercrane login
