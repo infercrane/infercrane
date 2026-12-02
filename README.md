@@ -245,8 +245,8 @@ Mintlify generates [`llms.txt`](https://docs.infercrane.com/llms.txt) from the p
 InferCrane is for two groups: people deploying an open-weight model for the first time, and teams
 that already run one. The [vision](docs/vision.mdx) says what it is for, where it is going
 (optimization at every layer, down to kernel tuning, with proof as the referee for every change) and
-what it will not do. The roadmap, with a status on every item, is the pinned post in
-[Discussions](https://github.com/infercrane/infercrane/discussions).
+what it will not do. The [roadmap](https://github.com/infercrane/infercrane/discussions/335) has a status on
+every item, and anyone can comment on it.
 
 ## Contributing
 
@@ -260,7 +260,7 @@ go test -race -count=1 ./internal/router
 
 [Your first pull request](CONTRIBUTING.md#your-first-pull-request) covers the tools, the one check to
 run for your change, and the sign-off every commit needs (`git commit -s`). Issues labelled
-[good first issue](https://github.com/infercrane/infercrane/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22)
+[good first issue](https://github.com/infercrane/infercrane/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
 are sized for a first change, and questions go to
 [Discussions](https://github.com/infercrane/infercrane/discussions). Changes include tests and the
 documentation they affect, and everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md).
