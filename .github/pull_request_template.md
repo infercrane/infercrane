@@ -8,7 +8,7 @@
 
 ## Verification
 
-- [ ] `make verify`
+- [ ] `make verify`, or for a small change the focused check from [CONTRIBUTING.md](https://github.com/infercrane/infercrane/blob/main/CONTRIBUTING.md#run-the-check-that-fits-your-change)
 - [ ] PostgreSQL-backed tests ran
 - [ ] Failure and rollback behavior was exercised where relevant
 
