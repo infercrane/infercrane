@@ -48,6 +48,7 @@ echo "LOCAL FIXTURE DEMO"
 echo "This proves InferCrane control-plane behavior, not GPU performance or provider reliability."
 echo
 echo "Starting the local InferCrane evidence stack..."
+echo "The first run builds the images and prints nothing while it does: about five minutes on a 2021 MacBook Pro."
 if ! INFERCRANE_DEV_PORT=$port docker compose -p "$project" up --build -d \
   >"$compose_log" 2>&1; then
   tail -n 100 "$compose_log" >&2

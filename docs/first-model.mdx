@@ -7,8 +7,17 @@ sidebarTitle: Your first open model
 # Your first open model
 
 Never run an open model before? This page gets one answering a request on the hosted service,
-`https://console.infercrane.com`, and says what you need before you start. Pick the row that matches
-what you have today.
+`https://console.infercrane.com`, and says what you need before you start.
+
+<Note>
+The hosted service is in private beta. With no account, start with the [local tour](/quickstart):
+it runs InferCrane on your own machine with a stand-in for the model, and needs no GPU, card, or
+sign-in. The paths below need an account:
+[Request access (private beta)](https://console.infercrane.com/request-access). You can
+sign in once your request is approved.
+</Note>
+
+Pick the row that matches what you have today.
 
 | You have | Path | What you need | Whose GPU runs the model |
 | --- | --- | --- | --- |
@@ -36,7 +45,7 @@ hosted service yet, so running your own model there needs your own RunPod accoun
 
 ## Install the CLI and sign in
 
-Each path below also works from the terminal. Create your account in the dashboard first, then:
+Each path below also works from the terminal. Once your access request is approved:
 
 ```bash
 brew install infercrane/tap/infercrane
@@ -54,8 +63,9 @@ This is the shortest path. InferCrane serves the model, and you pay per token fr
 balance.
 
 <Steps>
-  <Step title="Create an account">
-    Sign up at [console.infercrane.com](https://console.infercrane.com).
+  <Step title="Request access">
+    [Request access (private beta)](https://console.infercrane.com/request-access). You
+    can sign in once your request is approved.
   </Step>
   <Step title="Pick a hosted model and turn on API access">
     Choose **New**, filter the list to **Hosted**, and open a model. Its page shows the model ID,

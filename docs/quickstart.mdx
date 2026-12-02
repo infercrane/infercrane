@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: Run InferCrane locally and send an OpenAI-compatible request in under five minutes.
+description: Run InferCrane locally and send an OpenAI-compatible request, with no account, GPU, or cloud.
 ---
 
 # Your first InferCrane request
@@ -10,8 +10,8 @@ inspect the durable state behind it. No GPU or cloud account is required.
 
 <Note>
 This tour runs InferCrane on your own machine with a stand-in for the model. To get a real open
-model answering a request on the hosted service, follow [Your first open model](/first-model)
-instead.
+model answering a request on the hosted service (private beta), follow
+[Your first open model](/first-model) instead.
 </Note>
 
 <Info>
@@ -116,6 +116,14 @@ isolated stack, exercises the workflow, and tears that stack down; you do not ne
   </Step>
 
   <Step title="Send a request">
+    The stack deploys its sample model, `qwen-prod`, after `/readyz` answers. In three timed runs
+    the first request succeeded about 10 seconds after readiness; before that it is refused with
+    `Unknown model alias: qwen-prod`. Wait for the model, then send your request:
+
+    ```bash
+    until docker compose exec infercrane infercrane request qwen-prod --message "ping" >/dev/null 2>&1; do sleep 2; done
+    ```
+
     The CLI and cURL examples require no language package. For the Python example, install the
     official OpenAI client in your active virtual environment with `python -m pip install openai`.
 
