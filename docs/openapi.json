@@ -19052,7 +19052,7 @@
   "info": {
     "description": "Durable, authenticated control-plane operations. Mutation responses may outlive the requesting client.",
     "title": "InferCrane Control API",
-    "version": "2.3.0"
+    "version": "2.3.1"
   },
   "openapi": "3.1.0",
   "paths": {
