@@ -57,7 +57,9 @@ def task_set(found: dict[str, list[dict]], items: list[dict]) -> dict:
 
 def build(directory: Path, items: list[dict], usd_per_hour: float | None, include_dry: bool) -> dict:
     confirm_report.PLAN = PLAN
-    confirm_report.SERVERS = SPEED_SERVERS
+    # Every measured server's numbers are shown (spread needs one); the speed verdicts below
+    # still need SPEED_SERVERS per setup, as the rules say, and read "unknown" with fewer.
+    confirm_report.SERVERS = 1
     found = load(directory, include_dry)
     cells = {}
     for cell in PLAN.cells:
@@ -66,10 +68,12 @@ def build(directory: Path, items: list[dict], usd_per_hour: float | None, includ
             servers = [value for value in (confirm_report.server_values(result, cell.key) for result in found.get(setup, [])) if value]
             entry["setups"][setup] = {"servers": servers, **{column: confirm_report.spread([server[column] for server in servers]) for column in confirm_report.COLUMNS}}
         current = entry["setups"][PLAN.baseline]["servers"]
-        entry["current_ready"] = len(current) >= SPEED_SERVERS and all((server["requests_in_window"] or 0) >= confirm_report.READY_REQUESTS for server in current)
+        entry["current_ready"] = len(current) >= 1 and all((server["requests_in_window"] or 0) >= confirm_report.READY_REQUESTS for server in current)
         entry["verdicts"] = {}
         for left, right in [(setup, PLAN.baseline) for setup in PLAN.setups[1:]] + [(PLAN.setups[2], PLAN.setups[1])]:
-            entry["verdicts"][f"{left} vs {right}"] = {column: {"verdict": confirm_report.compare(entry["setups"][left][column], entry["setups"][right][column]),
+            enough = min(len(entry["setups"][left]["servers"]), len(entry["setups"][right]["servers"])) >= SPEED_SERVERS
+            entry["verdicts"][f"{left} vs {right}"] = {column: {"verdict": confirm_report.compare(entry["setups"][left][column], entry["setups"][right][column])
+                                                                if enough else "unknown",
                                                                "median_gain": confirm_report.gain(entry["setups"][left][column], entry["setups"][right][column])}
                                                       for column in confirm_report.COLUMNS}
         entry["usd_per_million_output_tokens"] = {setup: (round(usd_per_hour / 3600 / entry["setups"][setup]["output"]["median"] * 1e6, 3)
