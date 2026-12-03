@@ -12,6 +12,61 @@ idempotency token and ownership tags after uncertain responses.
 This is intentionally narrow. It is not EKS, SageMaker, automatic instance selection, public-IP
 bootstrap, or a general AWS abstraction.
 
+## Connect your AWS account from the dashboard
+
+On a control plane that opens AWS connections, a workspace connects its own AWS account from the
+dashboard under **Settings → Connections → AWS account**, with no access key:
+
+1. Pick the region your GPU servers would run in and open the CloudFormation link. It opens the
+   InferCrane template with two parameters filled in: the InferCrane identity the role trusts, and
+   your workspace's external ID.
+2. Create the stack. It makes one IAM role and nothing else, and its `RoleArn` output is what you
+   paste back.
+3. InferCrane checks the role and shows each result:
+   - it can assume the role with your external ID, and the role refuses it without one;
+   - the role is in the account its ARN names;
+   - the role may launch InferCrane-tagged GPU servers, checked with an EC2 dry run that starts
+     nothing;
+   - your on-demand vCPU quota for G-family (L4, A10G, L40S, T4) and P-family (A100, H100)
+     servers, read from Service Quotas;
+   - which of those server types the region offers.
+
+The connection is stored only when the role, the external ID, and the launch permission pass. Low
+quota is a warning, not a failure: request "Running On-Demand G and VT instances" in Service
+Quotas. Free capacity stays unknown, because EC2 reports it only when an instance launches.
+**Check again** runs the same checks later, for example after a quota increase.
+
+The same checks are in the API: `GET /api/v1/compute/connections/aws-setup?region=REGION` returns the
+link and external ID, `POST /api/v1/compute/connections` with `provider: aws`, `role_arn`, and
+`region` connects, and `POST /api/v1/compute/connections/{id}/verify` checks again. A capacity probe
+(`POST /api/v1/capacity/probes` with the connection) reports the quota for one GPU before anything is
+launched.
+
+<Warning>
+InferCrane does not start GPU servers in a connected AWS account yet. A deployment or optimization
+run on an AWS connection is refused with `compute_connection_launch_unavailable` before any work.
+Until then, deploy on a connected RunPod account, or run the InferCrane agent in your EKS cluster.
+</Warning>
+
+### Open AWS connections on a control plane
+
+Set both, with `INFERCRANE_CREDENTIAL_ENCRYPTION_KEY`:
+
+```bash
+# The control plane's own AWS identity, which workspace roles trust. It needs
+# only sts:AssumeRole; the AWS CLI on the host must run as it.
+export INFERCRANE_AWS_CONNECTION_PRINCIPAL_ARN='arn:aws:iam::111122223333:user/infercrane-control-plane'
+# deploy/aws/infercrane-connection.yaml, published at an S3 URL.
+export INFERCRANE_AWS_CONNECTION_TEMPLATE_URL='https://BUCKET.s3.amazonaws.com/aws/infercrane-connection-v1.yaml'
+```
+
+CloudFormation quick-create links accept only S3 template URLs. Without either value, the setup
+route answers `state: unavailable` with the reason, and the dashboard says so.
+
+## Operator AWS account
+
+The rest of this page configures one AWS account for the whole control plane.
+
 ## Prerequisites
 
 - AWS CLI v2 on the control-plane host
