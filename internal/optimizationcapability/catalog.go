@@ -14,7 +14,11 @@ var reviewedModels = []string{
 	"mistralai/Mistral-7B-Instruct-v0.3",
 }
 
-var commonAccelerators = []string{"A10G", "H100", "H200", "L4", "L40S"}
+// commonAccelerators are the NVIDIA cards the runtime-owned and scheduler
+// mechanisms are reviewed on. A100 (40 and 80 GB) runs the same vLLM and SGLang
+// builds; it has no FP8 tensor cores, so the precision descriptors below keep
+// their own, narrower lists.
+var commonAccelerators = []string{"A10G", "A100-40GB", "A100-80GB", "H100", "H200", "L4", "L40S"}
 
 // schedulerAccelerators adds the reviewed AMD Instinct accelerators to the
 // engine-scheduler mechanisms (continuous batching, prefix caching, the
