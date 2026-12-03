@@ -134,7 +134,8 @@ def launch(folder: Path, run_id: str, max_usd_per_hour: float, wall_seconds: int
     boot = base64.b64encode(zlib.compress((HERE / "runpod_pod.py").read_bytes(), 9)).decode()
     body = {"name": f"fast-track-{run_id}", "image": IMAGE, "gpu": {"id": GPU, "count": 1}, "cloud": cloud, "disk": 80,
             "ports": ["8888/http"], "entrypoint": ["python3", "-c", BOOT],
-            "env": {"FT_TOKEN": token, "FT_RUN_ID": run_id, "FT_DEADLINE_EPOCH": str(int(deadline)), "FT_BOOT": boot}}
+            "env": {"FT_TOKEN": token, "FT_RUN_ID": run_id, "FT_DEADLINE_EPOCH": str(int(deadline)), "FT_BOOT": boot,
+                    **({"FT_DIAG": "1"} if os.environ.get("FT_DIAG") == "1" else {})}}
     state = {"run_id": run_id, "cloud": cloud, "catalog": listing, "max_usd_per_hour": max_usd_per_hour, "wall_seconds": wall_seconds,
              "deadline_epoch": int(deadline), "token": token, "requested_at": now()}
     save_state(folder, state)

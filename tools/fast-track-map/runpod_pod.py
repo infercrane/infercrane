@@ -215,7 +215,44 @@ def gpu_check() -> dict:
     return check
 
 
+CU_INIT = ("import ctypes, json; lib = ctypes.CDLL('libcuda.so.1'); code = lib.cuInit(0); version = ctypes.c_int(0); "
+           "lib.cuDriverGetVersion(ctypes.byref(version)); "
+           "maps = sorted({line.split()[-1] for line in open('/proc/self/maps') if 'libcuda' in line}); "
+           "print(json.dumps({'cuInit': code, 'driver_api_version': version.value, 'libcuda_loaded': maps}))")
+DIAGNOSTICS = (
+    ("driver", "cat /proc/driver/nvidia/version"),
+    ("devices", "ls -l /dev/nvidia* 2>&1"),
+    ("ldconfig_libcuda", "ldconfig -p | grep -E 'libcuda|libnvidia-ml' 2>&1"),
+    ("compat_folder", "ls -l /usr/local/cuda/compat /usr/local/cuda-13.0/compat 2>&1 | head -20"),
+    ("ld_so_conf", "cat /etc/ld.so.conf.d/* 2>&1"),
+    ("env", "env | grep -E 'CUDA|NVIDIA|LD_' | sort"),
+    ("smi_q", "nvidia-smi -q | grep -iE 'driver version|cuda version|persistence|mig mode|compute mode|virtualization|addressing|product brand|product architecture' 2>&1"),
+    ("cuinit_default", f"python3 -c \"{CU_INIT}\" 2>&1 | tail -3"),
+    ("cuinit_no_ld_library_path", f"env -u LD_LIBRARY_PATH python3 -c \"{CU_INIT}\" 2>&1 | tail -3"),
+    ("torch_default", f"python3 -c \"{GPU_CHECK}\" 2>&1 | tail -2"),
+    ("torch_no_ld_library_path", f"env -u LD_LIBRARY_PATH python3 -c \"{GPU_CHECK}\" 2>&1 | tail -2"),
+    ("torch_after_30s", f"sleep 30; python3 -c \"{GPU_CHECK}\" 2>&1 | tail -2"),
+)
+
+
+def diagnose() -> None:
+    """FT_DIAG=1: no weights, no servers. Records why CUDA does or does not start here."""
+    found = {}
+    for name, command in DIAGNOSTICS:
+        try:
+            done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=180)
+            found[name] = (done.stdout + done.stderr).strip()[-3000:]
+        except Exception as failure:  # noqa: BLE001 - recorded
+            found[name] = f"{type(failure).__name__}: {failure}"
+        log(f"diag {name}: {found[name][:300]}")
+    (RESULTS / "diagnostics.json").write_text(json.dumps(found, indent=1) + "\n")
+    set_state(diagnostics=found, phase="diagnostics done", done=True)
+
+
 def run_servers() -> None:
+    if os.environ.get("FT_DIAG") == "1":
+        diagnose()
+        return
     while not (HARNESS / "runner.py").exists():
         if time.time() > DEADLINE:
             return
