@@ -134,6 +134,11 @@ Every protected page and server action resolves a server-side session. Every con
 then repeats authentication, authorization, and tenant ownership checks. Organization IDs supplied
 only by browser input never establish authority.
 
+If the control plane cannot check a sign-in, for example because its database did not answer, the
+session request answers `503 identity_unavailable` with `Retry-After` and the dashboard shows a
+retry page instead of "This workspace is not enabled yet". Session tokens are accepted up to 5
+seconds past their expiry, as Clerk's own middleware accepts them.
+
 ## Durable work
 
 Closing the browser does not cancel deployment work. Reopen the console or resume from any terminal:
