@@ -353,6 +353,11 @@ result. The default execution deadline is 900 seconds and default encrypted rete
 seconds from submission. Retention must be longer than the deadline and cannot exceed 604,800
 seconds (seven days). Jobs have at most three execution attempts.
 
+When retention ends, the job is gone. Reading or cancelling it answers `404`, a result that arrives
+later is not stored, and its idempotency key starts a new job. Every control-plane replica deletes
+expired jobs, with their encrypted request and result, once an hour, whether or not async inference
+is still configured. Database backups taken before then keep the ciphertext until they expire.
+
 Cancellation is terminal only while a job is `queued` or `running`. It prevents a leased worker
 from committing a later result because the fenced status update no longer matches. It does not
 promise that an already transmitted provider request stops instantly. If completion or cancellation

@@ -132,7 +132,8 @@ Infrastructure can be healthy while model behavior has regressed. For quality-se
 run a task-specific customer-owned evaluation and attach its
 [signed aggregate evidence](/features/semantic-quality). Release Guard can require comparable
 suite/evaluator versions, a minimum score, and a bounded regression. InferCrane still does not select
-an LLM judge, retain evaluation prompts or outputs, or let an evaluator promote a revision.
+an LLM judge, receive this evaluation's prompts or outputs (only its signed aggregate), or let an
+evaluator promote a revision.
 
 Release Guard gives every eval a verdict against the active revision:
 

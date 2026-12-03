@@ -1,6 +1,190 @@
 {
   "components": {
     "schemas": {
+      "AWSConnectionSetup": {
+        "additionalProperties": false,
+        "properties": {
+          "external_id": {
+            "description": "This workspace's external ID. Derived by InferCrane, never chosen; the role refuses InferCrane without it.",
+            "type": "string"
+          },
+          "principal_arn": {
+            "description": "The InferCrane identity the role trusts.",
+            "type": "string"
+          },
+          "quick_create_url": {
+            "description": "Opens CloudFormation with the template and both parameters filled in.",
+            "format": "uri",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why AWS cannot be connected on this control plane, when unavailable.",
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "stack_name": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "ready",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "template_url": {
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "AWSVerification": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "name": {
+                  "enum": [
+                    "assume_role",
+                    "external_id_required",
+                    "account",
+                    "launch_permission",
+                    "gpu_quota",
+                    "gpu_quota_large",
+                    "gpu_offerings"
+                  ],
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "warning",
+                    "unknown"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "state",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "gpus": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "capacity": {
+                  "description": "EC2 reports free capacity only at launch.",
+                  "enum": [
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "gpu": {
+                  "type": "string"
+                },
+                "instance_type": {
+                  "type": "string"
+                },
+                "offered": {
+                  "enum": [
+                    "offered",
+                    "not_offered",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "quota": {
+                  "enum": [
+                    "enough",
+                    "too_low",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "quota_family": {
+                  "enum": [
+                    "G",
+                    "P"
+                  ],
+                  "type": "string"
+                },
+                "vcpus": {
+                  "type": "integer"
+                },
+                "zones": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "gpu",
+                "instance_type",
+                "vcpus",
+                "quota_family",
+                "offered",
+                "quota",
+                "capacity"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "quota_vcpus": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "On-demand vCPU quota by EC2 family (G, P); a family that could not be read is absent.",
+            "type": "object"
+          },
+          "region": {
+            "type": "string"
+          },
+          "verified": {
+            "description": "True only when the role is assumable with the external ID, refuses without it, and may launch InferCrane-tagged EC2 instances.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "verified",
+          "region",
+          "checks",
+          "checked_at",
+          "limitations"
+        ],
+        "type": "object"
+      },
       "AcceleratorLabRun": {
         "additionalProperties": false,
         "properties": {
@@ -3653,7 +3837,8 @@
         "properties": {
           "adapter": {
             "enum": [
-              "runpod-pods"
+              "runpod-pods",
+              "aws-ec2"
             ],
             "type": "string"
           },
@@ -3669,7 +3854,8 @@
           },
           "provider": {
             "enum": [
-              "runpod"
+              "runpod",
+              "aws"
             ],
             "type": "string"
           },
@@ -3703,9 +3889,10 @@
       },
       "ComputeConnectionCreate": {
         "additionalProperties": false,
+        "description": "RunPod connects with credential. AWS connects with role_arn and region and never takes a key: the external ID is this workspace's, from getAWSConnectionSetup. An AWS role that fails a check is refused with verification_failed (HTTP 422) and the checks under verification.",
         "properties": {
           "credential": {
-            "description": "Write-only provider API key. The plaintext value is never returned.",
+            "description": "RunPod only. Write-only provider API key. The plaintext value is never returned.",
             "maxLength": 4096,
             "minLength": 16,
             "type": "string",
@@ -3718,14 +3905,44 @@
             "type": "string"
           },
           "provider": {
-            "const": "runpod",
+            "enum": [
+              "runpod",
+              "aws"
+            ],
             "type": "string"
+          },
+          "region": {
+            "description": "AWS only. The region GPU servers would run in.",
+            "pattern": "^[a-z]{2}(-gov)?-[a-z]+-[0-9]$",
+            "type": "string"
+          },
+          "role_arn": {
+            "description": "AWS only. The RoleArn output of the InferCrane CloudFormation stack.",
+            "pattern": "^arn:aws:iam::[0-9]{12}:role/.+$",
+            "type": "string"
+          },
+          "security_group_ids": {
+            "description": "AWS only. Security groups for GPU servers.",
+            "items": {
+              "pattern": "^sg-[0-9a-f]{8,17}$",
+              "type": "string"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
+          "subnet_ids": {
+            "description": "AWS only. Subnets to launch into; the account's default VPC when empty.",
+            "items": {
+              "pattern": "^subnet-[0-9a-f]{8,17}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
           }
         },
         "required": [
           "name",
-          "provider",
-          "credential"
+          "provider"
         ],
         "type": "object"
       },
@@ -3734,6 +3951,9 @@
         "properties": {
           "connection": {
             "$ref": "#/components/schemas/ComputeConnection"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/AWSVerification"
           }
         },
         "required": [
@@ -3753,6 +3973,22 @@
         },
         "required": [
           "data"
+        ],
+        "type": "object"
+      },
+      "ComputeConnectionVerification": {
+        "additionalProperties": false,
+        "properties": {
+          "connection": {
+            "$ref": "#/components/schemas/ComputeConnection"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/AWSVerification"
+          }
+        },
+        "required": [
+          "connection",
+          "verification"
         ],
         "type": "object"
       },
@@ -22564,6 +22800,55 @@
         ]
       }
     },
+    "/api/v1/compute/connections/aws-setup": {
+      "get": {
+        "operationId": "getAWSConnectionSetup",
+        "parameters": [
+          {
+            "description": "The AWS region the quick-create link opens in. Defaults to us-east-1.",
+            "in": "query",
+            "name": "region",
+            "required": false,
+            "schema": {
+              "default": "us-east-1",
+              "pattern": "^[a-z]{2}(-gov)?-[a-z]+-[0-9]$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AWSConnectionSetup"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Get this workspace's AWS external ID and the CloudFormation quick-create link that creates the role InferCrane assumes",
+        "tags": [
+          "Compute"
+        ]
+      }
+    },
     "/api/v1/compute/connections/{id}": {
       "delete": {
         "operationId": "deleteComputeConnection",
@@ -22599,6 +22884,53 @@
           }
         ],
         "summary": "Delete an unused tenant compute connection",
+        "tags": [
+          "Compute"
+        ]
+      }
+    },
+    "/api/v1/compute/connections/{id}/verify": {
+      "post": {
+        "operationId": "verifyComputeConnection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputeConnectionVerification"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Typed API error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Check an AWS connection again: role, external ID, launch permission (EC2 dry run), GPU quota, and GPU offerings. Nothing is created in AWS",
         "tags": [
           "Compute"
         ]
