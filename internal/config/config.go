@@ -47,14 +47,18 @@ type Config struct {
 	// model metadata (model info, config.json, safetensors summary) to check
 	// models outside the reviewed catalog. Off by default; never used on the
 	// inference request path.
-	HuggingFaceMetadataEnabled                                                                                  bool
-	ManagedSandbox                                                                                              managedbilling.SandboxPolicy
-	RunPodAPIKey, RunPodServerlessTemplateID, RunPodRESTURL, RunPodArtifactCachePolicy, RunPodHFTokenSecret     string
-	SkyPilotAPI                                                                                                 string
-	SkyPilotProviders                                                                                           []SkyPilotProvider
-	RunPodContainerDiskGiB                                                                                      int
-	RunPodNetworkVolumes                                                                                        map[string]string
-	AWSRoleARN, AWSExternalID, AWSRegion, AWSSubnetID, AWSAMIID, AWSInstanceType, AWSGPU                        string
+	HuggingFaceMetadataEnabled                                                                              bool
+	ManagedSandbox                                                                                          managedbilling.SandboxPolicy
+	RunPodAPIKey, RunPodServerlessTemplateID, RunPodRESTURL, RunPodArtifactCachePolicy, RunPodHFTokenSecret string
+	SkyPilotAPI                                                                                             string
+	SkyPilotProviders                                                                                       []SkyPilotProvider
+	RunPodContainerDiskGiB                                                                                  int
+	RunPodNetworkVolumes                                                                                    map[string]string
+	AWSRoleARN, AWSExternalID, AWSRegion, AWSSubnetID, AWSAMIID, AWSInstanceType, AWSGPU                    string
+	// AWSConnectionPrincipalARN is the control plane's own AWS identity that
+	// workspace AWS roles trust; AWSConnectionTemplateURL is the S3 URL of the
+	// published deploy/aws/infercrane-connection.yaml. Both open AWS connections.
+	AWSConnectionPrincipalARN, AWSConnectionTemplateURL                                                         string
 	AWSInstanceProfileARN, AWSWorkerSecretARN, AWSImageDigest                                                   string
 	AWSImageCachePolicy, AWSArtifactCachePolicy                                                                 string
 	AWSSubnetIDs, AWSSecurityGroupIDs                                                                           []string
@@ -699,6 +703,8 @@ func load(requireAPIKey bool) (Config, error) {
 		SkyPilotAPI:                         env("INFERCRANE_SKYPILOT_API", "auto"),
 		SkyPilotProviders:                   skyPilotProviders,
 		AWSRoleARN:                          env("INFERCRANE_AWS_ROLE_ARN", ""),
+		AWSConnectionPrincipalARN:           env("INFERCRANE_AWS_CONNECTION_PRINCIPAL_ARN", ""),
+		AWSConnectionTemplateURL:            env("INFERCRANE_AWS_CONNECTION_TEMPLATE_URL", ""),
 		AWSExternalID:                       env("INFERCRANE_AWS_EXTERNAL_ID", ""),
 		AWSRegion:                           env("INFERCRANE_AWS_REGION", ""),
 		AWSSubnetID:                         env("INFERCRANE_AWS_SUBNET_ID", ""),

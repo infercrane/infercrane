@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -26,12 +28,21 @@ func newComputeConnectionService(cfg config.Config, connections computeconnectio
 	if err != nil {
 		return nil, fmt.Errorf("configure compute credential encryption: %w", err)
 	}
-	return &computeconnection.Service{
+	service := &computeconnection.Service{
 		Store: connections, Cipher: cipher, KeyReference: cfg.CredentialEncryptionKeyReference,
 		Verifiers: map[string]computeconnection.CredentialVerifier{
 			"runpod": provision.RunPodPods{BaseURL: cfg.RunPodRESTURL},
 		},
-	}, nil
+	}
+	if cfg.AWSConnectionPrincipalARN != "" {
+		// The external ID key is derived from the credential key under its own
+		// label, so it never doubles as an encryption key.
+		mac := hmac.New(sha256.New, []byte(cfg.CredentialEncryptionKey))
+		mac.Write([]byte("infercrane.aws-external-id-key.v1"))
+		service.ExternalIDKey = mac.Sum(nil)
+		service.AWS = provision.AWSConnectionVerifier{}
+	}
+	return service, nil
 }
 
 // newNotificationService returns nil when credential encryption is not
@@ -58,6 +69,9 @@ func bindOptionalControlServices(api *controlapi.API, async *asyncinference.Serv
 	}
 	if connections != nil {
 		api.ComputeConnections = connections
+		if connections.AWS != nil {
+			api.AWSConnections = connections
+		}
 	}
 	if notifications != nil {
 		api.Notifications = notifications

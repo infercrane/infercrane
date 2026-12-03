@@ -437,6 +437,12 @@ type API struct {
 		List(context.Context, string) ([]domain.ComputeConnection, error)
 		Delete(context.Context, string, string) error
 	}
+	// AWSConnections connects a workspace's AWS account by IAM role. Nil, or
+	// without AWSConnectionPrincipalARN and AWSConnectionTemplateURL, leaves
+	// AWS setup reported as unavailable.
+	AWSConnections            AWSConnectionService
+	AWSConnectionPrincipalARN string
+	AWSConnectionTemplateURL  string
 	// Notifications manages workspace destinations for optimization run
 	// events. Nil when sealed destination storage is not configured.
 	Notifications notificationService
@@ -574,6 +580,8 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/compute/providers", a.auth(authz.Read, a.computeProviders))
 	mux.HandleFunc("GET /api/v1/compute/connections", a.auth(authz.Read, a.computeConnections))
 	mux.HandleFunc("POST /api/v1/compute/connections", a.auth(authz.ManageSecrets, a.createComputeConnection))
+	mux.HandleFunc("GET /api/v1/compute/connections/aws-setup", a.auth(authz.ManageSecrets, a.awsConnectionSetup))
+	mux.HandleFunc("POST /api/v1/compute/connections/{id}/verify", a.auth(authz.ManageSecrets, a.verifyComputeConnection))
 	mux.HandleFunc("DELETE /api/v1/compute/connections/{id}", a.auth(authz.ManageSecrets, a.deleteComputeConnection))
 	mux.HandleFunc("GET /api/v1/catalog/gpu-prices", a.auth(authz.Read, a.gpuPrices))
 	mux.HandleFunc("GET /api/v1/catalog/accelerators", a.auth(authz.Read, a.accelerators))
@@ -1336,6 +1344,9 @@ func (a API) proposeOptimization(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, "compute_connection_mismatch", "compute connection is not verified for the selected provider")
 			return
 		}
+		if refuseUnopenedConnectionLaunch(w, connection) {
+			return
+		}
 		request.ProviderAdapter = connection.Adapter
 	}
 	// The credential reference checks a gated model outside the reviewed
@@ -1655,6 +1666,9 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 		}
 		if connection.Status != "verified" || connection.Provider != request.Proposal.Input.Provider || connection.Adapter != request.Proposal.Input.ProviderAdapter {
 			writeError(w, http.StatusUnprocessableEntity, "compute_connection_mismatch", "optimization proposal is not bound to the active tenant compute connection")
+			return
+		}
+		if refuseUnopenedConnectionLaunch(w, connection) {
 			return
 		}
 	}
@@ -6192,6 +6206,9 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, "compute_connection_mismatch", "provider adapter does not match the selected compute connection")
 			return
 		}
+		if refuseUnopenedConnectionLaunch(w, connection) {
+			return
+		}
 		request.ProviderAdapter = connection.Adapter
 	} else if request.ProviderAdapter == "" {
 		request.ProviderAdapter = a.DefaultProviderAdapters[request.Cloud]
@@ -6366,6 +6383,10 @@ func (a API) createComputeConnection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must contain exactly one JSON object")
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(request.Provider), "aws") {
+		a.createAWSConnection(w, r, request)
+		return
+	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
 	item, err := a.ComputeConnections.Create(r.Context(), actor.TenantID, request)
 	if errors.Is(err, domain.ErrConflict) {
@@ -6477,6 +6498,9 @@ func (a API) validateOptimizationCompute(ctx context.Context, actor domain.Princ
 	}
 	if connection.Status != "verified" || connection.Provider != draft.Provider.Cloud || connection.Adapter != draft.Provider.Adapter {
 		return errors.New("optimization compute connection does not match the candidate provider")
+	}
+	if connection.Provider == "aws" {
+		return errors.New("InferCrane does not start GPU servers in a connected AWS account yet")
 	}
 	return nil
 }
@@ -8050,6 +8074,9 @@ func computeConnectionRequired(cloud string, connectionsStored bool) (message, r
 	case cloud == "runpod":
 		return "No RunPod account is connected for this deployment. A deployment here runs on your own RunPod account.",
 			"Connect your RunPod account in the dashboard under Settings → Connections, then deploy again with --compute-connection NAME (compute_connection_id in the API)."
+	case cloud == "aws":
+		return "This workspace has no compute of its own on aws, and InferCrane does not start GPU servers in a connected AWS account yet.",
+			"Deploy on a RunPod account you connect in the dashboard under Settings → Connections (--cloud runpod --compute-connection NAME). You can connect your AWS account there now to check its role and GPU quota, or ask this control plane's operator to open aws to this workspace."
 	default:
 		return "This workspace has no compute of its own on " + cloud + ".",
 			"Deploy on a RunPod account you connect in the dashboard under Settings → Connections (--cloud runpod --compute-connection NAME), or ask this control plane's operator to open " + cloud + " to this workspace."
