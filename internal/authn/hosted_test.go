@@ -141,3 +141,76 @@ func signClerkToken(t *testing.T, key *rsa.PrivateKey, claims map[string]any) st
 	}
 	return token
 }
+
+func TestClerkAuthenticatorAllowsClerksClockLeewayOnly(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: mustMarshalPublicKey(t, &privateKey.PublicKey)})
+	authenticator, err := NewClerkAuthenticator(ClerkVerifierConfig{JWTKey: string(publicPEM), Issuer: "https://infercrane.clerk.accounts.dev", AuthorizedParties: []string{"https://app.infercrane.ai"}}, &hostedResolver{}, "web_console_access")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenExpiredFor := func(age time.Duration) string {
+		return signClerkToken(t, privateKey, map[string]any{
+			"iss": "https://infercrane.clerk.accounts.dev", "sub": "user_external", "sid": "sess_external",
+			"azp": "https://app.infercrane.ai", "v": 2, "o": map[string]any{"id": "org_external"},
+			"iat": time.Now().Add(-time.Minute - age).Unix(), "nbf": time.Now().Add(-time.Minute - age).Unix(), "exp": time.Now().Add(-age).Unix(),
+		})
+	}
+	// The console's Clerk middleware still accepts a token two seconds past
+	// its expiry and forwards it; refusing it sent members to Access pending.
+	if principal, err := authenticator.AuthenticatePrincipal(context.Background(), tokenExpiredFor(2*time.Second)); err != nil || principal.ID != "user-internal" {
+		t.Fatalf("within leeway: principal=%#v err=%v", principal, err)
+	}
+	if _, err := authenticator.AuthenticatePrincipal(context.Background(), tokenExpiredFor(30*time.Second)); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("past leeway err=%v", err)
+	}
+}
+
+func TestClerkAuthenticatorReportsAnUncheckedSignInAsUnavailable(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: mustMarshalPublicKey(t, &privateKey.PublicKey)})
+	resolver := &hostedResolver{err: errors.New("connection refused")}
+	authenticator, err := NewClerkAuthenticator(ClerkVerifierConfig{JWTKey: string(publicPEM), Issuer: "https://infercrane.clerk.accounts.dev", AuthorizedParties: []string{"https://app.infercrane.ai"}}, resolver, "web_console_access")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := signClerkToken(t, privateKey, map[string]any{
+		"iss": "https://infercrane.clerk.accounts.dev", "sub": "user_external", "sid": "sess_external",
+		"azp": "https://app.infercrane.ai", "v": 2, "o": map[string]any{"id": "org_external"},
+		"iat": time.Now().Add(-time.Minute).Unix(), "nbf": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(time.Minute).Unix(),
+	})
+	if _, err := authenticator.AuthenticatePrincipal(context.Background(), token); !errors.Is(err, domain.ErrIdentityUnavailable) {
+		t.Fatalf("store failure err=%v", err)
+	}
+	// The chain keeps that answer instead of turning it into "not found".
+	chain := Chain{Authenticators: []PrincipalAuthenticator{&Cache{}, authenticator}}
+	if _, err := chain.AuthenticatePrincipal(context.Background(), token); !errors.Is(err, domain.ErrIdentityUnavailable) {
+		t.Fatalf("chain err=%v", err)
+	}
+	// A membership that does not exist is still a refusal.
+	resolver.err = domain.ErrNotFound
+	if _, err := chain.AuthenticatePrincipal(context.Background(), token); !errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrIdentityUnavailable) {
+		t.Fatalf("missing membership err=%v", err)
+	}
+}
+
+func TestRefusalLogAllowsOneLinePerReasonAMinute(t *testing.T) {
+	log := &refusalLog{logged: map[string]time.Time{}}
+	now := time.Now()
+	if !log.allow("token_invalid_or_expired", now) || log.allow("token_invalid_or_expired", now.Add(30*time.Second)) {
+		t.Fatal("same reason within a minute must log once")
+	}
+	if !log.allow("no_membership", now) || !log.allow("token_invalid_or_expired", now.Add(61*time.Second)) {
+		t.Fatal("another reason, or the same after a minute, must log")
+	}
+	var missing *refusalLog
+	if missing.allow("x", now) {
+		t.Fatal("a nil log stays quiet")
+	}
+}
