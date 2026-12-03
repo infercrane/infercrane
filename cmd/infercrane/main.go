@@ -5919,6 +5919,21 @@ func purgeRequests(ctx context.Context, s *store.Store, retention time.Duration,
 				break
 			}
 		}
+		// Async jobs carry their own retention (expires_at); this pass runs
+		// whether or not async inference is configured, so content stored
+		// before the key was removed is still deleted.
+		for {
+			deleted, err := s.PurgeExpiredAsyncInferenceJobs(ctx, 100)
+			if err != nil {
+				if ctx.Err() == nil {
+					logger.Error("purge expired async inference jobs", "error", err)
+				}
+				break
+			}
+			if deleted < 100 {
+				break
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return

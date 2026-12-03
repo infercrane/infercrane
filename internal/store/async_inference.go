@@ -29,6 +29,12 @@ func (s *Store) CreateAsyncInferenceJob(ctx context.Context, tenant, endpointNam
 			return domain.AsyncInferenceJob{}, false, err
 		}
 	}
+	// A job past its retention no longer holds its idempotency key: it is
+	// unreadable already and the purge deletes it, so a resubmission after
+	// retention starts a new job instead of returning one that reads as gone.
+	if _, err = s.ExecContext(ctx, `DELETE FROM async_inference_jobs WHERE tenant_id=? AND idempotency_key=? AND expires_at<=NOW()`, tenant, job.IdempotencyKey); err != nil {
+		return domain.AsyncInferenceJob{}, false, err
+	}
 	stamp := now()
 	webhookStatus := "not_configured"
 	if job.WebhookURL != "" {
@@ -50,11 +56,13 @@ func (s *Store) CreateAsyncInferenceJob(ctx context.Context, tenant, endpointNam
 }
 
 func (s *Store) AsyncInferenceJobByIdempotency(ctx context.Context, tenant, key string) (domain.AsyncInferenceJob, error) {
-	return s.scanAsyncJob(s.QueryRowContext(ctx, asyncJobSelect+` WHERE tenant_id=? AND idempotency_key=?`, tenant, key))
+	return s.scanAsyncJob(s.QueryRowContext(ctx, asyncJobSelect+` WHERE tenant_id=? AND idempotency_key=? AND expires_at>NOW()`, tenant, key))
 }
 
+// AsyncInferenceJob reads a job within its retention. Past expires_at the job
+// is not found, even before PurgeExpiredAsyncInferenceJobs deletes its row.
 func (s *Store) AsyncInferenceJob(ctx context.Context, tenant, id string) (domain.AsyncInferenceJob, error) {
-	return s.scanAsyncJob(s.QueryRowContext(ctx, asyncJobSelect+` WHERE tenant_id=? AND id=?`, tenant, id))
+	return s.scanAsyncJob(s.QueryRowContext(ctx, asyncJobSelect+` WHERE tenant_id=? AND id=? AND expires_at>NOW()`, tenant, id))
 }
 
 const asyncJobSelect = `SELECT id,tenant_id,endpoint_id,request_id,protocol,status,priority,idempotency_key,payload_digest,payload_ciphertext,payload_nonce,COALESCE(result_ciphertext,'\\x'::bytea),COALESCE(result_nonce,'\\x'::bytea),encryption_key_reference,COALESCE(webhook_url,''),COALESCE(webhook_secret_reference_id,''),webhook_status,webhook_attempts,COALESCE(webhook_error_code,''),execution_deadline,expires_at,COALESCE(lease_owner,''),COALESCE(lease_token,''),attempt,COALESCE(error_code,''),COALESCE(error_message,''),created_at,started_at,completed_at,lease_expires_at,updated_at FROM async_inference_jobs`
@@ -139,7 +147,7 @@ func (s *Store) HeartbeatAsyncInferenceJob(ctx context.Context, id, owner, token
 }
 
 func (s *Store) CompleteAsyncInferenceJob(ctx context.Context, id, owner, token string, ciphertext, nonce []byte) error {
-	r, err := s.ExecContext(ctx, `UPDATE async_inference_jobs SET status='succeeded',result_ciphertext=?,result_nonce=?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,completed_at=?,updated_at=? WHERE id=? AND status='running' AND lease_owner=? AND lease_token=? AND lease_expires_at>NOW()`, ciphertext, nonce, now(), now(), id, owner, token)
+	r, err := s.ExecContext(ctx, `UPDATE async_inference_jobs SET status='succeeded',result_ciphertext=?,result_nonce=?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,completed_at=?,updated_at=? WHERE id=? AND status='running' AND lease_owner=? AND lease_token=? AND lease_expires_at>NOW() AND expires_at>NOW()`, ciphertext, nonce, now(), now(), id, owner, token)
 	if err != nil {
 		return err
 	}
@@ -176,6 +184,19 @@ func (s *Store) ExpireAsyncInferenceJobs(ctx context.Context) (int64, error) {
 	return r.RowsAffected()
 }
 
+// PurgeExpiredAsyncInferenceJobs deletes at most limit jobs whose retention
+// has ended, with their encrypted request and result.
+func (s *Store) PurgeExpiredAsyncInferenceJobs(ctx context.Context, limit int) (int64, error) {
+	if limit < 1 {
+		limit = 100
+	}
+	r, err := s.ExecContext(ctx, `DELETE FROM async_inference_jobs WHERE id IN (SELECT id FROM async_inference_jobs WHERE expires_at<=NOW() ORDER BY expires_at LIMIT ?)`, limit)
+	if err != nil {
+		return 0, err
+	}
+	return r.RowsAffected()
+}
+
 func (s *Store) RecordAsyncWebhookAttempt(ctx context.Context, tenant, id string, delivered bool, code string) error {
 	status := "pending"
 	if delivered {
@@ -193,7 +214,7 @@ func (s *Store) RecordAsyncWebhookAttempt(ctx context.Context, tenant, id string
 }
 
 func (s *Store) CancelAsyncInferenceJob(ctx context.Context, tenant, id string) error {
-	r, err := s.ExecContext(ctx, `UPDATE async_inference_jobs SET status='cancelled',lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,completed_at=?,updated_at=? WHERE tenant_id=? AND id=? AND status IN ('queued','running')`, now(), now(), tenant, id)
+	r, err := s.ExecContext(ctx, `UPDATE async_inference_jobs SET status='cancelled',lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,completed_at=?,updated_at=? WHERE tenant_id=? AND id=? AND status IN ('queued','running') AND expires_at>NOW()`, now(), now(), tenant, id)
 	if err != nil {
 		return err
 	}

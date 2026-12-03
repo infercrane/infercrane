@@ -260,7 +260,10 @@ Durable async inference is the explicit exception. It remains disabled until an 
 Request and result bodies are stored only as AES-256-GCM ciphertext bound to tenant and job identity.
 Completion webhooks are signed, HTTPS-only, redirect-free and resolved through an SSRF-hardened
 transport. Webhook payloads contain results, so their destinations are part of the application data
-boundary. Synchronous inference remains content-free by default.
+boundary. A job is unreadable once its retention ends (24 hours by default, at most seven days),
+and the control plane deletes it with its ciphertext within the hour. Synchronous inference remains
+content-free by default. [What happens to your prompts](/data-handling) lists every path in one
+place.
 
 Tenant compute credentials are a second explicit encrypted boundary. Self-serve BYOC remains
 disabled until the operator injects separate `INFERCRANE_CREDENTIAL_ENCRYPTION_KEY` and
