@@ -32,7 +32,7 @@ trap cleanup EXIT
 
 $RUN balance --state "$STATE" > "$STATE/balance-before.json"
 $RUN price --state "$STATE" > "$STATE/price-before.json" 2>&1 || true  # the key may lack catalog:read
-$RUN budget --state "$STATE" --max-usd-per-hour "$MAX" --wall-seconds "$WALL"
+$RUN budget --state "$STATE" --max-usd-per-hour "$MAX" --wall-seconds "$WALL" --cap "${FT_CAP:-3.0}"
 $RUN launch --state "$STATE" --cloud "$CLOUD" --max-usd-per-hour "$MAX" --wall-seconds "$WALL" --run-id "$RUN_ID"
 $RUN upload --state "$STATE"
 $RUN wait --state "$STATE"
