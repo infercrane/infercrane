@@ -1753,7 +1753,17 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, "idempotency_conflict", "idempotency key belongs to a different optimization proposal")
 		return
 	}
+	if errors.Is(err, optimizationcampaign.ErrTargetModelMismatch) {
+		writeError(w, http.StatusUnprocessableEntity, "optimization_target_model_mismatch", err.Error())
+		return
+	}
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusUnprocessableEntity, "optimization_target_not_found", "the deployment or agent this run improves was not found in the active workspace")
+		return
+	}
 	if err != nil {
+		// The store's own error names no secret; it is what an operator needs.
+		slog.Default().Error("optimization run could not be persisted", "tenant", actor.TenantID, "intent", request.Intent, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal", "optimization run could not be persisted")
 		return
 	}
