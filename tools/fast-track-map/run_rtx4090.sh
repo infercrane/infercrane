@@ -7,7 +7,9 @@ set -euo pipefail
 
 STATE="${1:?state folder}"
 CLOUD="${2:-COMMUNITY}"
-RUN_ID="${3:-rtx4090-8b-2}"
+RUN_ID="${3:-rtx4090-8b-3}"
+# Attempt 3: only hosts whose driver supports CUDA 13.1 or newer (see the rules' attempt 3 amendment).
+export FT_MIN_CUDA="${FT_MIN_CUDA:-13.1}"
 WALL=$((3 * 3600 + 15 * 60))
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RUN="python3 $HERE/runpod_run.py"
