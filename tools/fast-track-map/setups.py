@@ -439,6 +439,8 @@ RTX4090_8B_PLAN = Plan(
     function_timeout_seconds=42 * 60, baseline="4090-8b-defaults", quality_at_once=32, check_levels=(16,), stagger_seed=20261125,
     model=QWEN3_8B, screen_window_seconds=0.0)
 RTX4090_ORDER = ("4090-8b-defaults", "4090-8b-fp8-weights", "4090-8b-fp8-both", "4090-8b-fp8-both", "4090-8b-fp8-weights", "4090-8b-defaults")
+# Attempt 4 (the rules' attempt 4 amendment): one server per setup on Secure Cloud.
+RTX4090_ORDER_ONE = ("4090-8b-defaults", "4090-8b-fp8-weights", "4090-8b-fp8-both")
 PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN, CROSSOVER_PLAN, L4_8B_PLAN, L4_8B_CONFIRM_PLAN, RTX4090_8B_PLAN)}
 
 

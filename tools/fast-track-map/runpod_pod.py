@@ -281,7 +281,9 @@ def run_servers() -> None:
                  "quality": json.loads((HARNESS / "prompts-v2-manifest.json").read_text())["quality"]["sha256"]}
     plan = setups.RTX4090_8B_PLAN
     seen: dict = {}
-    for setup_id in setups.RTX4090_ORDER:
+    order = setups.RTX4090_ORDER_ONE if os.environ.get("FT_SERVERS_PER_SETUP") == "1" else setups.RTX4090_ORDER
+    set_state(order=list(order))
+    for setup_id in order:
         seen[setup_id] = seen.get(setup_id, 0) + 1
         index = seen[setup_id]
         entry = {"setup": setup_id, "server_index": index}
