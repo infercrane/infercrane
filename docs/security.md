@@ -91,6 +91,26 @@ auto-provisions workspaces at sign-up. The grant never extends to InferCrane-man
 capacity or the RunPod supply key. See
 [Let workspaces use operator compute](/provider-setup#let-workspaces-use-operator-compute).
 
+### Workspace AWS connections
+
+A workspace connects its AWS account through an IAM role it creates from
+`deploy/aws/infercrane-connection.yaml`; InferCrane never takes an AWS access key. The role trusts
+only the control plane's AWS identity (`INFERCRANE_AWS_CONNECTION_PRINCIPAL_ARN`) and only with the
+workspace's external ID. The external ID is an HMAC of the workspace ID under a key derived from
+`INFERCRANE_CREDENTIAL_ENCRYPTION_KEY`, so a workspace cannot choose it or name another workspace's,
+and one customer cannot point InferCrane at a role another customer created. InferCrane refuses to
+store a role that can be assumed without the external ID. The role ARN, region, external ID, subnets,
+and security groups are stored encrypted like a RunPod key. Rotating the encryption key changes the
+external ID offered for new connections; stored connections keep theirs.
+
+The role's permissions are least privilege for GPU servers InferCrane owns: describe calls, Service
+Quotas reads, and the public Deep Learning AMI parameter; `ec2:RunInstances` only when the new
+instance and volumes carry `infercrane:managed=true`; `ec2:CreateTags` only at launch; and
+`ec2:TerminateInstances` and `ec2:GetConsoleOutput` only on instances with that tag. It has no IAM,
+S3, or network-changing permission. Verification uses only reads and an EC2 dry run, assumes the role
+for 15 minutes, and keeps only the AWS error code from a failed call, never the raw output. Deleting
+the stack disconnects the account.
+
 A worker is started with one bearer credential. A worker's address belongs to its workload, which
 can be a workspace's own image, so whatever the control plane sends there is readable by that
 workload. Every call the control plane makes to a worker's address (routing, health checks, engine

@@ -195,6 +195,14 @@ class ControlAPI:
         request_path = "/compute/connections"
         return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
 
+    def get_a_w_s_connection_setup(self) -> dict[str, Any]:
+        request_path = "/compute/connections/aws-setup"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def verify_compute_connection(self, id: str) -> dict[str, Any]:
+        request_path = f"/compute/connections/{quote(id, safe='')}/verify"
+        return cast(dict[str, Any], self._transport.request("POST", request_path))
+
     def delete_compute_connection(self, id: str) -> None:
         request_path = f"/compute/connections/{quote(id, safe='')}"
         return cast(None, self._transport.request("DELETE", request_path))
