@@ -1,0 +1,676 @@
+{
+ "schema": "infercrane.fast-track-rtx4090-summary/v1",
+ "plan": "rtx4090-qwen3-8b",
+ "rules": "rules-rtx4090-qwen3-8b-2026-12-03.md",
+ "source": "<evidence>",
+ "usd_per_hour": 0.89,
+ "servers": {
+  "4090-8b-defaults": [
+   1
+  ],
+  "4090-8b-fp8-weights": [
+   1
+  ],
+  "4090-8b-fp8-both": [
+   1
+  ]
+ },
+ "cells": {
+  "short/16": {
+   "window_seconds": 90.0,
+   "setups": {
+    "4090-8b-defaults": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 756.3,
+       "useful_output": 756.2988444810937,
+       "requests_in_window": 253,
+       "ttft_p95_ms": 71.78,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 756.3,
+      "median": 756.3,
+      "max": 756.3
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 756.3,
+      "median": 756.3,
+      "max": 756.3
+     }
+    },
+    "4090-8b-fp8-weights": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 1126.21,
+       "useful_output": 1126.2108287540761,
+       "requests_in_window": 371,
+       "ttft_p95_ms": 50.5,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 1126.2,
+      "median": 1126.2,
+      "max": 1126.2
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 1126.2,
+      "median": 1126.2,
+      "max": 1126.2
+     }
+    },
+    "4090-8b-fp8-both": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 1150.44,
+       "useful_output": 1150.4421686711248,
+       "requests_in_window": 383,
+       "ttft_p95_ms": 51.15,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 1150.4,
+      "median": 1150.4,
+      "max": 1150.4
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 1150.4,
+      "median": 1150.4,
+      "max": 1150.4
+     }
+    }
+   },
+   "current_ready": true,
+   "verdicts": {
+    "4090-8b-fp8-weights vs 4090-8b-defaults": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.4891
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.4891
+     }
+    },
+    "4090-8b-fp8-both vs 4090-8b-defaults": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.5211
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.5211
+     }
+    },
+    "4090-8b-fp8-both vs 4090-8b-fp8-weights": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.0215
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.0215
+     }
+    }
+   },
+   "usd_per_million_output_tokens": {
+    "4090-8b-defaults": 0.327,
+    "4090-8b-fp8-weights": 0.22,
+    "4090-8b-fp8-both": 0.215
+   }
+  },
+  "short/64": {
+   "window_seconds": 90.0,
+   "setups": {
+    "4090-8b-defaults": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 2459.19,
+       "useful_output": 2459.1894137896475,
+       "requests_in_window": 820,
+       "ttft_p95_ms": 94.3,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 2459.2,
+      "median": 2459.2,
+      "max": 2459.2
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 2459.2,
+      "median": 2459.2,
+      "max": 2459.2
+     }
+    },
+    "4090-8b-fp8-weights": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 3499.61,
+       "useful_output": 3499.6091849454306,
+       "requests_in_window": 1173,
+       "ttft_p95_ms": 76.32,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 3499.6,
+      "median": 3499.6,
+      "max": 3499.6
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 3499.6,
+      "median": 3499.6,
+      "max": 3499.6
+     }
+    },
+    "4090-8b-fp8-both": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 3879.18,
+       "useful_output": 3879.179766786551,
+       "requests_in_window": 1300,
+       "ttft_p95_ms": 71.61,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 3879.2,
+      "median": 3879.2,
+      "max": 3879.2
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 3879.2,
+      "median": 3879.2,
+      "max": 3879.2
+     }
+    }
+   },
+   "current_ready": true,
+   "verdicts": {
+    "4090-8b-fp8-weights vs 4090-8b-defaults": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.4231
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.4231
+     }
+    },
+    "4090-8b-fp8-both vs 4090-8b-defaults": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.5774
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.5774
+     }
+    },
+    "4090-8b-fp8-both vs 4090-8b-fp8-weights": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.1085
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.1085
+     }
+    }
+   },
+   "usd_per_million_output_tokens": {
+    "4090-8b-defaults": 0.101,
+    "4090-8b-fp8-weights": 0.071,
+    "4090-8b-fp8-both": 0.064
+   }
+  },
+  "long/4": {
+   "window_seconds": 180.0,
+   "setups": {
+    "4090-8b-defaults": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 140.25,
+       "useful_output": 140.24678755291066,
+       "requests_in_window": 85,
+       "ttft_p95_ms": 491.14,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 140.2,
+      "median": 140.2,
+      "max": 140.2
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 140.2,
+      "median": 140.2,
+      "max": 140.2
+     }
+    },
+    "4090-8b-fp8-weights": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 199.12,
+       "useful_output": 199.12082620697882,
+       "requests_in_window": 121,
+       "ttft_p95_ms": 336.3,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 199.1,
+      "median": 199.1,
+      "max": 199.1
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 199.1,
+      "median": 199.1,
+      "max": 199.1
+     }
+    },
+    "4090-8b-fp8-both": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 215.41,
+       "useful_output": 215.41312900586652,
+       "requests_in_window": 132,
+       "ttft_p95_ms": 328.81,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 215.4,
+      "median": 215.4,
+      "max": 215.4
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 215.4,
+      "median": 215.4,
+      "max": 215.4
+     }
+    }
+   },
+   "current_ready": true,
+   "verdicts": {
+    "4090-8b-fp8-weights vs 4090-8b-defaults": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.4201
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.4201
+     }
+    },
+    "4090-8b-fp8-both vs 4090-8b-defaults": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.5364
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.5364
+     }
+    },
+    "4090-8b-fp8-both vs 4090-8b-fp8-weights": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.0819
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.0819
+     }
+    }
+   },
+   "usd_per_million_output_tokens": {
+    "4090-8b-defaults": 1.763,
+    "4090-8b-fp8-weights": 1.242,
+    "4090-8b-fp8-both": 1.148
+   }
+  },
+  "long/16": {
+   "window_seconds": 180.0,
+   "setups": {
+    "4090-8b-defaults": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 162.28,
+       "useful_output": 0.0,
+       "requests_in_window": 99,
+       "ttft_p95_ms": 21920.85,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 162.3,
+      "median": 162.3,
+      "max": 162.3
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+     }
+    },
+    "4090-8b-fp8-weights": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 405.19,
+       "useful_output": 405.19109650637085,
+       "requests_in_window": 246,
+       "ttft_p95_ms": 622.0,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 405.2,
+      "median": 405.2,
+      "max": 405.2
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 405.2,
+      "median": 405.2,
+      "max": 405.2
+     }
+    },
+    "4090-8b-fp8-both": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 474.82,
+       "useful_output": 474.8169398940157,
+       "requests_in_window": 290,
+       "ttft_p95_ms": 593.79,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 474.8,
+      "median": 474.8,
+      "max": 474.8
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 474.8,
+      "median": 474.8,
+      "max": 474.8
+     }
+    }
+   },
+   "current_ready": true,
+   "verdicts": {
+    "4090-8b-fp8-weights vs 4090-8b-defaults": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 1.4966
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": null
+     }
+    },
+    "4090-8b-fp8-both vs 4090-8b-defaults": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 1.9254
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": null
+     }
+    },
+    "4090-8b-fp8-both vs 4090-8b-fp8-weights": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.1718
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.1718
+     }
+    }
+   },
+   "usd_per_million_output_tokens": {
+    "4090-8b-defaults": 1.523,
+    "4090-8b-fp8-weights": 0.61,
+    "4090-8b-fp8-both": 0.521
+   }
+  },
+  "output/16": {
+   "window_seconds": 180.0,
+   "setups": {
+    "4090-8b-defaults": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 576.05,
+       "useful_output": 410.5308752892774,
+       "requests_in_window": 74,
+       "ttft_p95_ms": 5615.97,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 576.0,
+      "median": 576.0,
+      "max": 576.0
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 410.5,
+      "median": 410.5,
+      "max": 410.5
+     }
+    },
+    "4090-8b-fp8-weights": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 853.68,
+       "useful_output": 853.6793720199302,
+       "requests_in_window": 114,
+       "ttft_p95_ms": 141.07,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 853.7,
+      "median": 853.7,
+      "max": 853.7
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 853.7,
+      "median": 853.7,
+      "max": 853.7
+     }
+    },
+    "4090-8b-fp8-both": {
+     "servers": [
+      {
+       "server": 1,
+       "output": 968.92,
+       "useful_output": 968.9215573841284,
+       "requests_in_window": 129,
+       "ttft_p95_ms": 133.52,
+       "errors": 0,
+       "driver": "595.112.07"
+      }
+     ],
+     "output": {
+      "servers": 1,
+      "min": 968.9,
+      "median": 968.9,
+      "max": 968.9
+     },
+     "useful_output": {
+      "servers": 1,
+      "min": 968.9,
+      "median": 968.9,
+      "max": 968.9
+     }
+    }
+   },
+   "current_ready": true,
+   "verdicts": {
+    "4090-8b-fp8-weights vs 4090-8b-defaults": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.4821
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 1.0797
+     }
+    },
+    "4090-8b-fp8-both vs 4090-8b-defaults": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.6821
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 1.3603
+     }
+    },
+    "4090-8b-fp8-both vs 4090-8b-fp8-weights": {
+     "output": {
+      "verdict": "unknown",
+      "median_gain": 0.1349
+     },
+     "useful_output": {
+      "verdict": "unknown",
+      "median_gain": 0.1349
+     }
+    }
+   },
+   "usd_per_million_output_tokens": {
+    "4090-8b-defaults": 0.429,
+    "4090-8b-fp8-weights": 0.29,
+    "4090-8b-fp8-both": 0.255
+   }
+  }
+ },
+ "tasks": {
+  "4090-8b-fp8-weights": {
+   "baseline_score": 0.87,
+   "setup_score": 0.852,
+   "baseline_servers": 1,
+   "setup_servers": 1,
+   "items_only_baseline_right": 38,
+   "items_only_setup_right": 20,
+   "difference": -0.018,
+   "low": -0.03289,
+   "high": -0.00311,
+   "verdict": "worse",
+   "items": 1000,
+   "servers_right": {
+    "current": [
+     0.87
+    ],
+    "setup": [
+     0.852
+    ]
+   }
+  },
+  "4090-8b-fp8-both": {
+   "baseline_score": 0.87,
+   "setup_score": 0.856,
+   "baseline_servers": 1,
+   "setup_servers": 1,
+   "items_only_baseline_right": 35,
+   "items_only_setup_right": 21,
+   "difference": -0.014,
+   "low": -0.02865,
+   "high": 0.00065,
+   "verdict": "no measurable difference",
+   "items": 1000,
+   "servers_right": {
+    "current": [
+     0.87
+    ],
+    "setup": [
+     0.856
+    ]
+   }
+  }
+ },
+ "confirmed": {
+  "4090-8b-fp8-weights": {
+   "task_set": "worse",
+   "cells": {
+    "short/16": false,
+    "short/64": false,
+    "long/4": false,
+    "long/16": false,
+    "output/16": false
+   }
+  },
+  "4090-8b-fp8-both": {
+   "task_set": "no measurable difference",
+   "cells": {
+    "short/16": false,
+    "short/64": false,
+    "long/4": false,
+    "long/16": false,
+    "output/16": false
+   }
+  }
+ }
+}
