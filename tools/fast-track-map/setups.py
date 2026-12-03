@@ -420,7 +420,26 @@ L4_8B_CONFIRM_PLAN = Plan(
     limit_seconds={"check": 15 * 60, "measure": 40 * 60}, startup_seconds={"check": 9 * 60, "measure": 9 * 60},
     function_timeout_seconds=42 * 60, baseline="l4-8b-defaults", quality_at_once=32, check_levels=(16,), stagger_seed=20261125,
     driver="610.57.04", driver_restarts=2, driver_take_any=True, model=QWEN3_8B, screen_window_seconds=0.0)
-PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN, CROSSOVER_PLAN, L4_8B_PLAN, L4_8B_CONFIRM_PLAN)}
+# The L4 confirmation repeated on one rented NVIDIA GeForce RTX 4090 (24 GB, Ada, native FP8)
+# on RunPod (rules-rtx4090-qwen3-8b-2026-12-03.md): the same three setups, cells, task set
+# and limits, two fresh servers per setup one after another on one pod (runpod_pod.py), in
+# the order defaults, FP8 weights, both, both, FP8 weights, defaults.
+for _number, (_name, _label, _args) in enumerate((
+        ("4090-8b-defaults", "vLLM 0.34.0 defaults (the current setup)", ()),
+        ("4090-8b-fp8-weights", "FP8 weights", ("--quantization", "fp8")),
+        ("4090-8b-fp8-both", "FP8 weights and an FP8 KV cache", ("--quantization", "fp8", "--kv-cache-dtype", "fp8"))), start=1):
+    SETUPS[_name] = Setup(_name, _number, "vllm", _label, VLLM_IMAGE, VLLM_VERSION, VLLM_PORT, _args,
+                          answers_must_match="" if _number == 1 else "4090-8b-defaults", added_args=L4_8B_ADDED_ARGS,
+                          added_because=L4_8B_ADDED_BECAUSE.replace("one L4", "one 24 GB GPU"), model=QWEN3_8B)
+RTX4090_8B_PLAN = Plan(
+    id="rtx4090-qwen3-8b", gpu="RTX 4090", rules="rules-rtx4090-qwen3-8b-2026-12-03.md",
+    setups=("4090-8b-defaults", "4090-8b-fp8-weights", "4090-8b-fp8-both"),
+    cells=L4_8B_CONFIRM_PLAN.cells, files=L4_8B_CONFIRM_PLAN.files, warmup_seconds=WARMUP_SECONDS, window_seconds=MAP_WINDOW_SECONDS, answers=(),
+    limit_seconds={"check": 15 * 60, "measure": 40 * 60}, startup_seconds={"check": 9 * 60, "measure": 9 * 60},
+    function_timeout_seconds=42 * 60, baseline="4090-8b-defaults", quality_at_once=32, check_levels=(16,), stagger_seed=20261125,
+    model=QWEN3_8B, screen_window_seconds=0.0)
+RTX4090_ORDER = ("4090-8b-defaults", "4090-8b-fp8-weights", "4090-8b-fp8-both", "4090-8b-fp8-both", "4090-8b-fp8-weights", "4090-8b-defaults")
+PLANS = {plan.id: plan for plan in (H200_PLAN, H100_PLAN, CROSSOVER_PLAN, L4_8B_PLAN, L4_8B_CONFIRM_PLAN, RTX4090_8B_PLAN)}
 
 
 # How a cell's entry in its file becomes a request. Every request is one user message at
