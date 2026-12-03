@@ -7871,6 +7871,11 @@ func (a API) auth(action authz.Action, next http.HandlerFunc) http.HandlerFunc {
 				writeError(w, http.StatusTooManyRequests, "signup_rate_limited", "Many people are signing up right now, so your workspace could not be created yet. Your sign-in worked; reload the page in a minute.")
 				return
 			}
+			if errors.Is(err, domain.ErrIdentityUnavailable) {
+				w.Header().Set("Retry-After", "5")
+				writeError(w, http.StatusServiceUnavailable, "identity_unavailable", "Your sign-in could not be checked just now. Retry in a few seconds.")
+				return
+			}
 			if err == nil {
 				principal = resolved
 			}

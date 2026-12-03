@@ -155,6 +155,11 @@ sign-in over the sign-up limit answers `429 signup_rate_limited` with a message 
 affected. The sign-up limit is global and per user, not per IP, because the control plane sees only
 the dashboard server's address.
 
+A sign-in the control plane could not check, because PostgreSQL did not answer, answers
+`503 identity_unavailable` with `Retry-After: 5` instead of `401`. Look for the log line "hosted
+sign-in could not be checked" with its error; other refused hosted sign-ins log "hosted sign-in not
+accepted" with a reason, at most once a minute per reason.
+
 An operator suspends a workspace with the bootstrap key:
 
 ```bash

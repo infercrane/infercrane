@@ -19,6 +19,16 @@ shown once, stored only as SHA-256 digests, and support rotation and revocation.
 Existing legacy principals are migrated to their previous explicit action set; new secret and
 external-capacity permissions are never granted implicitly during upgrade.
 
+A hosted dashboard session is a Clerk session token, verified on every control API request against
+the configured issuer, public key, authorized parties and audience. The control plane accepts a
+token up to 5 seconds before its start or after its expiry, the same clock leeway Clerk's own SDKs
+allow; Clerk session tokens live 60 seconds. A sign-in the control plane could not check, for
+example because PostgreSQL did not answer, is refused with `503 identity_unavailable` and
+`Retry-After`, never with `401`, so the dashboard offers a retry instead of saying the workspace is
+not enabled. Refused hosted sign-ins are logged with a reason (invalid or expired token, issuer,
+audience, no organization, no membership, or a failed lookup with its error), at most one line per
+reason a minute; tokens and identities are never logged.
+
 `infercrane login` issues a CLI key only after a person approves the sign-in in the dashboard
 ([Sign in the CLI](/features/cli-login)). The two sign-in endpoints that the CLI calls before it
 has a key are unauthenticated and bounded: at most 500 sign-ins wait for approval at once, each

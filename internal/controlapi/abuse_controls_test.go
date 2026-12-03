@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,9 @@ func (t tokenAuthenticator) AuthenticatePrincipal(_ context.Context, token strin
 	}
 	if token == "signup-limited" {
 		return domain.Principal{}, domain.ErrRateLimited
+	}
+	if token == "store-down" {
+		return domain.Principal{}, fmt.Errorf("%w: connection refused", domain.ErrIdentityUnavailable)
 	}
 	if principal, found := t[token]; found {
 		return principal, nil
@@ -127,7 +131,9 @@ func TestControlAPIExplainsSuspensionAndSignupLimit(t *testing.T) {
 	}{
 		"suspended":      {http.StatusForbidden, "workspace_suspended"},
 		"signup-limited": {http.StatusTooManyRequests, "signup_rate_limited"},
-		"unknown":        {http.StatusUnauthorized, "unauthenticated"},
+		// A sign-in the store could not check is retried, never read as a refusal.
+		"store-down": {http.StatusServiceUnavailable, "identity_unavailable"},
+		"unknown":    {http.StatusUnauthorized, "unauthenticated"},
 	} {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/deployments", nil)
 		request.Header.Set("Authorization", "Bearer "+token)
