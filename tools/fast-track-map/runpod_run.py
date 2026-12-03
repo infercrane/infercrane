@@ -265,7 +265,9 @@ def terminate(folder: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=("price", "balance", "launch", "upload", "wait", "collect", "terminate", "billing", "pods"))
+    parser.add_argument("--first-balance", type=float, default=14.8447660436, help="the run's first balance reading (2026-12-03 13:14 UTC)")
+    parser.add_argument("--cap", type=float, default=3.0)
+    parser.add_argument("action", choices=("price", "balance", "budget", "launch", "upload", "wait", "collect", "terminate", "billing", "pods"))
     parser.add_argument("--state", type=Path, required=False)
     parser.add_argument("--run-id", default="rtx4090-8b-1")
     parser.add_argument("--cloud", default="COMMUNITY", choices=("COMMUNITY", "SECURE"))
@@ -279,6 +281,19 @@ def main() -> int:
         print(json.dumps(price(), indent=1))
     elif args.action == "balance":
         print(json.dumps(api("GET", "/billing/balance")[1]))
+    elif args.action == "budget":
+        # The run's total spend is the balance's fall since its first reading. A launch is
+        # allowed only when that plus the new pod's worst case (rate cap x wall limit) stays
+        # within the hard cap.
+        balance = float(api("GET", "/billing/balance")[1]["balanceAmount"])
+        spent = args.first_balance - balance
+        worst = args.max_usd_per_hour * args.wall_seconds / 3600
+        line = {"read_at": now(), "balance": balance, "spent_so_far": round(spent, 4), "next_pod_worst_case": round(worst, 4), "cap": args.cap}
+        print(json.dumps(line))
+        if args.state:
+            with (args.state / "budget.log").open("a") as handle:
+                handle.write(json.dumps(line) + "\n")
+        return 0 if spent + worst <= args.cap else 5
     elif args.action == "pods":
         status, body = api("GET", "/pods")
         rows = body if isinstance(body, list) else (body.get("data") or body.get("pods") or []) if isinstance(body, dict) else []
@@ -295,7 +310,7 @@ def main() -> int:
         terminate(args.state)
     elif args.action == "billing":
         state = load_state(args.state)
-        status, body = api("GET", f"/billing/pods?podId={state['pod_id']}&bucketSize=hour&startTime={state['requested_at']}")
+        status, body = api("GET", f"/billing/pods?podId={state['pod_id']}&bucketSize=hour&startTime={state['requested_at']}&endTime={now()}")
         (args.state / "billing.json").write_text(json.dumps({"read_at": now(), "status": status, "body": body}, indent=1) + "\n")
         print(json.dumps(body, indent=1)[:4000])
     return 0

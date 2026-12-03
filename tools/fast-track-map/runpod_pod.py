@@ -195,11 +195,37 @@ def runpod_facts() -> dict:
     return facts
 
 
+GPU_CHECK = ("import json, os, torch; torch.cuda.init(); x = torch.ones(1024, device='cuda'); "
+             "print(json.dumps({'torch': torch.__version__, 'torch_cuda': torch.version.cuda, 'device': torch.cuda.get_device_name(0), "
+             "'capability': list(torch.cuda.get_device_capability(0)), 'sum': float((x * 2).sum().item()), "
+             "'cuda_visible_devices': os.environ.get('CUDA_VISIBLE_DEVICES'), 'nvidia_visible_devices': os.environ.get('NVIDIA_VISIBLE_DEVICES')}))")
+
+
+def gpu_check() -> dict:
+    """Attempt 1's servers all died in CUDA initialisation (`CUDA unknown error`) before any
+    model loaded. This runs the same initialisation in the image's own Python, plus one tensor
+    operation, before the weights are fetched."""
+    if DRY:
+        return {"passed": True, "skipped": "dry run"}
+    smi = subprocess.run(["nvidia-smi", "--query-gpu=name,uuid,driver_version,memory.total,power.limit", "--format=csv,noheader"],
+                         capture_output=True, text=True, timeout=60)
+    done = subprocess.run(["python3", "-c", GPU_CHECK], capture_output=True, text=True, timeout=300)
+    check = {"passed": done.returncode == 0, "nvidia_smi": smi.stdout.strip()[:300], "output": done.stdout.strip()[-600:],
+             "error": (done.stderr.strip().splitlines() or [""])[-1][-400:] if done.returncode else None}
+    return check
+
+
 def run_servers() -> None:
     while not (HARNESS / "runner.py").exists():
         if time.time() > DEADLINE:
             return
         time.sleep(2)
+    check = gpu_check()
+    set_state(gpu_check=check)
+    log(f"gpu check: {json.dumps(check)}")
+    if not check["passed"]:
+        set_state(phase="gpu check failed", done=True)
+        return
     weights = threading.Thread(target=download_weights_safe, daemon=True)
     weights.start()
     weights.join()

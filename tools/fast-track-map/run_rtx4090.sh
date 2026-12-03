@@ -2,11 +2,13 @@
 # The paid chain of rules-rtx4090-qwen3-8b-2026-12-03.md. Stops at the first failed step and
 # terminates the pod on any exit once one was created.
 #
-#   RUNPOD_API_KEY=... bash tools/fast-track-map/run_rtx4090.sh STATE_DIR [COMMUNITY|SECURE]
+#   RUNPOD_API_KEY=... bash tools/fast-track-map/run_rtx4090.sh STATE_DIR [COMMUNITY|SECURE] [RUN_ID]
 set -euo pipefail
 
 STATE="${1:?state folder}"
 CLOUD="${2:-COMMUNITY}"
+RUN_ID="${3:-rtx4090-8b-2}"
+WALL=$((3 * 3600 + 15 * 60))
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RUN="python3 $HERE/runpod_run.py"
 MAX=0.60
@@ -27,6 +29,7 @@ trap cleanup EXIT
 
 $RUN balance --state "$STATE" > "$STATE/balance-before.json"
 $RUN price --state "$STATE" > "$STATE/price-before.json" 2>&1 || true  # the key may lack catalog:read
-$RUN launch --state "$STATE" --cloud "$CLOUD" --max-usd-per-hour "$MAX" --run-id rtx4090-8b-1
+$RUN budget --state "$STATE" --max-usd-per-hour "$MAX" --wall-seconds "$WALL"
+$RUN launch --state "$STATE" --cloud "$CLOUD" --max-usd-per-hour "$MAX" --wall-seconds "$WALL" --run-id "$RUN_ID"
 $RUN upload --state "$STATE"
 $RUN wait --state "$STATE"
