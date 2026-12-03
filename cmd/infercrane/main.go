@@ -5038,10 +5038,17 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 				"runpod": func(credential string) optimizationcampaign.CostAuthority {
 					catalog := pricing.NewDynamicCatalog(nil)
 					feed := priceingest.RunPodFeed{APIKey: credential, ValidFor: 2 * time.Minute}
+					// RunPod keys can be limited to some APIs: a key that deploys
+					// may be refused on the price query. RunPod's secure-cloud
+					// list price is public and the same for every account, so a
+					// refused key reads the public list, and each price says so.
+					// The launch itself still proves the key.
+					public := priceingest.RunPodFeed{ValidFor: 2 * time.Minute, SourceNote: "public-list-price;account-key-refused-for-price-reads"}
 					return optimizationcampaign.RefreshingPricingAuthority{
-						Refresh: func(refreshCtx context.Context) error {
-							return feed.Refresh(refreshCtx, catalog)
-						},
+						Refresh: optimizationcampaign.PublicPriceFallback(
+							func(refreshCtx context.Context) error { return feed.Refresh(refreshCtx, catalog) },
+							func(refreshCtx context.Context) error { return public.Refresh(refreshCtx, catalog) },
+						),
 						Delegate: optimizationcampaign.PricingAuthority{Provider: pricing.ReplicaScalingProvider{Delegate: catalog}},
 					}
 				},

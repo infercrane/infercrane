@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -296,5 +297,49 @@ func TestApprovalAfterRestartWarmsTheRequestedVastGPUOrNamesTheMissingRow(t *tes
 	err = AuthorizeCost(t.Context(), authority, "tenant", draft, budget, now())
 	if !errors.As(err, &missing) || !strings.Contains(err.Error(), "no fresh vast price for 1 × L4 (region global, 1 replica); fetching it now failed (Vast L4 offers returned HTTP 429)") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestConnectionPricingAuthorityNamesARefusedPriceKey(t *testing.T) {
+	// 3 Dec 2026: a RunPod key that deployed Qwen3 8B could not approve an
+	// Optimize run; the refusal was reported only as "could not provide a
+	// current price".
+	resolver := &connectionResolverFixture{
+		item:       domain.ComputeConnection{ID: "connection-1", TenantID: "tenant-1", Provider: "runpod", Status: "verified"},
+		credential: "tenant-secret",
+	}
+	authority := ConnectionPricingAuthority{
+		Connections: resolver,
+		Providers: map[string]func(string) CostAuthority{"runpod": func(string) CostAuthority {
+			return RefreshingPricingAuthority{
+				Refresh: func(context.Context) error {
+					return fmt.Errorf("%w: RunPod prices returned HTTP 403", pricing.ErrCredentialRejected)
+				},
+				Delegate: &recordingCostAuthority{quote: CostQuote{HourlyUSD: 1}},
+			}
+		}},
+	}
+	draft := optimizer.DeploymentDraft{ComputeConnectionID: "connection-1"}
+	draft.Provider.Cloud, draft.Resources.GPU = "runpod", "L40S"
+	_, err := authority.Quote(t.Context(), "tenant-1", draft, time.Now().Add(time.Minute))
+	if !errors.Is(err, pricing.ErrCredentialRejected) || !strings.Contains(err.Error(), "refused this connection's API key") || strings.Contains(err.Error(), "tenant-secret") {
+		t.Fatalf("refused price key err=%v", err)
+	}
+}
+
+func TestPublicPriceFallbackOnlyForARefusedCredential(t *testing.T) {
+	publicCalls := 0
+	public := func(context.Context) error { publicCalls++; return nil }
+	refused := PublicPriceFallback(func(context.Context) error { return fmt.Errorf("%w: HTTP 403", pricing.ErrCredentialRejected) }, public)
+	if err := refused(t.Context()); err != nil || publicCalls != 1 {
+		t.Fatalf("refused key: err=%v public=%d", err, publicCalls)
+	}
+	other := PublicPriceFallback(func(context.Context) error { return errors.New("RunPod prices returned HTTP 500") }, public)
+	if err := other(t.Context()); err == nil || publicCalls != 1 {
+		t.Fatalf("a provider outage must stay a failure: err=%v public=%d", err, publicCalls)
+	}
+	ok := PublicPriceFallback(func(context.Context) error { return nil }, public)
+	if err := ok(t.Context()); err != nil || publicCalls != 1 {
+		t.Fatalf("a working key must not read the public list: err=%v public=%d", err, publicCalls)
 	}
 }

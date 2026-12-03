@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -111,9 +112,29 @@ func (a ConnectionPricingAuthority) Quote(ctx context.Context, tenant string, dr
 			}
 			return CostQuote{}, fmt.Errorf("selected %s compute currently has no provider offer for %s; retry when capacity returns or choose another accelerator: %w", provider, gpu, pricing.ErrUnavailable)
 		}
+		if errors.Is(err, pricing.ErrCredentialRejected) {
+			slog.Default().Warn("compute connection could not read provider prices", "provider", provider, "reason", "credential_rejected")
+			return CostQuote{}, fmt.Errorf("%s refused this connection's API key when InferCrane read GPU prices; give the key read access to %s's API, or reconnect with a key that has it: %w", provider, provider, pricing.ErrCredentialRejected)
+		}
+		// The provider's own error is not shown: it may quote the request.
+		slog.Default().Warn("compute connection could not provide a current price", "provider", provider, "reason", "price_unusable")
 		return CostQuote{}, fmt.Errorf("selected %s compute connection could not provide a current price; reconnect it or choose another connection", provider)
 	}
 	return quote, nil
+}
+
+// PublicPriceFallback refreshes with the tenant's credential and, only when the
+// provider refused that credential for price reads, with the provider's public
+// list instead. Any other failure stays a failure.
+func PublicPriceFallback(withCredential, public func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		err := withCredential(ctx)
+		if !errors.Is(err, pricing.ErrCredentialRejected) || public == nil {
+			return err
+		}
+		slog.Default().Info("compute connection key refused for provider price reads; using the public list price")
+		return public(ctx)
+	}
 }
 
 // RefreshingPricingAuthority refreshes a private, request-scoped catalog
@@ -129,6 +150,9 @@ func (a RefreshingPricingAuthority) Quote(ctx context.Context, tenant string, dr
 		return CostQuote{}, errors.New("provider-native pricing refresh is not configured")
 	}
 	if err := a.Refresh(ctx); err != nil {
+		if errors.Is(err, pricing.ErrCredentialRejected) {
+			return CostQuote{}, fmt.Errorf("provider-native pricing refresh failed: %w", pricing.ErrCredentialRejected)
+		}
 		return CostQuote{}, errors.New("provider-native pricing refresh failed")
 	}
 	return a.Delegate.Quote(ctx, tenant, draft, requiredUntil)

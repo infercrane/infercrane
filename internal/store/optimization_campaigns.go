@@ -55,8 +55,8 @@ func (s *Store) CreateOptimizationCampaign(ctx context.Context, campaign domain.
 		if lookupErr != nil {
 			return campaign, false, lookupErr
 		}
-		if deploymentModel != campaign.ModelIdentity {
-			return campaign, false, errors.New("optimization campaign model must match the target deployment")
+		if !optimizationcampaign.SameTargetModel(deploymentModel, campaign.ModelIdentity) {
+			return campaign, false, fmt.Errorf("%w: the deployment serves %s, the run names %s", optimizationcampaign.ErrTargetModelMismatch, deploymentModel, campaign.ModelIdentity)
 		}
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO optimization_campaigns(id,tenant_id,idempotency_key,input_digest,model_identity,objective,source,intent,target_deployment_name,target_endpoint_name,agent_id,state,proposal_json,max_candidates,origin_json,migration_baseline_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),?,?::jsonb,?,NULLIF(?,'')::jsonb,NULLIF(?,''),?,?) ON CONFLICT(tenant_id,idempotency_key) DO NOTHING`, campaign.ID, campaign.TenantID, campaign.IdempotencyKey, campaign.InputDigest, campaign.ModelIdentity, campaign.Objective, campaign.Source, campaign.Intent, campaign.TargetDeployment, campaign.TargetEndpoint, campaign.AgentID, optimizationcampaign.CampaignAwaitingApproval, campaign.ProposalJSON, len(candidates), campaign.OriginJSON, campaign.MigrationBaselineKind, stamp, stamp)
