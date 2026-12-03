@@ -18,6 +18,18 @@
 5. Completion and audit state are persisted. An expired lease can be recovered by another replica;
    retryable failures return to pending with bounded exponential delay.
 
+## Durable async inference
+
+1. A caller with deploy permission submits a request with `store_encrypted_content: true`. The
+   control API encrypts it with AES-256-GCM, bound to the tenant and job, and stores the ciphertext
+   with `expires_at` (24 hours after submission by default, at most seven days).
+2. A worker leases the job, decrypts the request in memory, sends it through the gateway, and stores
+   the result encrypted the same way. A result that arrives after `expires_at` is not stored.
+3. Reads decrypt in memory until `expires_at`; after it the job is not found. A submission that
+   reuses the idempotency key of an expired job deletes that job and starts a new one.
+4. Once an hour, every replica deletes expired jobs in batches of 100, whether or not async
+   inference is configured on it.
+
 ## Reconciliation
 
 1. A replica loads active deployments and their targets from PostgreSQL.
