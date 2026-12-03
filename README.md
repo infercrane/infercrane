@@ -10,28 +10,60 @@
 </p>
 
 <p align="center">
+  Open-source platform for running open-weight models on GPUs you control: serve them with less
+  compute, and prove every change on your own traffic before your users see it.
+</p>
+
+<p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-111111.svg"></a>
   <a href="https://github.com/infercrane/infercrane/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/infercrane/infercrane?color=235ee7"></a>
   <a href="https://github.com/infercrane/infercrane/actions/workflows/quality.yml"><img alt="Quality checks" src="https://github.com/infercrane/infercrane/actions/workflows/quality.yml/badge.svg?branch=main"></a>
   <a href="https://docs.infercrane.com"><img alt="Documentation" src="https://img.shields.io/badge/docs-infercrane.com-235ee7.svg"></a>
+  <a href="https://discord.gg/JQcgr4mPwg"><img alt="Chat on Discord" src="https://img.shields.io/badge/chat-Discord-5865f2.svg?logo=discord&logoColor=white"></a>
+  <a href="https://github.com/infercrane/infercrane/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/infercrane/infercrane?style=social"></a>
 </p>
 
 <p align="center">
-  <a href="#try-it"><strong>Try it</strong></a>
-  · <a href="#results-and-receipts">Results and receipts</a>
-  · <a href="docs/integrations/kubernetes-install.mdx">Run it on your GPU cluster</a>
-  · <a href="https://docs.infercrane.com">Documentation</a>
+  <a href="#quickstart"><strong>Quickstart</strong></a>
+  · <a href="https://docs.infercrane.com">Docs</a>
+  · <a href="https://discord.gg/JQcgr4mPwg">Discord</a>
+  · <a href="https://github.com/infercrane/infercrane/discussions/335">Roadmap</a>
   · <a href="docs/vision.mdx">Vision</a>
+  · <a href="#contributing">Contributing</a>
 </p>
 
-InferCrane runs open-weight models in your own cloud and proves every serving change on your own
-GPUs and traffic before your users see it.
+<p align="center">
+  <img alt="The InferCrane dashboard: Home with First steps (demo workspace)" src="docs/images/product/dashboard-first-steps.png" width="960">
+  <br>
+  <sub>The hosted dashboard (private beta), in a demo workspace. The control plane, CLI and SDKs in this repository are open source.</sub>
+</p>
 
-## Try it
+## Why InferCrane
 
-**With no account: the local tour.** It needs no GPU, cloud account or sign-in. Three commands
-start a local control plane with a fake engine, send a request through it, have Release Guard
-refuse an unready candidate, check that production traffic didn't move, and remove everything:
+Open-weight models are good enough for a lot of real work. Running one well is still hard: which
+model, which GPU, which engine settings, and how do you know a change that made it faster didn't
+make the answers worse?
+
+- **Open models you own.** Deploy vLLM, SGLang or your own image on Kubernetes, AWS, RunPod or
+  your own machines, behind one OpenAI-compatible endpoint. Or connect a server you already run.
+- **Less compute for the same model.** Engine settings, the model's own speculation, and FP8
+  weights and KV cache, proposed for the bottleneck InferCrane measured on your setup.
+- **Proof, not a benchmark.** Each change runs on its own server beside a copy of your current
+  one, is confirmed again on fresh servers, and has its answers checked. A change that is faster
+  but makes answers worse is refused.
+- **Safe rollouts.** The new setup takes traffic with your current server as the fallback, and
+  traffic switches back automatically if a regression shows up.
+- **Open source.** The control plane, CLI, SDKs and Terraform provider are Apache-2.0, written in
+  Go. It runs your engine as it is; it doesn't replace it.
+
+The aim is for InferCrane to become an open-source lab for open-weight models: one place, in
+public, where anyone can start a model, try ways to make it cheaper to run, from engine flags down
+to GPU kernels, and see each one tested on real traffic before it ships. Read the
+[vision](docs/vision.mdx).
+
+## Quickstart
+
+### Try it locally: no account, no GPU
 
 ```bash
 git clone https://github.com/infercrane/infercrane.git
@@ -39,16 +71,14 @@ cd infercrane
 make demo
 ```
 
-It needs Docker with Compose v2, Python 3, curl and jq. It proves the control plane's behaviour,
-not GPU speed or model quality.
+The tour starts a local control plane with a fake engine, sends a request through it, has Release
+Guard refuse an unready candidate, checks that production traffic didn't move, and removes
+everything. It needs Docker with Compose v2, Python 3, curl and jq, and it proves the control
+plane's behaviour, not GPU speed or model quality. The first run builds the images locally: about
+5 minutes on a 2021 MacBook Pro that already had the base images. After that, the tour takes 18
+seconds.
 
-The first run builds the images locally. Timed on 2 December 2026 on a clean clone, on a 2021
-MacBook Pro (M1 Pro, Docker Desktop with 8 CPUs and 14 GB): about 5 minutes from `git clone` to the
-first answer, which is 3 seconds to clone, 4 minutes 53 seconds to build the images, and 12 seconds
-from there to the answer. The base images were already on that machine, so a first run elsewhere
-also downloads them. Once the images are built, the whole tour takes 18 seconds.
-
-To plan for your own workload with no account, start the same local stack and ask it:
+Plan a model for your own workload on the same local stack, still with no account:
 
 ```bash
 docker compose up --build -d
@@ -57,12 +87,12 @@ docker compose down
 ```
 
 `start` answers with starting setups for chat traffic, each with its source, memory fit, license
-and engine command; set your own workload with the flags below. With no cloud connected, prices
-read `unknown` and nothing can be deployed from the answer.
+and engine command. With no cloud connected, prices read `unknown` and nothing can be deployed from
+the answer.
 
-**Hosted service.** [Request access (private beta)](https://console.infercrane.com/request-access).
-Once your request is approved, sign in and get a starting setup for your workload. Planning starts
-no machine and reserves no capacity.
+### Hosted service (private beta)
+
+[Request access](https://console.infercrane.com/request-access). Once your request is approved:
 
 ```bash
 brew install infercrane/tap/infercrane
@@ -70,26 +100,11 @@ infercrane login
 infercrane start
 ```
 
-With no flags, `start` plans for chat traffic, 8 requests at once, about 1,024 tokens in and 256
-out, and names each default it used. Set your own with `--peak`, `--input-tokens`,
-`--output-tokens` and `--budget` ([Start from your workload](docs/start.mdx)). In a browser, use
-[console.infercrane.com](https://console.infercrane.com).
+Set your own workload with `--peak`, `--input-tokens`, `--output-tokens` and `--budget`
+([Start from your workload](docs/start.mdx)). Planning starts no machine and reserves no capacity.
+In a browser, use [console.infercrane.com](https://console.infercrane.com).
 
-## The receipt
-
-Through the product's migration Proof, Qwen3-4B passed against Qwen3-8B on 500 GSM8K items: the
-95% interval for the drop was −1.53% to +3.65%, inside the default 5% margin. The run checked
-answer quality only; speed and cost were not compared
-([receipt](docs/testing/qwen3-8b-to-4b-migration-l4-2026-11-29.md)). Every other result, with its
-disclosures, is under [Results and receipts](#results-and-receipts).
-
-## What it does
-
-InferCrane is the platform for running the AI you own: start an open model in your own cloud,
-serve it with less compute on the same GPUs, prove every change on your own traffic, and keep it
-that way as models, engines and GPUs change. Use it when you serve open-weight models on GPUs you
-control, or want to leave a closed API for them, and every change to the model, engine or settings
-has to be shown safe before your users see it.
+## What you can do
 
 | Job | Works today | Planned |
 |---|---|---|
@@ -99,36 +114,37 @@ has to be shown safe before your users see it.
 | **[Operate](docs/features/release-guard.md)**: change it safely | Rollout with your current server as the fallback and automatic rollback, a proof gate on pull requests, re-checks with Stay optimized, and [upgrade Proofs](docs/features/upgrade-proof.mdx) for a new engine release or another model | |
 | **[Own](docs/features/migration.mdx)**: keep the model, data and evals yours | Leave a closed API with a migration Proof and a 5% canary, or check a smaller open model against the one you serve; build [eval sets from your own traffic](docs/features/evals-from-your-traffic.mdx) or bring your own, and fine-tuned weights; keep prompts in your cluster with the agent | Automatic right-sizing proposals, and a named offline mode ([what works offline today](docs/offline.mdx)) |
 
-InferCrane doesn't replace your engine or your serving stack. It runs
-[vLLM](https://github.com/vllm-project/vllm) and [SGLang](https://github.com/sgl-project/sglang) as
-they are, drives load with [AIPerf](https://github.com/ai-dynamo/aiperf), and sits beside
+InferCrane runs [vLLM](https://github.com/vllm-project/vllm) and
+[SGLang](https://github.com/sgl-project/sglang) as they are, drives load with
+[AIPerf](https://github.com/ai-dynamo/aiperf), and sits beside
 [NVIDIA Dynamo](docs/integrations/dynamo.mdx), [AIBrix](docs/integrations/aibrix.mdx) and
 [llm-d](docs/integrations/llm-d.mdx).
 
-## Start here
+## How a change is proven
 
-| You want to… | Start here |
-|---|---|
-| serve a model you already run with less compute, on Kubernetes | [Install on your GPU cluster](docs/integrations/kubernetes-install.mdx) |
-| start from your workload and budget, never having served an open model | [Start from your workload](docs/start.mdx) |
-| run an open model in your own cloud | [Build new inference](docs/showcase/build-inference.mdx) |
-| leave a closed API | [Migrate from a closed API](docs/features/migration.mdx) |
-| check a model or setting change in CI | [Proof gate GitHub Action](docs/integrations/github-actions.mdx) |
-| keep prompts and answers inside your network | [The InferCrane agent](docs/architecture/agent.mdx) |
-| prove changes to AIBrix, llm-d or Dynamo | [AIBrix](docs/integrations/aibrix.mdx), [llm-d](docs/integrations/llm-d.mdx), [Dynamo](docs/integrations/dynamo.mdx) |
-| run with no outside connection | [Run with no outside connection](docs/offline.mdx) |
-| work in a dashboard | [console.infercrane.com](https://console.infercrane.com): [Request access (private beta)](https://console.infercrane.com/request-access) |
+1. **Measured against your current setup.** Each setup runs on its own server under the same
+   traffic, in the same time window, beside a copy of your current setup, so the run knows its own
+   noise instead of assuming it.
+2. **Again on fresh servers.** A gain counts only when it holds on machines that didn't produce it.
+3. **Answers checked.** A setup that changes answers must hold within 1 point on a graded task set,
+   or it is refused, however fast it is.
+4. **Rolled out with a fallback.** The new setup takes traffic first, your current server stays up as
+   the fallback, and traffic switches back automatically if Release Guard sees a regression.
 
-<p align="center">
-  <img alt="InferCrane plans a model deployment and persists its durable operation" src="docs/images/product/github-product-demo.gif" width="960">
-  <br>
-  <sub>Each setup on its own server · confirm on fresh servers · check the answers · roll out with a fallback</sub>
-</p>
+A result the evidence doesn't show is reported as "not shown", never as a win. See
+[how a run measures and confirms a gain](docs/features/optimization.mdx) and
+[how answers are checked](docs/features/semantic-quality.mdx).
 
-## Results and receipts
+### Results, with receipts
 
-Each number links to its receipt: the rules written before the run, the machines, and every
-server's results.
+Every result links to its receipt: the rules written before the run, the machines, and every
+server's results. Some changes were refused. FP8 weights with an FP8 KV cache served 62% to 159%
+more output than vLLM's defaults on an NVIDIA L4, but lost 1.1 points on 1,000 graded tasks, so
+the run refused it
+([receipt](docs/testing/qwen3-8b-fp8-l4-confirmation-2026-11-26.md)).
+
+<details>
+<summary><strong>Every result so far, with what it does and doesn't cover</strong></summary>
 
 | Result | Measured on | Status |
 |---|---|---|
@@ -150,20 +166,7 @@ What the trained-draft result does and doesn't cover:
   chat (thinking off) standing in for a customer's traffic: trained on its training split, measured
   on its held-out split. Other models, GPUs and kinds of traffic weren't measured.
 
-## How a change is proven
-
-1. **Measured against your current setup.** Each setup runs on its own server under the same
-   traffic, in the same time window, beside a copy of your current setup, so the run knows its own
-   noise instead of assuming it.
-2. **Again on fresh servers.** A gain counts only when it holds on machines that didn't produce it.
-3. **Answers checked.** A setup that changes answers must hold within 1 point on a graded task set,
-   or it is refused, however fast it is.
-4. **Rolled out with a fallback.** The new setup takes traffic first, your current server stays up as
-   the fallback, and traffic switches back automatically if Release Guard sees a regression.
-
-A result the evidence doesn't show is reported as "not shown", never as a win. See
-[how a run measures and confirms a gain](docs/features/optimization.mdx) and
-[how answers are checked](docs/features/semantic-quality.mdx).
+</details>
 
 ## How it fits
 
@@ -186,6 +189,20 @@ dials out only, and keeps prompts and answers in your network
 [architecture](https://docs.infercrane.com/architecture/system) and
 [system invariants](docs/architecture/invariants.md).
 
+## Start here
+
+| You want to… | Start here |
+|---|---|
+| serve a model you already run with less compute, on Kubernetes | [Install on your GPU cluster](docs/integrations/kubernetes-install.mdx) |
+| start from your workload and budget, never having served an open model | [Start from your workload](docs/start.mdx) |
+| run an open model in your own cloud | [Build new inference](docs/showcase/build-inference.mdx) |
+| leave a closed API | [Migrate from a closed API](docs/features/migration.mdx) |
+| check a model or setting change in CI | [Proof gate GitHub Action](docs/integrations/github-actions.mdx) |
+| keep prompts and answers inside your network | [The InferCrane agent](docs/architecture/agent.mdx) |
+| prove changes to AIBrix, llm-d or Dynamo | [AIBrix](docs/integrations/aibrix.mdx), [llm-d](docs/integrations/llm-d.mdx), [Dynamo](docs/integrations/dynamo.mdx) |
+| run with no outside connection | [Run with no outside connection](docs/offline.mdx) |
+| work in a dashboard | [console.infercrane.com](https://console.infercrane.com): [Request access (private beta)](https://console.infercrane.com/request-access) |
+
 ## Install
 
 Install the `v2.3.1` CLI with Homebrew, or the SDKs from the release:
@@ -198,30 +215,9 @@ python3 -m venv .venv
 npm install '@infercrane/sdk@2.3.1'
 ```
 
-The Python SDK goes into a virtual environment: macOS has no `python` command, and Homebrew's
-`python3` refuses `pip install` outside one. Run your code with `.venv/bin/python`, or
-`source .venv/bin/activate` first.
-
-Then sign in. With nothing configured, `infercrane login` uses the hosted service,
-`https://api.infercrane.com`, and you approve the sign-in at
-[console.infercrane.com](https://console.infercrane.com). The hosted service needs an account:
-[Request access (private beta)](https://console.infercrane.com/request-access).
-
-```bash
-infercrane login
-infercrane doctor
-```
-
-The SDKs read the control plane from `INFERCRANE_URL`. Set it with a key from the dashboard
-(Settings → Keys):
-
-```bash
-export INFERCRANE_URL=https://api.infercrane.com
-export INFERCRANE_API_KEY=YOUR_CONTROL_API_KEY
-```
-
-For your own control plane, use `infercrane login --url https://YOUR_CONTROL_PLANE` and set
-`INFERCRANE_URL` to that address. See [Sign in the CLI](docs/features/cli-login.mdx).
+Then sign in with `infercrane login` (the hosted service by default, or
+`infercrane login --url https://YOUR_CONTROL_PLANE` for your own) and check with `infercrane doctor`.
+The SDKs read `INFERCRANE_URL` and `INFERCRANE_API_KEY`. See [Sign in the CLI](docs/features/cli-login.mdx).
 
 Release archives and Terraform provider binaries are on the
 [`v2.3.1` release](https://github.com/infercrane/infercrane/releases/tag/v2.3.1). Other interfaces:
@@ -256,13 +252,16 @@ See [compatibility and qualification](docs/compatibility.md) and the
 Every public documentation page is also available as Markdown by appending `.md` to its URL, and
 Mintlify generates [`llms.txt`](https://docs.infercrane.com/llms.txt) from the public documentation.
 
-## Vision and roadmap
+## Community
 
-InferCrane is for two groups: people deploying an open-weight model for the first time, and teams
-that already run one. The [vision](docs/vision.mdx) says what it is for, where it is going
-(optimization at every layer, down to kernel tuning, with proof as the referee for every change) and
-what it will not do. The [roadmap](https://github.com/infercrane/infercrane/discussions/335) has a status on
-every item, and anyone can comment on it.
+- **[Discord](https://discord.gg/JQcgr4mPwg)**: questions, what you're running, and what you'd like
+  InferCrane to try next.
+- **[Discussions](https://github.com/infercrane/infercrane/discussions)** and the
+  **[roadmap](https://github.com/infercrane/infercrane/discussions/335)**: every roadmap item has a
+  status, and anyone can comment on it.
+- **[Vision](docs/vision.mdx)**: what InferCrane is for, where it is going, and what it will not do.
+
+If InferCrane is useful to you, starring the repository helps other people find it.
 
 ## Contributing
 
@@ -274,12 +273,17 @@ go build ./cmd/infercrane
 go test -race -count=1 ./internal/router
 ```
 
-[Your first pull request](CONTRIBUTING.md#your-first-pull-request) covers the tools, the one check to
-run for your change, and the sign-off every commit needs (`git commit -s`). Issues labelled
-[good first issue](https://github.com/infercrane/infercrane/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
-are sized for a first change, and questions go to
-[Discussions](https://github.com/infercrane/infercrane/discussions). Changes include tests and the
-documentation they affect, and everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+Good places to start:
+
+- Issues labelled
+  [good first issue](https://github.com/infercrane/infercrane/issues?q=is%3Aopen+label%3A%22good+first+issue%22),
+  sized for a first change.
+- [Your first pull request](CONTRIBUTING.md#your-first-pull-request): the tools, the one check to
+  run for your change, and the sign-off every commit needs (`git commit -s`).
+- Try the local tour or `infercrane start` and open an issue for anything that confused you.
+
+The aim is a first answer on every issue and pull request within three working days. Changes include tests and
+the documentation they affect, and everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Security and support
 
