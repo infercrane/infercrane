@@ -122,9 +122,12 @@ def pod_call(state: dict, method: str, path: str, data: bytes | None = None, tim
 def launch(folder: Path, run_id: str, max_usd_per_hour: float, wall_seconds: int, cloud: str) -> dict:
     if state_path(folder).exists() and load_state(folder).get("pod_id") and not load_state(folder).get("terminated_at"):
         raise SystemExit(f"{state_path(folder)} names a pod that is not terminated; terminate it first")
-    listing = price()
+    try:
+        listing = price()
+    except SystemExit as unreadable:  # the key may lack catalog:read; the pod's own rate is checked below
+        listing = {"unreadable": str(unreadable)[:300], "read_at": now()}
     rate = (listing.get("price") or {}).get(cloud.lower())
-    if rate is None or float(rate) > max_usd_per_hour:
+    if rate is not None and float(rate) > max_usd_per_hour:
         raise SystemExit(f"refused: the {cloud} price is {rate} USD/h, the rules allow {max_usd_per_hour}")
     token = secrets.token_urlsafe(24)
     deadline = time.time() + wall_seconds
@@ -144,6 +147,14 @@ def launch(folder: Path, run_id: str, max_usd_per_hour: float, wall_seconds: int
                  pod_at_create={key: created.get(key) for key in ("id", "status", "cloud", "dataCenterId", "gpu", "cost", "image", "disk")})
     save_state(folder, state)
     note(folder, f"pod {created['id']} created on {cloud} at {created.get('cost')} USD/h; wall limit {wall_seconds} s")
+    cost = created.get("cost")
+    if cost is None:
+        _, again = api("GET", f"/pods/{created['id']}")
+        cost = again.get("cost") if isinstance(again, dict) else None
+    if cost is None or float(cost) > max_usd_per_hour:
+        note(folder, f"refused: the pod's rate is {cost} USD/h, the rules allow {max_usd_per_hour}; terminating it now")
+        terminate(folder)
+        raise SystemExit("refused on price")
     return state
 
 

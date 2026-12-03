@@ -26,7 +26,7 @@ cleanup() {
 trap cleanup EXIT
 
 $RUN balance --state "$STATE" > "$STATE/balance-before.json"
-$RUN price --state "$STATE" > "$STATE/price-before.json"
+$RUN price --state "$STATE" > "$STATE/price-before.json" 2>&1 || true  # the key may lack catalog:read
 $RUN launch --state "$STATE" --cloud "$CLOUD" --max-usd-per-hour "$MAX" --run-id rtx4090-8b-1
 $RUN upload --state "$STATE"
 $RUN wait --state "$STATE"
