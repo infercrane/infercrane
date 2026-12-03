@@ -378,6 +378,10 @@ func runLegacy(ctx context.Context, args []string) error {
 	if args[0] == "report" {
 		return reportCommand(ctx, args[1:])
 	}
+	if args[0] == "proof" {
+		// Runs on this machine against endpoints you run: no sign-in.
+		return proofCommand(ctx, args[1:])
+	}
 	if args[0] == "discover" {
 		return discoverCommand(ctx, args[1:])
 	}

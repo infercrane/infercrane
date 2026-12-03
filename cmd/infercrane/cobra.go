@@ -42,7 +42,8 @@ var publicCommandSpecs = []commandSpec{
 	{use: "profile ENDPOINT [flags]", short: "See where GPU time goes", section: "optimize", suggestFor: []string{"trace", "profiler"}},
 	{use: "recommend DEPLOYMENT [flags]", short: "Suggest a better setup from measured results", section: "legacy"},
 	{use: "migrate ACTION ENDPOINT [flags]", short: "Test a model against what you serve, then switch", section: "optimize", suggestFor: []string{"migration", "switch"}},
-	{use: "report changes [flags] | report proof RUN [RUN...] [flags]", short: "See what was tried, and print signed Proof Reports", section: "optimize", suggestFor: []string{"reports", "proof", "changes"}},
+	{use: "report changes [flags] | report proof RUN [RUN...] [flags]", short: "See what was tried, and print signed Proof Reports", section: "optimize", suggestFor: []string{"reports", "changes"}},
+	{use: "proof ACTION [arguments]", short: "Prove a change between two endpoints you run", section: "evidence", suggestFor: []string{"compare", "referee"}},
 	{use: "data list | inspect DIGEST | register MANIFEST | delete DIGEST", short: "See the evaluation and training sets you keep", section: "optimize", suggestFor: []string{"dataset", "datasets"}},
 
 	{use: "inbox [flags]", short: "See what needs your attention", section: "observe", suggestFor: []string{"alerts", "issues"}},
@@ -459,6 +460,23 @@ func addHelpFlags(command *cobra.Command, name string) {
 		boolFlag("wait", "wait and show progress until the deployment is ready")
 		boolFlag("detach", "run a local workload in the background")
 		intFlag("port", 8000, "local loopback port")
+	case "proof":
+		stringFlag("baseline", "", "base URL of the server running your current setup")
+		stringFlag("candidate", "", "base URL of the server running the new setup")
+		stringFlag("copy", "", "base URL of a second server of your current setup")
+		stringFlag("model", "", "model name the baseline serves")
+		stringFlag("candidate-model", "", "model name the new setup serves (default: --model)")
+		stringFlag("api-key-env", "", "variable holding a bearer key every server accepts")
+		stringFlag("eval-set", "", "eval set JSON for the answer check (default: built-in)")
+		boolFlag("changes-answers", "the new setup changes weights or precision")
+		boolFlag("divergence", "also read the KL divergence (evidence only)")
+		stringFlag("objective", "output_token_throughput", "metric the verdict reads")
+		intFlag("requests", 100, "requests in each run")
+		intFlag("concurrency", 10, "requests at once")
+		intFlag("pairs", 4, "runs of the new setup, each between two baseline runs")
+		stringFlag("key", "", "Ed25519 key that signs the proof")
+		stringFlag("out", "", "write the signed proof as JSON to this file")
+		stringFlag("output", "human", "output format: human or json")
 	case "evaluation":
 		stringFlag("file", "", "input or output evidence file")
 		stringFlag("result", "", "content-free evaluator result JSON")

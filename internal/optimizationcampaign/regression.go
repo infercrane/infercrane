@@ -238,6 +238,24 @@ func CheckGuards(candidate, control domain.BenchmarkResult, controlID string) (G
 	return check, true
 }
 
+// WindowGuards applies the guards to a window measured outside a campaign,
+// such as one infercrane proof compare measured between two endpoints: the
+// candidate's runs against the control's runs in the same window. It reports
+// false when either arm has no measured requests.
+func WindowGuards(runs []RunSummary) (GuardCheck, bool) {
+	candidate, ok := runOutcome(runs, ArmCandidate)
+	if !ok {
+		return GuardCheck{}, false
+	}
+	control, ok := runOutcome(runs, ArmControl)
+	if !ok {
+		return GuardCheck{}, false
+	}
+	check := GuardCheck{Basis: GuardBasisSameWindow, Candidate: candidate, Control: control}
+	check.Guards = guards(candidate, control)
+	return check, true
+}
+
 // OwnOutcome is a setup's own measurement: the runs it was measured in as
 // the candidate arm or, for evidence stored without runs, the pooled counts
 // of its benchmark row with the answer length unknown.
