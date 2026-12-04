@@ -354,6 +354,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			http.Error(w, "remote GPU server unreachable", http.StatusBadGateway)
 		},
 	}
+	// The transport copies the request body upstream while the answer streams
+	// back. Without full duplex, the first flushed chunk makes this server
+	// discard whatever body the transport has not copied yet; the transport
+	// then fails its write and closes the upstream connection mid-stream.
+	_ = http.NewResponseController(w).EnableFullDuplex()
 	reverse.ServeHTTP(w, request)
 }
 
