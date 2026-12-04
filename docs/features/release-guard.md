@@ -76,11 +76,34 @@ validation, sourced cost regression, and a bounded post-promotion automatic roll
 evaluation snapshots the exact policy, active and candidate metrics, reason codes, and revision
 identities. Repeating an explanation therefore produces the same answer from stored evidence.
 
+Each side's sourced hourly cost records where its price came from (`sourced_hourly_cost_origin`). On
+a control plane that sells managed compute, a price that is not yours is the compute provider's list
+price, not what you pay InferCrane. The deployment view, the evaluate operation's result and inference
+passports leave it out, and fail closed:
+
+- the side shows `sourced_hourly_cost_withheld: infercrane_rate` and keeps only its measurements;
+- a cost reason keeps its code but not its dollar figures or its percentage, which would give the price
+  away, and its message says the comparison is not shown;
+- an evaluation recorded before the origin counts as not yours.
+
+Operation results stored before this version keep the figures. The decision is unchanged
+([Benchmarking](/features/benchmarking)).
+
 `infercrane rollout inspect DEPLOYMENT` renders the latest persisted active/candidate comparison as
 a metric table and shows unavailable measurements explicitly. JSON output retains the complete
 policy, measurements, reason codes, revision identities, and evaluation timestamp.
 
 Missing measurements are not fabricated. Output throughput from request telemetry is the median successful request's output tokens per second of request time, so a canary serving 5% of traffic is compared with the active revision on speed, not on how many tokens each served. It is compared only when both revisions report token usage. TTFT is required before acceptance. A candidate with no healthy ready replica is rejected immediately.
+
+Request telemetry counts a request as an error of a revision when it ended in an error (an error
+type, no status, or a status of 400 or above), or when it failed over away from that revision on
+a `primary-fallback` endpoint (see
+[when the primary fails mid-request](/features/endpoints#when-the-primary-fails-mid-request)).
+A fallback's answer does not hide the failed attempt: the request is one request and one error of
+the revision it left, and one request of the revision that answered, judged by that answer. TTFT,
+latency and output throughput come only from requests the revision served. Endpoint Release Guard,
+the post-promotion rollback monitor, and the per-binding measurement of a staged switch from a
+closed API all count the same way, the last by the binding the request left.
 
 Endpoint Release Guard never applies one primary deployment's metrics to an arbitrary routing
 graph. It currently qualifies single-primary comparisons, a primary change with an unchanged
@@ -95,15 +118,22 @@ check:
 
 | Step | Decision |
 |---|---|
-| `[closed API]` → weighted canary, owned deployment at most 5% | `PASS` with `migration_canary_admitted_on_quality_verdict` when the verdict is a valid PASS for the owned deployment's active revision; `REJECT` with `migration_quality_verdict_invalid` or `migration_canary_too_large` otherwise |
-| canary → `primary-fallback [owned, closed API]` | the endpoint policy applied to each binding's own requests in the window (`request_records.binding_id`, evidence source `binding_request_telemetry`), the closed API as active and the owned deployment as candidate |
+| `[closed API]` → weighted canary, owned deployment at most 5% | `PASS` with `migration_canary_admitted_on_quality_verdict` when the verdict is a valid PASS for the owned deployment's active revision; `REJECT` with `migration_quality_verdict_invalid`, `migration_verdict_superseded` (a BLOCK or UNKNOWN for that revision recorded no earlier than the PASS), or `migration_canary_too_large` otherwise |
+| canary → `primary-fallback [owned, closed API]` | `REJECT` with `migration_verdict_superseded` when a BLOCK or UNKNOWN supersedes the canary's PASS; otherwise the endpoint policy applied to each binding's own requests in the window (`request_records.binding_id`, evidence source `binding_request_telemetry`), the closed API as active and the owned deployment as candidate |
 | any migration plan → `[closed API]` | `PASS` with `migration_rollback_to_closed_api` |
+
+A row from InferCrane's graded check (evaluator `infercrane-graded`) belongs to a migration, whose
+signed verdict decides it. Release Guard reads such a row as `UNKNOWN`, never as a failed
+evaluation, when it is not passed (`quality_graded_verdict_not_pass`) or comes from evaluator
+version 2 or earlier, whose rows read passed for an UNKNOWN verdict too
+(`quality_graded_row_before_v3`).
 
 Infrastructure can be healthy while model behavior has regressed. For quality-sensitive changes,
 run a task-specific customer-owned evaluation and attach its
 [signed aggregate evidence](/features/semantic-quality). Release Guard can require comparable
 suite/evaluator versions, a minimum score, and a bounded regression. InferCrane still does not select
-an LLM judge, retain evaluation prompts or outputs, or let an evaluator promote a revision.
+an LLM judge, receive this evaluation's prompts or outputs (only its signed aggregate), or let an
+evaluator promote a revision.
 
 Release Guard gives every eval a verdict against the active revision:
 
@@ -119,6 +149,10 @@ The stored decisions stay `ACCEPT`, `REJECT`, and `WAIT`. Each evaluation also p
 and per-model verdicts under `metrics.quality`. See
 [PASS, WATCH, and BLOCK per eval](/features/semantic-quality#pass-watch-and-block-per-eval) for the
 policy field, the API view, and the follow-up.
+
+Decisions, quality verdicts, post-promotion observation, and rollbacks are also Prometheus series.
+[Grafana and Prometheus](/integrations/grafana) has a dashboard for them and alerts that page on a
+BLOCK verdict or a rollback.
 
 Because a candidate is deliberately absent from the logical route, operators gather bounded
 candidate evidence explicitly with AIPerf rather than duplicating production requests:

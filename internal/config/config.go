@@ -14,22 +14,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/infercrane/infercrane/internal/engineingress"
 	"github.com/infercrane/infercrane/internal/managedbilling"
 	"github.com/infercrane/infercrane/internal/pricing"
+	"github.com/infercrane/infercrane/internal/provision"
 	"github.com/infercrane/infercrane/internal/runtimecontract"
 )
 
 type Config struct {
-	DatabaseURL, ControlURL, Host, APIKey, RouterBinary, AIPerfBinary, PassportSigningKeyFile, InstanceID, Environment    string
-	TLSCertFile, TLSKeyFile, TLSClientCAFile, ClientTLSCertFile, ClientTLSKeyFile, ClientTLSCAFile                        string
-	AsyncEncryptionKey, AsyncEncryptionKeyReference                                                                       string
-	CredentialEncryptionKey, CredentialEncryptionKeyReference                                                             string
-	WorkerCredentialKey                                                                                                   string
-	HostedAuthIssuer, HostedAuthAudience, HostedAuthJWTKey, HostedAuthJWTKeyFile                                          string
-	HostedAuthAuthorizedParties                                                                                           []string
-	HostedAuthAutoProvision                                                                                               bool
-	StripeSecretKey, StripeWebhookSecret, StripeBillingReturnURL                                                          string
-	ModelAPICatalogFile, ModelAPIOperatorTenantID, OpenRouterProviderCatalogFile                                          string
+	DatabaseURL, ControlURL, Host, APIKey, RouterBinary, AIPerfBinary, PassportSigningKeyFile, InstanceID, Environment string
+	ReplayPromptCorpusFile                                                                                             string
+	TLSCertFile, TLSKeyFile, TLSClientCAFile, ClientTLSCertFile, ClientTLSKeyFile, ClientTLSCAFile                     string
+	AsyncEncryptionKey, AsyncEncryptionKeyReference                                                                    string
+	CredentialEncryptionKey, CredentialEncryptionKeyReference                                                          string
+	WorkerCredentialKey                                                                                                string
+	HostedAuthIssuer, HostedAuthAudience, HostedAuthJWTKey, HostedAuthJWTKeyFile                                       string
+	HostedAuthAuthorizedParties                                                                                        []string
+	HostedAuthAutoProvision                                                                                            bool
+	StripeSecretKey, StripeWebhookSecret, StripeBillingReturnURL                                                       string
+	ModelAPICatalogFile, ModelAPIOperatorTenantID, OpenRouterProviderCatalogFile                                       string
+	// Hosted abuse limits, in memory. Zero values mean the package defaults.
+	HostedModelAPIRequestsPerMinute, HostedModelAPIConcurrentRequests                                                     int
+	HostedSignupsPerMinute, HostedSignupBurst, HostedSignupsPerUserPerHour                                                int
 	HostedModelAPIEndpoints, OpenRouterModelAliases                                                                       map[string]string
 	BrezelSandboxURL, BrezelSandboxTokenFile, BrezelSandboxProjectID, BrezelSandboxTenantID, BrezelSandboxDefaultTemplate string
 	AcceleratorWorkerURL, AcceleratorWorkerTokenFile, BrezelOptimizationEnvironment                                       string
@@ -41,14 +47,18 @@ type Config struct {
 	// model metadata (model info, config.json, safetensors summary) to check
 	// models outside the reviewed catalog. Off by default; never used on the
 	// inference request path.
-	HuggingFaceMetadataEnabled                                                                                  bool
-	ManagedSandbox                                                                                              managedbilling.SandboxPolicy
-	RunPodAPIKey, RunPodServerlessTemplateID, RunPodRESTURL, RunPodArtifactCachePolicy, RunPodHFTokenSecret     string
-	SkyPilotAPI                                                                                                 string
-	SkyPilotProviders                                                                                           []SkyPilotProvider
-	RunPodContainerDiskGiB                                                                                      int
-	RunPodNetworkVolumes                                                                                        map[string]string
-	AWSRoleARN, AWSExternalID, AWSRegion, AWSSubnetID, AWSAMIID, AWSInstanceType, AWSGPU                        string
+	HuggingFaceMetadataEnabled                                                                              bool
+	ManagedSandbox                                                                                          managedbilling.SandboxPolicy
+	RunPodAPIKey, RunPodServerlessTemplateID, RunPodRESTURL, RunPodArtifactCachePolicy, RunPodHFTokenSecret string
+	SkyPilotAPI                                                                                             string
+	SkyPilotProviders                                                                                       []SkyPilotProvider
+	RunPodContainerDiskGiB                                                                                  int
+	RunPodNetworkVolumes                                                                                    map[string]string
+	AWSRoleARN, AWSExternalID, AWSRegion, AWSSubnetID, AWSAMIID, AWSInstanceType, AWSGPU                    string
+	// AWSConnectionPrincipalARN is the control plane's own AWS identity that
+	// workspace AWS roles trust; AWSConnectionTemplateURL is the S3 URL of the
+	// published deploy/aws/infercrane-connection.yaml. Both open AWS connections.
+	AWSConnectionPrincipalARN, AWSConnectionTemplateURL                                                         string
 	AWSInstanceProfileARN, AWSWorkerSecretARN, AWSImageDigest                                                   string
 	AWSImageCachePolicy, AWSArtifactCachePolicy                                                                 string
 	AWSSubnetIDs, AWSSecurityGroupIDs                                                                           []string
@@ -62,10 +72,16 @@ type Config struct {
 	KubernetesWorkerSecretName, KubernetesWorkerSecretKey, KubernetesImageDigest                                string
 	KubernetesGPUResource, KubernetesGPUProductLabel, KubernetesImageCachePolicy, KubernetesArtifactCachePolicy string
 	KubernetesArtifactPVCs                                                                                      map[string]string
+	// KubernetesEngineIngress names the only sources that may reach an engine
+	// pod (engineingress.Parse), or "none".
+	KubernetesEngineIngress string
 	// KubernetesObjectStoreSecret optionally names a Secret whose keys become
 	// the environment of the container that fetches imported S3 or GCS files;
 	// the fetch images override the pinned AWS and Google Cloud CLI images.
-	KubernetesObjectStoreSecret, KubernetesS3FetchImage, KubernetesGCSFetchImage                         string
+	KubernetesObjectStoreSecret, KubernetesS3FetchImage, KubernetesGCSFetchImage string
+	// KubernetesTolerations optionally let model server pods schedule onto
+	// tainted nodes, such as a GPU node pool tainted nvidia.com/gpu:NoSchedule.
+	KubernetesTolerations                                                                                []provision.KubernetesToleration
 	DynamoVLLMImageDigest, DynamoVLLMRuntimeVersion, DynamoSGLangImageDigest, DynamoSGLangRuntimeVersion string
 	DynamoModelSecretName                                                                                string
 	Port, RouterStartPort, DatabaseMaxOpen, DatabaseMaxIdle                                              int
@@ -146,16 +162,64 @@ func LoadClient() (Config, error) {
 }
 
 func LoadClientContext(contextName string) (Config, error) {
-	return loadClientContext(contextName, true)
+	return loadClientContext(contextName, clientLoad{requireCredential: true})
 }
 
 // LoadClientTarget resolves the control plane, dashboard, and TLS settings of
-// a context without requiring a credential. login, logout, and open use it.
+// a context without requiring a credential. logout, open, doctor, and agent
+// run use it. A named context that does not exist is an error.
 func LoadClientTarget(contextName string) (Config, error) {
-	return loadClientContext(contextName, false)
+	return loadClientContext(contextName, clientLoad{})
 }
 
-func loadClientContext(contextName string, requireCredential bool) (Config, error) {
+// LoadLoginTarget is LoadClientTarget for `infercrane login`: the context may
+// not exist yet, and with no control plane named the sign-in goes to the
+// hosted service even in an environment that holds a key, because login
+// never sends one.
+func LoadLoginTarget(contextName string) (Config, error) {
+	return loadClientContext(contextName, clientLoad{login: true})
+}
+
+type clientLoad struct {
+	requireCredential bool
+	login             bool
+}
+
+// ErrNoControlPlane refuses to pick a control plane for a key the client did
+// not get from a sign-in to it. A server or CI environment holds its own
+// operator key in INFERCRANE_API_KEY; sending it to the hosted service
+// because nothing named a URL would leak it.
+var ErrNoControlPlane = errors.New("no control plane is named for the key in this environment: set INFERCRANE_URL (https://api.infercrane.com for the hosted service)")
+
+// ClientURLFromEnvironment returns the control-plane URL the environment
+// names: INFERCRANE_CONTROL_URL, then INFERCRANE_URL, the same order as the
+// SDKs. The second result is the variable it came from.
+func ClientURLFromEnvironment() (string, string) {
+	for _, name := range []string{"INFERCRANE_CONTROL_URL", "INFERCRANE_URL"} {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return value, name
+		}
+	}
+	return "", ""
+}
+
+// environmentHoldsKey reports a key, or a server configuration, that did not
+// come from signing in to a particular control plane.
+func environmentHoldsKey() bool {
+	for _, name := range []string{"INFERCRANE_API_KEY", "INFERCRANE_AGENT_KEY", "INFERCRANE_DATABASE_URL"} {
+		if os.Getenv(name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func loadClientContext(contextName string, options clientLoad) (Config, error) {
+	// A half-configured client TLS identity is reported before anything else.
+	clientCert, clientKey := env("INFERCRANE_CLIENT_TLS_CERT_FILE", ""), env("INFERCRANE_CLIENT_TLS_KEY_FILE", "")
+	if (clientCert == "") != (clientKey == "") {
+		return Config{}, errors.New("INFERCRANE_CLIENT_TLS_CERT_FILE and INFERCRANE_CLIENT_TLS_KEY_FILE must be configured together")
+	}
 	stored, err := readClientFile()
 	if err != nil {
 		return Config{}, err
@@ -167,24 +231,36 @@ func loadClientContext(contextName string, requireCredential bool) (Config, erro
 	if contextName != "" {
 		var ok bool
 		selected, ok = stored.Contexts[contextName]
-		if !ok && requireCredential {
-			return Config{}, fmt.Errorf("InferCrane context %q was not found", contextName)
+		if !ok && !options.login {
+			return Config{}, fmt.Errorf("InferCrane context %q was not found; run infercrane context list, or infercrane login --context %s", contextName, contextName)
 		}
 	} else {
 		contextName = "default"
 	}
-	controlURL := selected.URL
-	if value := os.Getenv("INFERCRANE_URL"); value != "" {
+	controlURL, savedConsole := selected.URL, selected.ConsoleURL
+	if value, _ := ClientURLFromEnvironment(); value != "" {
 		controlURL = value
+		// A context's saved dashboard belongs to its own control plane. Another
+		// control plane named in the environment, such as a local stack, gets
+		// no link from it, so a local run never points at the hosted dashboard.
+		if strings.TrimRight(value, "/") != strings.TrimRight(selected.URL, "/") {
+			savedConsole = ""
+		}
 	}
 	if controlURL == "" {
-		controlURL = "http://127.0.0.1:8080"
+		// The hosted service is the default only where no key could be sent to
+		// it by mistake: a machine with no key yet, or a login.
+		keySaved := selected.APIKey != "" || selected.CredentialStore != ""
+		if !options.login && (environmentHoldsKey() || keySaved) {
+			return Config{}, ErrNoControlPlane
+		}
+		controlURL = HostedControlURL
 	}
 	parsed, parseErr := url.Parse(controlURL)
 	if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return Config{}, fmt.Errorf("InferCrane URL must be absolute HTTP(S) without credentials, query, or fragment")
 	}
-	consoleURL, err := ResolveConsoleURL(controlURL, selected.ConsoleURL)
+	consoleURL, err := ResolveConsoleURL(controlURL, savedConsole)
 	if err != nil {
 		return Config{}, err
 	}
@@ -195,7 +271,7 @@ func loadClientContext(contextName string, requireCredential bool) (Config, erro
 		secrets := secretStore()
 		apiKey, err = secrets.Get(selected.KeychainAccount)
 		if err != nil {
-			if requireCredential {
+			if options.requireCredential {
 				return Config{}, fmt.Errorf("read the InferCrane credential from the %s: %w; run infercrane login again or set INFERCRANE_API_KEY", secrets.Name(), err)
 			}
 			apiKey = ""
@@ -204,13 +280,9 @@ func loadClientContext(contextName string, requireCredential bool) (Config, erro
 	}
 	if apiKey == "" {
 		source = ""
-		if requireCredential {
+		if options.requireCredential {
 			return Config{}, ErrNotSignedIn
 		}
-	}
-	clientCert, clientKey := env("INFERCRANE_CLIENT_TLS_CERT_FILE", ""), env("INFERCRANE_CLIENT_TLS_KEY_FILE", "")
-	if (clientCert == "") != (clientKey == "") {
-		return Config{}, errors.New("INFERCRANE_CLIENT_TLS_CERT_FILE and INFERCRANE_CLIENT_TLS_KEY_FILE must be configured together")
 	}
 	return Config{ControlURL: controlURL, APIKey: apiKey, ConsoleURL: consoleURL, ClientContextName: contextName, CredentialSource: source, ClientTLSCertFile: clientCert, ClientTLSKeyFile: clientKey, ClientTLSCAFile: env("INFERCRANE_CLIENT_TLS_CA_FILE", "")}, nil
 }
@@ -228,7 +300,9 @@ func InitializeClientContext(name, controlURL, apiKey string, selectContext bool
 		name = "default"
 	}
 	if controlURL == "" {
-		controlURL = "http://127.0.0.1:8080"
+		// init stores a key it did not get from a sign-in, so it never picks
+		// the hosted service on its own.
+		return "", ErrNoControlPlane
 	}
 	parsed, err := url.Parse(controlURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
@@ -256,7 +330,7 @@ func InitializeClientContext(name, controlURL, apiKey string, selectContext bool
 		}
 	}
 	previous := contexts[name]
-	if previous.CredentialStore == CredentialStoreKeychain && previous.KeychainAccount != "" {
+	if previous.CredentialStore == CredentialStoreKeychain && previous.KeychainAccount != "" && ownsKeychainAccount(previous.KeychainAccount) {
 		// The pasted key replaces a keychain credential; do not leave the old
 		// secret behind.
 		_ = secretStore().Delete(previous.KeychainAccount)
@@ -433,6 +507,10 @@ func load(requireAPIKey bool) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	kubernetesTolerations, err := provision.ParseKubernetesTolerations(os.Getenv("INFERCRANE_KUBERNETES_TOLERATIONS_JSON"))
+	if err != nil {
+		return Config{}, fmt.Errorf("INFERCRANE_KUBERNETES_TOLERATIONS_JSON: %w", err)
+	}
 	optimizationPrices, err := envOptimizationPrices("INFERCRANE_OPTIMIZATION_PRICES_JSON")
 	if err != nil {
 		return Config{}, err
@@ -542,6 +620,23 @@ func load(requireAPIKey bool) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	var hostedRequestsPerMinute, hostedConcurrent, hostedSignupsPerMinute, hostedSignupBurst, hostedSignupsPerUser int
+	for key, target := range map[string]*int{
+		"INFERCRANE_HOSTED_MODEL_API_REQUESTS_PER_MINUTE": &hostedRequestsPerMinute,
+		"INFERCRANE_HOSTED_MODEL_API_CONCURRENT_REQUESTS": &hostedConcurrent,
+		"INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE":            &hostedSignupsPerMinute,
+		"INFERCRANE_HOSTED_SIGNUP_BURST":                  &hostedSignupBurst,
+		"INFERCRANE_HOSTED_SIGNUPS_PER_USER_PER_HOUR":     &hostedSignupsPerUser,
+	} {
+		value, limitErr := envInt(key, 0)
+		if limitErr != nil {
+			return Config{}, limitErr
+		}
+		if value < 0 || value > 1_000_000 {
+			return Config{}, fmt.Errorf("%s must be between 0 (default) and 1000000", key)
+		}
+		*target = value
+	}
 	config := Config{
 		DatabaseURL:                         env("INFERCRANE_DATABASE_URL", "postgres://infercrane:infercrane@127.0.0.1:5432/infercrane?sslmode=disable"),
 		ControlURL:                          env("INFERCRANE_URL", "http://127.0.0.1:8080"),
@@ -549,6 +644,7 @@ func load(requireAPIKey bool) (Config, error) {
 		APIKey:                              env("INFERCRANE_API_KEY", ""),
 		RouterBinary:                        env("INFERCRANE_ROUTER_BINARY", "vllm-router"),
 		AIPerfBinary:                        env("INFERCRANE_AIPERF_BINARY", "aiperf"),
+		ReplayPromptCorpusFile:              env("INFERCRANE_REPLAY_PROMPT_CORPUS_FILE", ""),
 		PassportSigningKeyFile:              env("INFERCRANE_PASSPORT_SIGNING_KEY_FILE", ""),
 		InstanceID:                          env("INFERCRANE_INSTANCE_ID", hostname),
 		Environment:                         env("INFERCRANE_ENV", "development"),
@@ -567,6 +663,11 @@ func load(requireAPIKey bool) (Config, error) {
 		HostedAuthJWTKeyFile:                env("INFERCRANE_HOSTED_AUTH_JWT_KEY_FILE", ""),
 		HostedAuthAuthorizedParties:         splitCSV(env("INFERCRANE_HOSTED_AUTH_AUTHORIZED_PARTIES", "")),
 		HostedAuthAutoProvision:             hostedAuthAutoProvision,
+		HostedModelAPIRequestsPerMinute:     hostedRequestsPerMinute,
+		HostedModelAPIConcurrentRequests:    hostedConcurrent,
+		HostedSignupsPerMinute:              hostedSignupsPerMinute,
+		HostedSignupBurst:                   hostedSignupBurst,
+		HostedSignupsPerUserPerHour:         hostedSignupsPerUser,
 		StripeSecretKey:                     env("INFERCRANE_STRIPE_SECRET_KEY", ""),
 		StripeWebhookSecret:                 env("INFERCRANE_STRIPE_WEBHOOK_SECRET", ""),
 		StripeBillingReturnURL:              env("INFERCRANE_BILLING_RETURN_URL", ""),
@@ -602,6 +703,8 @@ func load(requireAPIKey bool) (Config, error) {
 		SkyPilotAPI:                         env("INFERCRANE_SKYPILOT_API", "auto"),
 		SkyPilotProviders:                   skyPilotProviders,
 		AWSRoleARN:                          env("INFERCRANE_AWS_ROLE_ARN", ""),
+		AWSConnectionPrincipalARN:           env("INFERCRANE_AWS_CONNECTION_PRINCIPAL_ARN", ""),
+		AWSConnectionTemplateURL:            env("INFERCRANE_AWS_CONNECTION_TEMPLATE_URL", ""),
 		AWSExternalID:                       env("INFERCRANE_AWS_EXTERNAL_ID", ""),
 		AWSRegion:                           env("INFERCRANE_AWS_REGION", ""),
 		AWSSubnetID:                         env("INFERCRANE_AWS_SUBNET_ID", ""),
@@ -644,10 +747,12 @@ func load(requireAPIKey bool) (Config, error) {
 		KubernetesGPUProductLabel:           env("INFERCRANE_KUBERNETES_GPU_PRODUCT_LABEL", "nvidia.com/gpu.product"),
 		KubernetesImageCachePolicy:          env("INFERCRANE_KUBERNETES_IMAGE_CACHE_POLICY", "prefer"),
 		KubernetesArtifactCachePolicy:       env("INFERCRANE_KUBERNETES_ARTIFACT_CACHE_POLICY", "prefer"),
+		KubernetesEngineIngress:             env("INFERCRANE_KUBERNETES_ENGINE_INGRESS", ""),
 		KubernetesArtifactPVCs:              kubernetesArtifactPVCs,
 		KubernetesObjectStoreSecret:         env("INFERCRANE_KUBERNETES_OBJECT_STORE_SECRET", ""),
 		KubernetesS3FetchImage:              env("INFERCRANE_KUBERNETES_S3_FETCH_IMAGE", ""),
 		KubernetesGCSFetchImage:             env("INFERCRANE_KUBERNETES_GCS_FETCH_IMAGE", ""),
+		KubernetesTolerations:               kubernetesTolerations,
 		DynamoVLLMImageDigest:               env("INFERCRANE_DYNAMO_VLLM_IMAGE_DIGEST", ""),
 		DynamoVLLMRuntimeVersion:            env("INFERCRANE_DYNAMO_VLLM_RUNTIME_VERSION", ""),
 		DynamoSGLangImageDigest:             env("INFERCRANE_DYNAMO_SGLANG_IMAGE_DIGEST", ""),
@@ -695,6 +800,13 @@ func load(requireAPIKey bool) (Config, error) {
 	if config.ManagedDeploymentsEnabled && config.RunPodAPIKey == "" {
 		return Config{}, fmt.Errorf("INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED requires RUNPOD_API_KEY")
 	}
+	// Managed capacity runs other workspaces' workloads, and their own images,
+	// on the operator's RunPod account. Each must be started with a credential
+	// scoped to it; without the derivation key the only credential left to give
+	// a worker would be the control-plane API key.
+	if config.ManagedDeploymentsEnabled && config.WorkerCredentialKey == "" {
+		return Config{}, fmt.Errorf("INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED requires INFERCRANE_WORKER_CREDENTIAL_KEY")
+	}
 	if err := validateOperatorComputeTenants(config); err != nil {
 		return Config{}, err
 	}
@@ -731,6 +843,9 @@ func load(requireAPIKey bool) (Config, error) {
 	}
 	if config.HealthInterval <= 0 || config.UpstreamTimeout <= 0 || config.ShutdownTimeout <= 0 || config.RequestRetention <= 0 {
 		return Config{}, fmt.Errorf("timeouts must be positive")
+	}
+	if config.ReplayPromptCorpusFile != "" && !filepath.IsAbs(config.ReplayPromptCorpusFile) {
+		return Config{}, errors.New("INFERCRANE_REPLAY_PROMPT_CORPUS_FILE must be an absolute path")
 	}
 	if config.GPUPriceSyncInterval != 0 && (config.GPUPriceSyncInterval < time.Minute || config.GPUPriceSyncInterval > 24*time.Hour) {
 		return Config{}, fmt.Errorf("INFERCRANE_GPU_PRICE_SYNC_SECONDS must be 0 or between 60 and 86400")
@@ -1018,6 +1133,21 @@ func (c Config) KubernetesEnabled() bool { return c.KubernetesContext != "" }
 func (c Config) DynamoEnabled() bool {
 	return c.DynamoRuntimeEnabled("vllm") || c.DynamoRuntimeEnabled("sglang")
 }
+
+// DynamoRuntimeSettings names the settings that give the control plane its
+// Dynamo image for runtime; DynamoRuntimeEnabled reports whether both are
+// set. It is empty for a runtime Dynamo graphs do not run.
+func DynamoRuntimeSettings(runtime string) []string {
+	switch runtime {
+	case "vllm":
+		return []string{"INFERCRANE_DYNAMO_VLLM_IMAGE_DIGEST", "INFERCRANE_DYNAMO_VLLM_RUNTIME_VERSION"}
+	case "sglang":
+		return []string{"INFERCRANE_DYNAMO_SGLANG_IMAGE_DIGEST", "INFERCRANE_DYNAMO_SGLANG_RUNTIME_VERSION"}
+	default:
+		return nil
+	}
+}
+
 func (c Config) DynamoRuntimeEnabled(runtime string) bool {
 	switch runtime {
 	case "vllm":
@@ -1226,7 +1356,7 @@ func validateServerTLS(config Config) error {
 }
 
 func validateKubernetes(config Config) error {
-	configured := config.KubernetesContext != "" || config.KubernetesImageDigest != "" || len(config.KubernetesArtifactPVCs) > 0 || config.KubernetesArtifactCachePolicy == "required"
+	configured := config.KubernetesContext != "" || config.KubernetesImageDigest != "" || len(config.KubernetesArtifactPVCs) > 0 || config.KubernetesArtifactCachePolicy == "required" || len(config.KubernetesTolerations) > 0
 	if !configured {
 		return nil
 	}
@@ -1244,6 +1374,13 @@ func validateKubernetes(config Config) error {
 	}
 	if config.KubernetesImageCachePolicy != "prefer" && config.KubernetesImageCachePolicy != "required" {
 		return errors.New("INFERCRANE_KUBERNETES_IMAGE_CACHE_POLICY must be prefer or required")
+	}
+	// Engine pods take traffic only from the sources the operator names; the
+	// choice is required, and "none" is an explicit one.
+	if config.KubernetesWorkloadAPI == "deployment" {
+		if _, _, err := engineingress.Parse(config.KubernetesEngineIngress); err != nil {
+			return fmt.Errorf("INFERCRANE_KUBERNETES_ENGINE_INGRESS: %w; name the control plane's pods (pods:<label>=<value>) or address ranges that may reach engine pods, or set none", err)
+		}
 	}
 	if config.KubernetesArtifactCachePolicy != "disabled" && config.KubernetesArtifactCachePolicy != "prefer" && config.KubernetesArtifactCachePolicy != "required" {
 		return errors.New("INFERCRANE_KUBERNETES_ARTIFACT_CACHE_POLICY must be disabled, prefer, or required")

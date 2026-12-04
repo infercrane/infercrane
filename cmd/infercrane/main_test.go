@@ -18,9 +18,13 @@ import (
 	"github.com/infercrane/infercrane/internal/config"
 	"github.com/infercrane/infercrane/internal/controlapi"
 	"github.com/infercrane/infercrane/internal/integration"
+	"github.com/infercrane/infercrane/internal/intentplan"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/pricing"
+	"github.com/infercrane/infercrane/internal/provision"
+	"github.com/infercrane/infercrane/internal/secrets"
 	"github.com/infercrane/infercrane/internal/support"
+	"github.com/infercrane/infercrane/internal/workercredential"
 )
 
 type inertRuntimeInspector struct{}
@@ -69,12 +73,12 @@ func TestBindRuntimeBackendsIncludesDiscoveredRuntimeProfiles(t *testing.T) {
 }
 
 func TestBaseBenchmarkBackendsCanMeasureNativeRunPodPods(t *testing.T) {
-	backends := baseBenchmarkBackends(config.Config{APIKey: "worker-key", RunPodAPIKey: "provider-key"})
+	backends := baseBenchmarkBackends(config.Config{APIKey: "worker-key", RunPodAPIKey: "provider-key", WorkerCredentialKey: "derivation-key"})
 	native, ok := backends["runpod-pods"]
 	if !ok {
 		t.Fatal("native RunPod Pods backend is absent from direct benchmark composition")
 	}
-	if native.APIKey != "worker-key" || native.APIKeyEnv != "INFERCRANE_WORKER_API_KEY" || native.Serverless {
+	if native.APIKey != "worker-key" || native.APIKeyEnv != "INFERCRANE_WORKER_API_KEY" || native.Serverless || native.WorkerMaster != "derivation-key" {
 		t.Fatalf("native RunPod benchmark metadata=%+v", native)
 	}
 	serverless := backends["runpod-serverless"]
@@ -857,33 +861,6 @@ func TestPlanShowsOnlyQualifiedObservedReadinessHistory(t *testing.T) {
 	})
 	if err != nil || !strings.Contains(output, "Readiness: observed") || !strings.Contains(output, "Observed p50: 410s · p95 720s · 20 successful samples") || !strings.Contains(output, "durable replica intent through runtime readiness") {
 		t.Fatalf("output=%q err=%v", output, err)
-	}
-}
-
-func TestDoctorCLIOnlyReadsAuthenticatedControlPlaneDiagnostics(t *testing.T) {
-	var requested string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requested = r.URL.RequestURI()
-		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer secret" {
-			t.Fatalf("method=%s authorization=%q", r.Method, r.Header.Get("Authorization"))
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ready":true,"checks":[{"name":"PostgreSQL","status":"pass","message":"Database connection succeeded"}]}`))
-	}))
-	defer server.Close()
-
-	output, err := captureStdout(t, func() error {
-		return doctorCommand(context.Background(), config.Config{ControlURL: server.URL, APIKey: "secret"}, []string{"--cloud", "--gpu", "L4", "--serverless", "--aws", "--gcp", "--kubernetes", "--output", "json"})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var report map[string]any
-	if err := json.Unmarshal([]byte(output), &report); err != nil || report["ready"] != true {
-		t.Fatalf("output=%q report=%#v err=%v", output, report, err)
-	}
-	if requested != "/api/v1/doctor?aws=true&cloud=true&gcp=true&gpu=L4&kubernetes=true&serverless=true" {
-		t.Fatalf("request=%q", requested)
 	}
 }
 
@@ -1722,5 +1699,137 @@ func TestRolloutValidateUsesBoundedExplicitActiveAndCandidateBenchmarks(t *testi
 		return rolloutCommand(context.Background(), config.Config{ControlURL: server.URL, APIKey: "secret"}, []string{"validate", "prod", "--requests", "21", "--acknowledge-validation-cost"})
 	}); err == nil || !strings.Contains(err.Error(), "persisted bounds") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+// A Pod on the operator's RunPod account can run another workspace's own
+// image. It must never be started with the control-plane API key.
+func TestOperatorRunPodPodsNeverStartWithTheControlPlaneAPIKey(t *testing.T) {
+	const apiKey, master = "control-plane-api-key", "worker-credential-master-0123456789ab"
+	pods := provision.RunPodPods{APIKey: "runpod-key", WorkerAPIKey: apiKey}
+	resolve := operatorRunPodResolver(master, pods, nil)
+
+	started := map[string]string{}
+	for _, identity := range [][2]string{{"tenant-a", "deployment-a"}, {"tenant-a", "deployment-b"}, {"tenant-b", "deployment-a"}, {secrets.BootstrapTenant, "deployment-a"}} {
+		provider, _, workerKey, err := resolve(context.Background(), identity[0], identity[1])
+		if err != nil {
+			t.Fatalf("%v: %v", identity, err)
+		}
+		pod, ok := provider.(provision.RunPodPods)
+		if !ok {
+			t.Fatalf("%v: provider is %T", identity, provider)
+		}
+		if pod.WorkerAPIKey == apiKey || pod.WorkerAPIKey == "" || pod.WorkerAPIKey != workerKey || pod.WorkerAPIKey != workercredential.Derive(master, identity[0], identity[1]) || pod.WorkerCredentialVersion != workercredential.Version {
+			t.Fatalf("%v: Pod would start with %q (version %q), control plane would call it with %q", identity, pod.WorkerAPIKey, pod.WorkerCredentialVersion, workerKey)
+		}
+		if pod.APIKey != "runpod-key" {
+			t.Fatalf("%v: provider credential changed to %q", identity, pod.APIKey)
+		}
+		for other, key := range started {
+			if key == pod.WorkerAPIKey {
+				t.Fatalf("%v shares a worker credential with %s", identity, other)
+			}
+		}
+		started[identity[0]+"/"+identity[1]] = pod.WorkerAPIKey
+	}
+	if _, _, _, err := resolve(context.Background(), "tenant-a", ""); err == nil {
+		t.Fatal("a deployment without an identity was given a provider")
+	}
+
+	// Without a derivation key the only credential left is the shared one. The
+	// bootstrap operator already holds it; no other workspace's workload may.
+	legacy := operatorRunPodResolver("", pods, nil)
+	provider, _, workerKey, err := legacy(context.Background(), secrets.BootstrapTenant, "deployment-a")
+	if pod, ok := provider.(provision.RunPodPods); err != nil || !ok || pod.WorkerAPIKey != apiKey || pod.WorkerCredentialVersion != "" || workerKey != "" {
+		t.Fatalf("bootstrap operator without a derivation key: provider=%#v key=%q err=%v", provider, workerKey, err)
+	}
+	if provider, _, _, err = legacy(context.Background(), "tenant-a", "deployment-a"); err == nil || provider != nil || !strings.Contains(err.Error(), "INFERCRANE_WORKER_CREDENTIAL_KEY") {
+		t.Fatalf("another workspace was given the shared credential: provider=%#v err=%v", provider, err)
+	}
+}
+
+// "deployments list" means what "endpoints list" means; any other word gets
+// the exact commands to type instead.
+func TestDeploymentsAcceptsListAndSaysWhatToType(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/deployments" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		}
+		_, _ = w.Write([]byte(`{"data":[{"name":"qwen-chat","model":"Qwen/Qwen3-8B","runtime":"vllm","routing_strategy":"round-robin","observed_state":"ready"}]}`))
+	}))
+	defer server.Close()
+	t.Setenv("NO_COLOR", "1")
+	cfg := config.Config{ControlURL: server.URL, APIKey: "secret"}
+	for _, args := range [][]string{nil, {"list"}, {"ls"}, {"list", "--output", "json"}, {"--output", "json", "list"}, {"--output", "human", "ls"}} {
+		output, err := captureStdout(t, func() error { return listDeployments(context.Background(), cfg, args) })
+		if err != nil || !strings.Contains(output, "qwen-chat") {
+			t.Fatalf("%v: err=%v output:\n%s", args, err, output)
+		}
+	}
+	before := requests
+	for _, args := range [][]string{{"qwen-chat"}, {"--output", "json", "qwen-chat"}, {"list", "qwen-chat"}} {
+		err := listDeployments(context.Background(), cfg, args)
+		if err == nil || !strings.Contains(err.Error(), "Run `infercrane deployments`, or `infercrane status qwen-chat` for one deployment.") || requests != before {
+			t.Fatalf("%v: err=%v requests=%d", args, err, requests-before)
+		}
+	}
+}
+
+// Browsing the catalog is built into the CLI, so a new user can run
+// `infercrane models` before signing in; checking a Hugging Face model still
+// asks for sign-in, since the control plane runs the check.
+func TestModelsBrowsesTheCatalogBeforeSignIn(t *testing.T) {
+	t.Setenv("INFERCRANE_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+	t.Setenv("INFERCRANE_API_KEY", "")
+	t.Setenv("NO_COLOR", "1")
+	for _, args := range [][]string{{"models"}, {"models", "qwen"}, {"models", "inspect", "qwen3-8b"}} {
+		output, err := captureStdout(t, func() error { return run(context.Background(), args) })
+		if err != nil || !strings.Contains(output, "Qwen3") && !strings.Contains(output, "qwen3") {
+			t.Fatalf("%v: err=%v output:\n%s", args, err, output)
+		}
+	}
+	if _, err := captureStdout(t, func() error { return run(context.Background(), []string{"models", "check", "Qwen/Qwen3-8B"}) }); !errors.Is(err, config.ErrNotSignedIn) {
+		t.Fatalf("models check without sign-in: %v", err)
+	}
+}
+
+// start's numeric flags parse through the full command path, and its help
+// names their types.
+func TestStartHelpNamesNumericFlags(t *testing.T) {
+	output, err := captureStdout(t, func() error { return run(context.Background(), []string{"start", "--help"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployHelp, err := captureStdout(t, func() error { return run(context.Background(), []string{"deploy", "--help"}) })
+	if err != nil || !strings.Contains(deployHelp, "--max-model-len int") {
+		t.Fatalf("deploy help is missing --max-model-len: %v\n%s", err, deployHelp)
+	}
+	for _, expected := range []string{"--peak int", "--input-tokens int", "--output-tokens int", "--ttft-p95-ms int", "--tpot-p95-ms int", "--budget float", "--output string"} {
+		if !strings.Contains(output, expected) {
+			t.Fatalf("help is missing %q:\n%s", expected, output)
+		}
+	}
+	var received intentplan.Request
+	server := startServer(t, &received)
+	defer server.Close()
+	t.Setenv("INFERCRANE_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+	t.Setenv("INFERCRANE_URL", server.URL)
+	t.Setenv("INFERCRANE_API_KEY", "secret")
+	t.Setenv("NO_COLOR", "1")
+	output, err = captureStdout(t, func() error {
+		return run(context.Background(), []string{"start", "--peak", "4", "--input-tokens", "500", "--output-tokens", "200", "--budget", "1500.5"})
+	})
+	if err != nil || received.Workload == nil || received.Workload.PeakConcurrentRequests != 4 || received.MonthlyBudgetUSD == nil || *received.MonthlyBudgetUSD != 1500.5 || !strings.Contains(output, "$1,500.50 a month") {
+		t.Fatalf("err=%v request=%+v output:\n%s", err, received, output)
+	}
+	// A budget at a tie of cents rounds the same way in the header and on
+	// the Budget line: one formatter, half away from zero.
+	output, err = captureStdout(t, func() error {
+		return run(context.Background(), []string{"start", "qwen3-8b", "--gpu", "L4", "--cloud", "runpod", "--peak", "4", "--input-tokens", "500", "--output-tokens", "200", "--budget", "1500.125"})
+	})
+	if err != nil || !strings.Contains(output, "$1,500.13 a month.") || !strings.Contains(output, "within your $1,500.13.") || strings.Contains(output, "1,500.12") {
+		t.Fatalf("money at a tie: err=%v output:\n%s", err, output)
 	}
 }

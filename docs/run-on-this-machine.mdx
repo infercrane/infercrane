@@ -16,6 +16,11 @@ infercrane login
 infercrane agent run
 ```
 
+`infercrane login` signs in to the hosted service, which needs an account:
+[Request access (private beta)](https://console.infercrane.com/request-access). For
+your own control plane, run
+`infercrane login --url https://YOUR_CONTROL_PLANE` or set `INFERCRANE_URL` first.
+
 <Info>
 Prompts and completions never leave the machine. The agent sends hardware and server details,
 health, and engine metrics filtered to the families InferCrane reads. Request timings and token
@@ -75,6 +80,9 @@ the key only to the servers you name with `--server`, never to InferCrane:
 export VLLM_API_KEY=...
 infercrane agent run --server http://127.0.0.1:8000 --token-env VLLM_API_KEY --as qwen-local
 ```
+
+If the server refuses the key, the agent prints one `unhealthy` line with the HTTP status (for
+example `HTTP 401`) and registers the server once its probe passes.
 
 ## See request timings
 

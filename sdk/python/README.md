@@ -5,19 +5,23 @@ package has no runtime dependencies and supports Python 3.10 or newer.
 
 ## Install
 
-For the public beta:
-
 ```bash
-python -m pip install 'infercrane==1.0.0rc1'
+python3 -m venv .venv
+.venv/bin/python -m pip install 'infercrane==2.3.1'
 ```
 
-Use the SDK version from the same InferCrane release as the control plane. Stable `1.0.0` remains
-reserved for the stable release.
+Run your code with `.venv/bin/python`, or `source .venv/bin/activate` first. A stock Mac has no
+`python` command, and Homebrew's `python3` refuses `pip install` outside a virtual environment.
+
+Use the SDK version from the same InferCrane release as the control plane.
 
 ## Configure
 
+Name the control plane and the key in the environment. For the hosted service, create a key in the
+dashboard under Settings → Keys, or with `infercrane principal create`:
+
 ```bash
-export INFERCRANE_CONTROL_URL=https://infercrane.internal
+export INFERCRANE_URL=https://api.infercrane.com
 export INFERCRANE_API_KEY=YOUR_CONTROL_API_KEY
 ```
 
@@ -26,6 +30,15 @@ from infercrane import InferCrane
 
 infercrane = InferCrane()
 ```
+
+For a self-hosted or local control plane, set `INFERCRANE_URL` to its address instead.
+
+The control URL comes from the first of: the `base_url` argument, `INFERCRANE_CONTROL_URL`, and
+`INFERCRANE_URL` (the CLI reads the same two variables in the same order). An empty variable counts
+as unset. With none of them, a key passed as `api_key` goes to the hosted service; a key from
+`INFERCRANE_API_KEY` is refused with an error instead, because a server's environment often holds
+its own operator key there. The gateway URL is `gateway_url` when given, otherwise the control
+URL's host.
 
 Pass `base_url`, `gateway_url`, or `api_key` to the constructor when environment configuration is not
 appropriate. Use `ca_file`, `cert_file`, and `key_file` for a private CA or mutual TLS. Keep

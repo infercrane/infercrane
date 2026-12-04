@@ -20,10 +20,10 @@ const (
 )
 
 // ControlAssessment is the objective-metric verdict for one candidate against
-// the campaign control. It is persisted beside each Lab row.
+// the campaign control. It is persisted beside each Lab row, whose
+// objective_metric names the metric compared.
 type ControlAssessment struct {
 	Control    bool              `json:"control"`
-	Metric     string            `json:"objective_metric,omitempty"`
 	Decision   string            `json:"control_decision"`
 	Basis      string            `json:"control_basis,omitempty"`
 	Comparison *MetricComparison `json:"objective_comparison,omitempty"`
@@ -61,9 +61,12 @@ type rankingCost struct {
 // a candidate that failed more requests or answered shorter is never selected
 // (see CheckGuards): such a gain may come from the failures or the shorter
 // answers themselves.
-func applyControlGate(campaign domain.OptimizationCampaign, objective string, rows []lab.Candidate, evidenceToCandidate map[string]string, benchmarks map[string]domain.BenchmarkResult, labSelected string) controlGate {
+func applyControlGate(campaign domain.OptimizationCampaign, objective, workloadProfile string, rows []lab.Candidate, evidenceToCandidate map[string]string, benchmarks map[string]domain.BenchmarkResult, labSelected string) controlGate {
 	gate := controlGate{selected: labSelected, reasons: map[string]string{}, codes: map[string]string{}, assessments: map[string]ControlAssessment{}, guards: map[string]GuardCheck{}, held: map[string]bool{}}
-	metric, higherBetter, costScaled := objectiveMetric(objective)
+	// The gate compares the metric Lab ranked on, so the two cannot disagree
+	// about what the objective measures.
+	objectiveMetric, _ := lab.ObjectiveMetric(objective, workloadProfile)
+	metric, higherBetter, costScaled := objectiveMetric.Name, objectiveMetric.HigherIsBetter, objectiveMetric.CostScaled
 	control, hasControl := CampaignControl(campaign)
 	byCandidate := map[string]lab.Candidate{}
 	for _, row := range rows {
@@ -81,6 +84,8 @@ func applyControlGate(campaign domain.OptimizationCampaign, objective string, ro
 			}
 		}
 	}
+	swing, swingFrom := machineSwing(rows, evidenceToCandidate, benchmarks, control.ID, metric)
+	widenForMachines(campaign, control, hasControl, gate.assessments, swing, swingFrom)
 	if labSelected == "" {
 		// Nothing is selected, so Lab's comparability and constraint reasons
 		// stand; the assessments and guard checks are still persisted.
@@ -208,7 +213,7 @@ func eligible(row lab.Candidate) bool {
 // 95% intervals, which is weaker because the arms ran at different times;
 // overlap is no measurable difference.
 func assessAgainstControl(candidateID string, row lab.Candidate, controlID string, controlRow lab.Candidate, controlMeasured bool, metric string, higherBetter, costScaled bool, benchmarks map[string]domain.BenchmarkResult) ControlAssessment {
-	assessment := ControlAssessment{Metric: metric, Decision: controlDecisionUnknown}
+	assessment := ControlAssessment{Decision: controlDecisionUnknown}
 	if candidateID == controlID && controlID != "" {
 		assessment.Control, assessment.Decision = true, controlDecisionControl
 		return assessment
@@ -284,22 +289,6 @@ func assessAgainstControl(candidateID string, row lab.Candidate, controlID strin
 		assessment.Reason += "; its 95% interval overlaps the control's"
 	}
 	return assessment
-}
-
-// objectiveMetric mirrors Lab's objective value: TTFT p95 for latency and
-// interactive objectives, output throughput for throughput, and output
-// throughput per sourced hourly cost for cost efficiency.
-func objectiveMetric(objective string) (string, bool, bool) {
-	switch objective {
-	case lab.ObjectiveLatency, lab.ObjectiveInteractive:
-		return "ttft_p95_ms", false, false
-	case lab.ObjectiveThroughput:
-		return "output_token_throughput", true, false
-	case lab.ObjectiveCostEfficiency:
-		return "output_token_throughput", true, true
-	default:
-		return "", false, false
-	}
 }
 
 func objectiveLabel(metric string, costScaled bool) string {
@@ -384,4 +373,109 @@ func RankingDecisions(evaluation domain.LabEvaluation) (map[string]string, error
 		}
 	}
 	return decisions, nil
+}
+
+// RankedMetric reads the objective metric a persisted ranking compared, or ""
+// when it recorded none. Rankings before Lab inference-lab-v5 recorded it in
+// the control assessment, under the same key.
+func RankedMetric(evaluation domain.LabEvaluation) string {
+	var rows []struct {
+		ObjectiveMetric string `json:"objective_metric"`
+	}
+	if json.Unmarshal([]byte(evaluation.ResultsJSON), &rows) != nil {
+		return ""
+	}
+	for _, row := range rows {
+		if row.ObjectiveMetric != "" {
+			return row.ObjectiveMetric
+		}
+	}
+	return ""
+}
+
+// widenForMachines measures the machine allowance from the run itself and
+// uses it in every decision. The allowance is the largest of three: the
+// judge's fixed floor (machineDifference), the difference a copy of the
+// control measured from it (a copy differs only by its machine), and the
+// machine difference a setup measured on two pairs of servers implies
+// (machineSwing). When it is above a candidate's interval's own machine term,
+// the interval is widened by it and the decision taken again. A copy that
+// measures as a gain is itself never a winner: the rest of the gate already
+// treats it as any candidate, and the widened intervals make its own gain the
+// allowance.
+func widenForMachines(campaign domain.OptimizationCampaign, control domain.OptimizationCandidateRun, hasControl bool, assessments map[string]ControlAssessment, swing float64, swingFrom string) {
+	if !hasControl {
+		return
+	}
+	// A copy is found by its draft; without the control's, only the swing
+	// can measure the machines.
+	copyDifference, copyID := 0.0, ""
+	if controlDraft, err := candidateDraft(control); err == nil {
+		for _, run := range campaign.Candidates {
+			if run.ID == control.ID {
+				continue
+			}
+			draft, err := candidateDraft(run)
+			if err != nil || !copyOfControl(controlDraft, draft) {
+				continue
+			}
+			if assessment := assessments[run.ID]; assessment.Basis == basisInterleaved && assessment.Comparison != nil && math.Abs(assessment.Comparison.Delta) > copyDifference {
+				copyDifference, copyID = math.Abs(assessment.Comparison.Delta), run.ID
+			}
+		}
+	}
+	difference, why := copyDifference, fmt.Sprintf("a copy of the current setup measured %.1f%% from it", copyDifference*100)
+	if swing > difference {
+		label := CandidateLabels(campaign)[swingFrom]
+		if label == "" {
+			label = "a setup"
+		}
+		difference, why = swing, fmt.Sprintf("%s changed by a different amount on fresh servers than on its first ones, which puts two machines %.1f%% apart", label, swing*100)
+	}
+	if difference <= machineDifference {
+		return
+	}
+	for id, assessment := range assessments {
+		if id == copyID || assessment.Basis != basisInterleaved || assessment.Comparison == nil || difference <= assessment.Comparison.MachineDifference {
+			continue
+		}
+		widened := WidenForMachines(*assessment.Comparison, difference)
+		if widened.Decision != assessment.Decision && assessment.Decision == DecisionImproved {
+			assessment.Decision = widened.Decision
+		}
+		assessment.Comparison = &widened
+		assessment.Reason += fmt.Sprintf("; %s, so two machines are allowed to differ by that much instead of %.2f%%", why, machineDifference*100)
+		assessments[id] = assessment
+	}
+}
+
+// machineSwing is the machine difference a setup measured twice implies. The
+// same candidate against the same control setup, in its first window and
+// again on fresh servers, can change only by the machines and run noise; two
+// independent draws of a machine difference differ by about the square root
+// of two times one, so the swing is the log difference over that. Run noise
+// is in it too, which errs toward a wider interval. Only valid second windows
+// count. It returns the largest, and the candidate it came from.
+func machineSwing(rows []lab.Candidate, evidenceToCandidate map[string]string, benchmarks map[string]domain.BenchmarkResult, controlID, metric string) (float64, string) {
+	best, from := 0.0, ""
+	for _, row := range rows {
+		id := evidenceToCandidate[row.EvidenceID]
+		if id == controlID {
+			continue
+		}
+		measured := decodeRankingWorkload(benchmarks[row.EvidenceID].WorkloadJSON).Measured
+		if measured == nil || measured.Control.Role != ControlRoleBracketed || measured.Confirmation == nil || measured.Confirmation.Control.Role != ControlRoleBracketed {
+			continue
+		}
+		first, firstOK := measured.Comparison[metric]
+		second, secondOK := measured.Confirmation.Comparison[metric]
+		if !firstOK || !secondOK || first.Delta <= -1 || second.Delta <= -1 {
+			continue
+		}
+		swing := math.Expm1(math.Abs(math.Log1p(first.Delta)-math.Log1p(second.Delta)) / math.Sqrt2)
+		if swing > best {
+			best, from = swing, id
+		}
+	}
+	return best, from
 }

@@ -12,11 +12,28 @@ The CLI talks to the authenticated control-plane API and never opens PostgreSQL 
 ## Help
 
 `infercrane` or `infercrane help` lists the everyday commands in five sections: Get started,
-Deployments, Optimize, Observe, and Configuration. `infercrane help --all` adds the operator tools in
-three more: More serving tools, Evidence and measurement, and Platform administration. Every command
+Deployments, Optimize, Observe, and Configuration. Optimize includes `report` (what was tried, and
+signed Proof Reports) and `data` (the evaluation and training sets you keep). `infercrane help --all`
+adds the operator tools in
+three more: More serving tools, Evidence and measurement, and Platform administration, and lists
+Older commands last. Every command
 runs and completes in the shell either way; the split only keeps the first screen short.
-`infercrane help COMMAND` and `infercrane COMMAND --help` show one command's usage, examples, and
-options.
+`infercrane help COMMAND` and `infercrane COMMAND --help` show one command's usage, its actions
+when it takes one, examples, and options. Option descriptions wrap at 80 columns.
+
+Older commands still run, but newer ones do their job. Their help says what to use instead, and in a
+terminal they print a one-line note on stderr; scripts and `--output json` never see it.
+
+| Older command | Use instead |
+|---|---|
+| `auth` | `whoami`, `login`, `logout` |
+| `init` | `login`, or set `INFERCRANE_API_KEY` |
+| `events` | `logs` |
+| `recommend`, `recipes` | `optimize propose` |
+| `autopilot`, `recipe` | `optimize` |
+| `lab` | `optimize results` |
+| `burst` | `external` |
+| `session` | nothing yet |
 
 Help also says which control plane the CLI uses, for example `● Using control.example.com · context
 prod`, or `○ Not signed in. Run infercrane login to start.` It reads only the saved configuration
@@ -162,7 +179,7 @@ infercrane login --url http://127.0.0.1:8080 --console-url http://127.0.0.1:3200
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--url` | context URL | Control-plane base URL |
+| `--url` | `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL`, the context's URL, or the hosted service `https://api.infercrane.com` | Control-plane base URL |
 | `--console-url` | `INFERCRANE_CONSOLE_URL`, the control plane's advertised dashboard, or the hosted dashboard | Dashboard that approves the sign-in |
 | `--context` | current context | Context to store the key in |
 | `--no-browser` | off | Print the URL and code instead of opening a browser |
@@ -208,12 +225,22 @@ INFERCRANE_API_KEY='ISSUED_CREDENTIAL' \
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--url` | `http://127.0.0.1:8080` | Control-plane base URL |
+| `--url` | `INFERCRANE_CONTROL_URL` or `INFERCRANE_URL`; required otherwise (`https://api.infercrane.com` for the hosted service) | Control-plane base URL |
 | `--context` | `default` | Context name to create and select |
 | `--api-key` | environment | Existing credential; prefer `INFERCRANE_API_KEY` to avoid shell history |
 | `--output` | `human` | `human` or `json` |
 
 `init` verifies authentication through the read-only identity endpoint before writing configuration. Use `--skip-check` only when intentionally configuring an offline control plane. It does not create or enroll a principal.
+
+### Which control plane a command uses
+
+The first of: `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL` (the SDKs read the same two in the same
+order), and the selected context's saved URL. With none of them, a machine with no key at all
+uses the hosted service, `https://api.infercrane.com`, and so does `login`, which never sends a key.
+A key from `INFERCRANE_API_KEY` or `INFERCRANE_AGENT_KEY`, or a server environment with
+`INFERCRANE_DATABASE_URL`, is never sent there unasked: the command stops with
+`set INFERCRANE_URL (https://api.infercrane.com for the hosted service)`. A `--context` that does
+not exist is an error before any request.
 
 ### Contexts and authentication
 
@@ -252,7 +279,7 @@ configured control plane:
 |---|---|
 | `status`, `delete`, `logs`, and other deployment commands | deployment names, with state and model |
 | `endpoint inspect` and other endpoint actions | endpoint names, with state |
-| `optimize report`, `inspect`, `results`, `watch`, `approve`, `activate`, `cancel` | optimization run IDs, with model and state |
+| `optimize report`, `gate`, `inspect`, `results`, `watch`, `approve`, `activate`, `cancel` | optimization run IDs, with model and state |
 | `optimize activate RUN --candidate` | that run's setup IDs, with state |
 | `optimize propose`, `deploy`, `plan`, `apply` | catalog models |
 | `--gpu`, `--region`, `--provider`, `--cloud` | values from the sourced GPU price catalog, narrowed by the provider and GPU already typed |
@@ -266,16 +293,31 @@ offered, not that capacity is available.
 
 ### `doctor`
 
-Ask the control plane to check its own dependencies.
+Check this machine's CLI: its config file and context, whether the control plane answers, whether
+the key signs in, and which workspace it belongs to. Doctor runs without a key and reports a missing
+or refused one as a failed check.
 
 ```bash
 infercrane doctor
+infercrane doctor --output json
+infercrane doctor coder-production --window 1h
+```
+
+The control plane's own checks (its database, router, binaries, and the operator's provider
+credentials) follow only for the operator of that control plane: the operator key on a local or
+self-hosted control plane, or a workspace the operator allows to read its environment (see
+[security](/security#control-plane-diagnostics)). Anyone else gets a "Not checked" list instead,
+and `--output json` says `"server_checks": "operator_only"`. `infercrane doctor ENDPOINT` checks
+one of your endpoints.
+
+The operator adds provider checks:
+
+```bash
 infercrane doctor --cloud
 infercrane doctor --serverless --output json
 infercrane doctor --aws
 infercrane doctor --gcp
 infercrane doctor --kubernetes
-infercrane doctor coder-production --window 1h
 ```
 
 `--cloud` adds SkyPilot credentials and RunPod advisory accelerator availability; `--serverless`
@@ -428,6 +470,7 @@ infercrane evaluation attach DEPLOYMENT --file evidence.json
 infercrane evaluation list DEPLOYMENT
 
 # Eval sets for the built-in answer check
+infercrane evaluation set build --traffic requests.jsonl --grades grades.jsonl --name support-tasks
 infercrane evaluation set default > eval-set.json
 infercrane evaluation set digest eval-set.json
 infercrane evaluation set upload eval-set.json
@@ -449,6 +492,121 @@ validates a file without uploading it, and `upload` prints the digest a run name
 for the built-in prompts; it checks that the eval set is uploaded and changes only that field of the
 saved policy. See
 [Semantic quality evidence](/features/semantic-quality#use-your-own-test-set).
+
+`build` turns your own requests (`--traffic`, JSON Lines) and the answers you graded (`--grades`)
+into a task set on your machine, written to `--out`: graded requests become items with an `Answer:`
+line to grade, everything from the first graded request on is held out, and requests before it that
+repeat or overlap an item (system prompts left out) are removed from the training side
+(`--train-location` writes it). `--choices`
+offers up to four labels as A to D, `--no-instruction` leaves prompts as they are, `--expires-days`
+sets the expiry (90, at most 365), and `--register` sends only the manifests. It never overwrites a
+file. See [Evals from your own traffic](/features/evals-from-your-traffic).
+
+### `data`
+
+```bash
+infercrane data list
+infercrane data inspect sha256:DIGEST
+infercrane data register support-tasks.task-set.manifest.json
+infercrane data delete sha256:DIGEST
+infercrane data delete --with-upload sha256:DIGEST
+```
+
+`data` manages the evaluation and training sets registered with the control plane. A registration
+is a manifest: names, counts, digests, licence, and dates, never text. `register` checks the
+manifest with the control plane's rules before sending it; `list` and `inspect` show where you keep
+each set, when it expires, and whether InferCrane also stores its text because you uploaded it;
+`delete` removes the registration and leaves your files alone. With `--with-upload` it also removes
+the copy you uploaded to InferCrane, in the same step, and says how many runs and Stay optimized
+policies still name the set; they wait until it is uploaded again. A set with no uploaded copy is
+refused and nothing is deleted.
+
+### `results`
+
+```bash
+infercrane results import cases.json --store results.jsonl \
+  --architecture hybrid --params-b 27 --checkpoint fp8 --recorded-at 2030-01-01T00:00:00Z
+infercrane results list --store results.jsonl --gpu H100 --kind short --min-load 64
+infercrane results show RECORD_ID --store results.jsonl
+infercrane results export --store results.jsonl > records.json
+infercrane results import records.json --share numbers
+infercrane results import .infercrane/benchmark/RUN --store results.jsonl --technique fp8-kv-cache.json
+infercrane results rank --query query.json --store results.jsonl
+```
+
+Keeps measured results and ranks the setups worth measuring from similar ones. With `--store FILE`
+the results live in a local JSON Lines file and no control plane is needed; without it they are your
+organization's on the control plane. `import` reads bundles of results, JSON Lines of results, and
+cases files (`infercrane.planner-gym/v1`), and takes the facts a file lacks from flags (`--architecture`, `--params-b`,
+`--checkpoint`, `--recorded-at`, `--commit`, `--image-digest`, `--basis`). A benchmark run directory
+imports as a whole; `--technique FILE` (repeatable) gives the manifests its results are judged by,
+and a result without one makes no claim. Results are private unless imported with
+`--share numbers`. `rank` orders what to measure; it is not a result. See
+[Measured results](/features/results-store).
+
+### `report`
+
+```bash
+infercrane report changes
+infercrane report changes --since 7d --endpoint support-bot --json
+infercrane report proof RUN_A RUN_B --prepared-for "Example Labs" --html proof.html --markdown proof.md
+infercrane report proof RUN_A RUN_B --output json > proof.json
+infercrane report proof verify proof.json --public-key KEY
+```
+
+Prints the Proof Report of finished runs: before and after per workload and load, output per GPU,
+latency against your limits, cost per 1M output tokens where the price was recorded, answer quality,
+and the saving, stated only when it is verified. `--output` is `text`, `json`, `markdown`, or `html`;
+`--html FILE` and `--markdown FILE` also write the print-ready documents. `verify` checks a report
+saved with `--output json` offline. See [Proof Report](/features/proof-report).
+
+`report changes` prints every change tried on your models in a time window, under its outcome:
+kept, rolling out, passed its Proof but not rolled out, refused, or not known, each with its
+recorded reason and the command that opens its evidence. `--since` takes a length of time (`24h`,
+`7d`) or an RFC 3339 time and `--until` an RFC 3339 time; the default is the last 24 hours.
+`--endpoint NAME` keeps one endpoint's changes; a name that no endpoint has and no change carries
+is an error. `--json` (or `--output json`) prints the control API response. It reads recorded state
+only. See [Change report](/features/change-report).
+
+### `proof`
+
+```bash
+infercrane proof compare --baseline http://gpu-a:8000 --candidate http://gpu-b:8000 --model Qwen/Qwen3-8B \
+  --eval-set tasks.json --key proof.key --out proof.json
+infercrane proof compare --baseline URL --candidate URL --copy URL --model MODEL --require-copy
+infercrane proof compare --baseline URL --candidate URL --model MODEL --candidate-model MODEL_FP8 \
+  --eval-set tasks.task-set.json --changes-answers --divergence
+infercrane proof verify proof.json --public-key KEY
+```
+
+Runs InferCrane's proof on two OpenAI-compatible endpoints you run, on this machine, with no control
+plane and no sign-in: AIPerf measures the current setup (`--baseline`) and the new one
+(`--candidate`) side by side, each run of the new setup between two of the current one, the run's
+judge and guards read the window, both answer the eval set (the built-in prompts by default), and a
+verdict is given by rules fixed before measuring. `BLOCK` and `UNKNOWN` exit non-zero; `WATCH` does
+with `--on-watch fail`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--baseline`, `--candidate` | required | Base URLs of the two servers; they must differ in host or port |
+| `--model`, `--candidate-model` | required, `--model` | Model name each serves |
+| `--copy` | none | A second server of the current setup; how far it measures from it is the allowance for two servers |
+| `--require-copy` | false | Refuse to measure without `--copy` |
+| `--eval-set` | built-in prompts | Eval set or task set for the answer check |
+| `--changes-answers` | false | Other weights or precision: answers must hold within 1 point on a task set |
+| `--divergence` | false | Also read the KL divergence (evidence only; needs the same model name on both) |
+| `--objective` | `output_token_throughput` | Metric the verdict reads |
+| `--requests`, `--concurrency` | 100, 10 | Requests per run, and at once |
+| `--input-tokens`, `--output-tokens` | 512, 128 | Tokens per request |
+| `--pairs` | 4 | Runs of the new setup, 2 to 8 |
+| `--ttft-limit-ms`, `--tpot-limit-ms` | none | p95 limits the new setup must meet |
+| `--api-key-env`, `--baseline-key-env`, `--candidate-key-env` | none | Variables holding the servers' bearer keys |
+| `--skip-speed`, `--skip-answers` | false | Leave a part out; the verdict is then `UNKNOWN` |
+| `--aiperf`, `--run-timeout` | `aiperf`, 15m | AIPerf binary, and the longest one run may take |
+| `--key`, `--out` | none | Ed25519 key that signs the document (`evaluation keygen`), and the JSON file it is written to; an existing file is not overwritten |
+
+`verify` checks a saved document offline: digest and signature, and with `--public-key` the signer.
+See [Prove a change between two endpoints](/features/endpoint-proof).
 
 ### `mcp`
 
@@ -487,6 +645,38 @@ read-only with `infercrane ui --read-only`. It requires an interactive terminal 
 for persistence. See [Terminal operations workspace](/features/terminal-ui).
 
 ## Plan and deploy
+
+### `start`
+
+Get a starting setup from your workload, latency target, and budget: one suggestion and up to two
+alternatives, each with its source, the cost per month, and its fit, or `unknown` with the reason;
+latency and the cost per token show a run of InferCrane's as a reference when one is comparable.
+It changes nothing. See [Start from your workload](/start).
+
+```bash
+infercrane start
+infercrane start --peak 16 --input-tokens 800 --output-tokens 300 --budget 1500 --cloud aws --region us-east-1
+infercrane start --closed-model gpt-4o-mini --peak 8 --input-tokens 1200 --output-tokens 400
+infercrane start qwen3-8b --gpu L4 --peak 16 --input-tokens 40 --output-tokens 250 --spec start.yaml
+infercrane deploy start.yaml --wait
+```
+
+With no flags, `start` uses the same defaults as the dashboard's Start form: chat traffic, 8
+requests at once, 1,024 tokens in, and 256 out. The answer writes money one way, such as
+`$1,500.00`, and names every default it used as the flag that sets it:
+`Defaults used: --kind chat, --peak 8, --input-tokens 1024, --output-tokens 256, --cloud runpod.`
+
+| Option | Meaning |
+| --- | --- |
+| `MODEL` | Only this model's starting setups |
+| `--kind` | `chat` (default), `agent`, `rag`, or `batch` |
+| `--peak`, `--input-tokens`, `--output-tokens` | The workload; each one left out takes its default (8, 1,024, 256) |
+| `--ttft-p95-ms`, `--tpot-p95-ms` | Latency target |
+| `--budget` | Monthly budget in US dollars |
+| `--closed-model` | The closed model you use today; the answer points to the migration Proof |
+| `--cloud`, `--region`, `--gpu` | Where to plan for. Without `--cloud`, each setup goes to the compatible cloud with the lowest current listed hourly price for its GPU, and the answer names it |
+| `--spec FILE` | Write the suggested setup as a DeploymentSpec |
+| `--output` | `human` or `json` |
 
 ### `optimize propose`
 
@@ -564,18 +754,19 @@ command. `inspect` is the full record, with every setup's name next to its ID. S
 
 Every setup's answers are checked before ranking. By default InferCrane runs its built-in answer
 check against your current setup. `--eval-set sha256:DIGEST` replaces the built-in prompts with an
-uploaded eval set, and `--quality-check customer_evidence` makes every setup wait for evidence you
+eval set kept beside your agent (Helm `executor.evalSets`) or uploaded, and `--quality-check customer_evidence` makes every setup wait for evidence you
 sign and attach instead. `inspect` prints each setup's answer-check result and, while a setup
 waits on you, the exact command that unblocks it. `--output json` returns the control API's
 `quality` object for every setup, under `candidates`.
 
-`--migrate-from ENDPOINT/BINDING` makes the run a [migration Proof](/features/migration): the closed
-API behind that endpoint's external binding is the baseline, `--workload-fingerprint` must name a
+`--migrate-from ENDPOINT/BINDING` makes the run a [migration Proof](/features/migration): what that
+binding serves is the baseline, either a closed API behind an external binding or an open model you
+already serve behind a deployment binding. `--workload-fingerprint` must name a
 trace captured from that endpoint (`infercrane migrate capture`), and `--eval-set` must name a graded
 set of at least 30 prompts. `--dialect openai` sends `max_completion_tokens` to OpenAI's API;
 `openai-compatible` (the default) sends `max_tokens`. `--max-quality-drop` (default 5) is the
 largest graded-quality drop, at the upper bound of the paired-bootstrap interval, a setup may show
-and still pass. `optimize activate` on a migration run starts a 5% canary on the closed API's
+and still pass. `optimize activate` on a migration run starts a 5% canary on the baseline's
 endpoint.
 
 `optimize report RUN_ID` shows what a finished run changed in cost, speed, and answer quality, and
@@ -588,6 +779,62 @@ report to be signed by that base64 Ed25519 key. See
 ```bash
 infercrane optimize report RUN_ID --output json > report.json
 infercrane optimize report verify report.json --public-key OPERATOR_PUBLIC_KEY
+```
+
+`optimize compare CURRENT.yaml PROPOSED.yaml` creates a run of exactly two setups from two
+DeploymentSpecs: the current setup, which is the run's control, and the proposed change. Both run
+on fresh, isolated servers; nothing that serves production changes. They must serve the same model
+artifact, pinned to an immutable commit, on the same accelerator, GPU count, provider, and region;
+anything else is refused with the reason, and so is a pair that differs only in name. It takes
+`--objective`, `--profile`, `--workload-fingerprint`, `--quality-check`, and `--eval-set` like
+`optimize create`, and derives a stable `--idempotency-key` from both setups. Start it with
+`optimize approve`.
+
+`optimize gate RUN_ID` turns a run's signed report into a merge verdict for the setup a change
+introduced: `PASS`, `WATCH`, `BLOCK`, or `UNKNOWN`. It verifies the report's signature first, then
+reads the setup's measured change against the noise measured in the same window, its fresh-server
+confirmation, its guards, and its own answer check. `--wait 3h` reads the report until the run
+finishes; a run still unfinished then is `UNKNOWN`. `--file REPORT.json` decides from a saved report
+without the control plane. `--setup ID` names the setup when the run measured several,
+`--on-watch neutral|fail|pass` sets the conclusion for `WATCH` (default `neutral`),
+`--require-signature` and `--public-key KEY` make an unsigned or foreign report `UNKNOWN`, and
+`--save-report FILE` keeps the signed report byte for byte. `--output json` prints the result with
+the pull-request comment under `markdown`; `--output markdown` prints the comment alone. It exits
+non-zero when the check fails: `BLOCK`, `UNKNOWN`, or `WATCH` with `--on-watch fail`. The GitHub
+Action's [proof gate](/integrations/github-actions#gate-a-pull-request-on-the-proof) runs these three
+commands.
+
+```bash
+infercrane optimize compare deploy/current.yaml deploy/qwen.yaml --objective latency --output json
+infercrane optimize approve RUN_ID --max-cost-usd 20 --expires-in 3h
+infercrane optimize gate RUN_ID --wait 3h
+```
+
+`optimize upgrade CURRENT.yaml` proves an upgrade before it ships: the current setup against the same
+setup on a new engine release (`--engine-version VERSION`, or `--image IMAGE` for a setup that pins
+its own image), or with another model revision or base model (`--model OWNER/NAME@COMMIT`). The
+upgraded spec can be given as a second file instead, as a pull request has it. It is a two-setup run
+like `optimize compare`, and it refuses a pair that changes anything else, or the engine release and
+the model together. An engine upgrade must change the image that runs: a new version on the same
+image is refused. Each setup names its `runtime.version`, and a version or image given by flag is
+checked as a spec file would be. A setup on InferCrane's pinned image, with `runtime.workload` left
+out or spelled out as its release's own, upgrades with `--engine-version` alone. A model change needs a task set of at least 100 items:
+`--eval-set` takes its digest or its file, and the command refuses without one. `--endpoint ENDPOINT` runs it on an endpoint an InferCrane agent
+serves, against the endpoint's own server, with CURRENT.yaml as your declaration of what that server
+runs. `--plan` shows what the run would prove without contacting the control plane; with `--output
+json` it prints `change` (`engine`, `model`, `none`, `same_image`, or `other`, with the `reason`), so a script
+can skip a change that changes nothing and stop on one that is not an upgrade. `same_image` is a new
+version that would run the same image; its `reason` says which image to name. `--max-cost-usd` also approves the run (`--expires-in`, default `3h`; `--yes` skips
+the question), and `--wait` also waits for the proof gate's verdict and exits non-zero on `BLOCK` or
+`UNKNOWN`. With `--output json`, approve and gate with their own commands. See
+[Prove an engine upgrade](/features/upgrade-proof).
+
+```bash
+infercrane optimize upgrade deploy/support-bot.yaml --engine-version 0.34.0 --endpoint support-bot --plan
+infercrane optimize upgrade deploy/support-bot.yaml --engine-version 0.34.0 --endpoint support-bot \
+  --objective throughput --max-cost-usd 5 --wait 3h
+infercrane optimize upgrade deploy/support-bot.yaml --model Qwen/Qwen3-8B@NEW_COMMIT \
+  --eval-set evals/support-tasks.json --max-cost-usd 20 --wait 3h
 ```
 
 `inspect`, `results`, `approve`, `activate`, and `cancel` print a **Proposal warnings** block when
@@ -701,6 +948,7 @@ infercrane apply examples/infercrane.yaml \
 | `--provider-adapter` | selected from cloud/runtime | provisioned | Exact adapter identity; advanced escape hatch, normally inferred by `--backend` or YAML |
 | `--runtime` | `vllm` | provisioned | `vllm` or `sglang` where the selected adapter has compatible evidence |
 | `--gpu` | `L40S` on primary path | elastic/serverless | Requested GPU |
+| `--max-model-len` | fitted to the GPU | provisioned vLLM/SGLang | Context length in tokens, from 256 to 1048576; sent as `--max-model-len` (vLLM) or `--context-length` (SGLang) |
 | `--region` | provider-selected | provisioned | Provider region; required for AWS BYOC and ignored by the namespace-scoped Kubernetes adapter |
 | `--compute` | `elastic` | provisioned | `elastic` or `serverless` |
 | `--min` | `1`; serverless defaults to `0` | provisioned | Minimum replicas/workers |
@@ -709,18 +957,41 @@ infercrane apply examples/infercrane.yaml \
 | `--wait-timeout` | unlimited | waited mutations | Stop the local wait after a Go duration such as `20m`; the operation continues |
 | `--idempotency-key` | generated | mutations | Stable safe-retry identity |
 | `--compute-connection` | none | elastic | Deploy on your own RunPod account: the name or ID of a verified compute connection (add one in the dashboard under Settings → Connections) |
-| `--infercrane-cloud` | false | elastic | Deploy on InferCrane Cloud, paid from prepaid credits |
+| `--infercrane-cloud` | false | elastic | Deploy on InferCrane's prepaid GPUs, paid from prepaid credits. Not open on the hosted service yet; a control plane has to have them enabled |
 | `--stop-after` | `1h` | `--infercrane-cloud` | Stop the deployment after this long, in whole minutes from `15m` to `24h` |
 | `--output` | `human` | all | `human` or `json` |
 
-The two self-serve destinations of a hosted workspace are `--infercrane-cloud` and
-`--compute-connection NAME`; they cannot be combined with each other, `--targets`, `--backend`, or
-`--compute serverless`.
+On the hosted service a deployment runs on your own RunPod account, named with
+`--compute-connection NAME`. Without it the deployment is refused with
+`compute_connection_required`, and the refusal says to connect your RunPod account in the dashboard
+under **Settings → Connections**.
+
+```bash
+infercrane deploy Qwen/Qwen3-8B --compute-connection my-runpod --gpu L40S
+```
+
+Prepaid GPUs (`--infercrane-cloud`) are not open on the hosted service yet. There the flag is
+refused with "Prepaid GPUs (InferCrane Cloud) are not open on this control plane", and nothing is
+charged. A control plane you run yourself can turn them on; see
+[managed deployments](/architecture/managed-deployments). Where they are open:
 
 ```bash
 infercrane deploy Qwen/Qwen3-8B --infercrane-cloud --stop-after 6h
-infercrane deploy Qwen/Qwen3-8B --compute-connection my-runpod --gpu L40S
 ```
+
+The two flags cannot be combined with each other, `--targets`, `--backend`, or
+`--compute serverless`.
+
+`infercrane start` and `infercrane models check` end with the deploy command for your workspace: the
+plain `infercrane deploy FILE --wait` for the control plane's operator, the same command with
+`--compute-connection NAME` when your workspace has a verified RunPod connection, or the step that
+comes first, connecting your RunPod account, when it has none.
+
+Without `--max-model-len`, the control plane checks whether one request at the model's own maximum
+context fits the GPU next to the weights. If it does not, InferCrane sets 8192 tokens, and the
+output's `Context` line and the note below it say so. Reviewed catalog models are sized from numbers
+InferCrane records; any other model needs Hugging Face metadata access on the control plane. See
+[Context length at deploy](/features/model-catalog#context-length-at-deploy).
 
 A YAML path cannot be combined with deployment flags. See [DeploymentSpec](/deployment-spec).
 Custom OCI uses the YAML form because its runtime contract is part of the immutable revision.
@@ -793,8 +1064,10 @@ infercrane request search-production --protocol embeddings --message "Document t
 infercrane request coder-production --protocol responses --message "Review this function"
 ```
 
-`--output json` returns the OpenAI-compatible choices and usage object for non-streaming requests.
-The command uses the configured endpoint and credential; applications can continue to use any
+`--output json` returns the OpenAI-compatible choices and usage object for non-streaming requests,
+with `infercrane_request_id` added: the gateway's `X-Request-ID`. The upstream `id` belongs to the
+model server and is not an InferCrane request ID. In human and streaming output, the request ID is
+printed on stderr after the answer, so the answer on stdout stays clean for pipes. The command uses the configured endpoint and credential; applications can continue to use any
 OpenAI-compatible SDK directly. `--protocol` accepts `chat`, `responses`, `embeddings`,
 `completions`, or `batch`; the endpoint must explicitly qualify the selected surface.
 
@@ -805,6 +1078,11 @@ prompt or output content:
 infercrane request inspect req_123
 infercrane request inspect req_123 --output json
 ```
+
+A hosted Model API call has no request log entry. Inspect finds it by its billing record instead
+(`kind: "hosted_model_api"`): the model, billing state, amount charged, tokens, and when it was
+reserved, sent, and started answering. It says that status code, latency, time to first token, and
+routing are not recorded for hosted calls (`request_log: "not_recorded"`).
 
 ## Stable endpoints
 
@@ -830,6 +1108,10 @@ infercrane endpoint promote coder-production PLAN_ID
 
 `--bindings` is ordered and accepts optional bounded weights, for example
 `primary:80,overflow:20`. See [stable endpoints and serving plans](/features/endpoints).
+
+`endpoint inspect` prints the endpoint as JSON. During a migration, it also warns on stderr when
+the PASS the active plan serves on was superseded by a later verdict, or could not be read; see
+[migration](/features/migration#5-switch-in-stages).
 
 Authenticated external APIs add provider-neutral policy flags to `endpoint bind`:
 
@@ -884,8 +1166,9 @@ Use `--model` when the endpoint exposes more than one physical model. Use `--man
 when the endpoint has been qualified and should immediately enter the InferCrane logical route.
 For a server started with an API key, `--token-env VAR` sends the key held in `VAR` once; the control
 plane stores it encrypted and uses it for discovery, health checks, and, with `--manage-traffic`,
-the requests it routes to the server (this needs
-`INFERCRANE_CREDENTIAL_ENCRYPTION_KEY` on the control plane). `connect` refuses a loopback URL when
+the requests it routes to the server (this needs `INFERCRANE_CREDENTIAL_ENCRYPTION_KEY` and
+`INFERCRANE_WORKER_CREDENTIAL_KEY`, each at least 32 bytes, on the control plane: see
+[keys for stored credentials](/integrations/kubernetes#keys-for-stored-credentials)). `connect` refuses a loopback URL when
 the control plane runs elsewhere, because the control plane would probe its own machine; use the
 agent for that server.
 The advanced ownership-compatible command remains available:
@@ -962,7 +1245,7 @@ Supported strategies are `round-robin`, `consistent-hash`, `power-of-two`, and `
 |---|---|
 | `inbox [--limit N]` | Rank persisted fleet and optimization run state requiring attention without mutation |
 | `observe ENDPOINT_OR_DEPLOYMENT` | Join one resource's lifecycle, traffic, Guard, policy, operation, and event evidence |
-| `deployments [--output json]` | List logical deployments |
+| `deployments [list] [--output json]` | List logical deployments; `deployments list` and `ls` mean the same. A deployment name is refused with the commands to type instead (`infercrane status NAME` for one deployment) |
 | `system instances [--output json]` | Inspect live control-plane membership and mixed-version protocol evidence |
 | `status DEPLOYMENT [--watch]` | Show serving health separately from convergence, readiness, traffic, revisions, and the blocking operation |
 | `events DEPLOYMENT` | Show ordered durable deployment events |
@@ -1017,8 +1300,8 @@ infercrane explain cold-start qwen-prod
 
 ## Models and recipes
 
-Explore the built-in reviewed catalog without contacting a control plane (`models check` is the one
-subcommand that asks the control plane):
+Explore the built-in reviewed catalog without contacting a control plane or signing in. `models
+check`, `models import` and `models adapter-check` ask the control plane, so they need sign-in:
 
 ```bash
 infercrane models
@@ -1081,8 +1364,9 @@ an exact common workload digest; mixed shapes remain `UNRANKED`. See
 
 ## Migrate from a closed API
 
-`infercrane migrate` measures a closed API routed through an endpoint as the baseline and switches the
-endpoint to an owned deployment in stages. See [Migrate from a closed API](/features/migration).
+`infercrane migrate` measures what an endpoint serves today as the baseline: a closed API, or an open
+model you already serve. It then switches the endpoint to an owned deployment in stages. See
+[Migrate from a closed API](/features/migration).
 
 ```bash
 infercrane migrate capture support-bot --binding primary --window 24h
@@ -1092,6 +1376,8 @@ infercrane migrate verdicts RUN_ID
 infercrane migrate canary support-bot --verdict VERDICT_ID --percent 5
 infercrane migrate primary support-bot --window 1h
 infercrane migrate rollback support-bot
+infercrane migrate finish support-bot     # an open-model baseline only
+infercrane migrate abandon support-bot    # an open-model baseline only
 ```
 
 | Action | What it does |
@@ -1100,8 +1386,10 @@ infercrane migrate rollback support-bot
 | `price ENDPOINT BINDING` | Records the closed API's per-token rate card: `--authority list_price` or `contract`, USD per 1M tokens, `--valid-until` |
 | `verdicts RUN` | Lists the signed quality verdicts of a migration run |
 | `canary ENDPOINT` | Sends at most 5% (`--percent`) of the endpoint's traffic to the deployment a PASS `--verdict` judged |
-| `primary ENDPOINT` | Serves from the owned deployment first with the closed API as fallback, if Release Guard passes on the canary's per-binding traffic (`--window`) |
-| `rollback ENDPOINT` | Routes the endpoint to the closed API alone |
+| `primary ENDPOINT` | Serves from the owned deployment first with the baseline as fallback, if Release Guard passes on the canary's per-binding traffic (`--window`) |
+| `rollback ENDPOINT` | Routes the endpoint to the baseline alone. An open-model baseline must be ready |
+| `finish ENDPOINT` | An open-model baseline, after primary: routes the endpoint to the owned deployment alone. The baseline stops being a fallback, rollback ends, and it may then be scaled down or deleted |
+| `abandon ENDPOINT` | An open-model baseline, from a migration that can go neither forward nor back: the baseline alone if it is ready, otherwise the owned deployment alone on its PASS verdict |
 
 A step Release Guard does not pass changes nothing and exits with the decision and its reasons.
 
@@ -1191,7 +1479,10 @@ infercrane orphans
 ```
 
 `--plan` is side-effect-free. `--yes` is required for mutation, except in a terminal, where
-`delete` without `--yes` shows the plan and asks you to type the deployment name instead. After a paid test, also verify the provider inventory reaches zero. Deletion also removes the endpoint InferCrane created for the deployment, unless another backend is bound to it. Once the operation finishes, the name can be deployed again.
+`delete` without `--yes` shows the plan and asks you to type the deployment name instead. A deploy
+that never finished does not block `delete`: it cancels that deploy first and says so. Another
+unfinished operation, or a deploy a worker is running at that moment, refuses the delete and names
+the operation. See [lifecycle](/features/lifecycle#delete-a-deploy-that-never-finished). Running `delete` again retries a delete whose cleanup failed. After a delete has failed with `provider_backend_unavailable`, `--forget-unreachable` removes replicas on a provider this control plane has no backend for from InferCrane's records only, touches nothing at that provider, and lists what may be left there. It refuses a live deployment with nothing changed, so delete normally first; see [lifecycle](/features/lifecycle#delete-a-deployment-on-a-provider-this-control-plane-cannot-reach). After a paid test, also verify the provider inventory reaches zero. Deletion also removes the endpoint InferCrane created for the deployment, unless another backend is bound to it. Once the operation finishes, the name can be deployed again.
 
 ## Tenant administration
 
@@ -1199,12 +1490,15 @@ These commands require an admin/bootstrap credential.
 
 ```bash
 infercrane tenant create team-a --name 'Team A'
+infercrane principal list
 infercrane principal create deploy-bot --role operator --scopes read,deploy
 infercrane principal rotate PRINCIPAL_ID
 infercrane principal revoke PRINCIPAL_ID
 ```
 
-New and rotated tokens are returned once. Service-account scopes can only restrict the role ceiling;
+`principal list` shows the workspace's API keys, CLI sign-ins, and service accounts: ID, name,
+kind, role, state (`active`, `revoked`, or `expired`), and dates. It never prints a key; with
+`--output json` it returns the same fields. New and rotated tokens are returned once. Service-account scopes can only restrict the role ceiling;
 they can never grant an action unavailable to `viewer`, `operator`, or `admin`. Omitting `--scopes`
 uses every action allowed by the selected role for compatibility.
 

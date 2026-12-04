@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/apibaseline"
@@ -33,6 +35,45 @@ func (s *Store) ExternalBindingTarget(ctx context.Context, tenant, endpointName,
 	}
 	target, err := s.TargetForTenantByID(ctx, tenant, found.TargetID)
 	return resolved, found, target, err
+}
+
+// MigrationBaseline returns what a migration on an endpoint is measured
+// against: the closed API behind an external binding, or the open model a
+// deployment binding serves, with that deployment's active revision. Callers
+// refuse a binding the agent serves: the control plane never dials it.
+func (s *Store) MigrationBaseline(ctx context.Context, tenant, endpointName, binding string) (domain.MigrationBaseline, error) {
+	resolved, err := s.ResolveEndpointForTenant(ctx, tenant, endpointName)
+	if err != nil {
+		return domain.MigrationBaseline{}, err
+	}
+	found, ok := endpointBinding(resolved, binding)
+	if !ok {
+		return domain.MigrationBaseline{}, domain.ErrNotFound
+	}
+	baseline := domain.MigrationBaseline{Endpoint: resolved, Binding: found}
+	switch found.Kind {
+	case "external":
+		baseline.Target, err = s.TargetForTenantByID(ctx, tenant, found.TargetID)
+		return baseline, err
+	case "deployment":
+		var created, updated, spec string
+		deployment := &baseline.Deployment
+		err = s.QueryRowContext(ctx, `SELECT d.id,d.tenant_id,d.name,d.model,d.runtime,d.routing_strategy,d.desired_state,d.observed_state,d.min_replicas,d.max_replicas,d.autoscaling_enabled,COALESCE(d.active_revision_id,''),COALESCE(d.candidate_revision_id,''),COALESCE(dc.compute_connection_id,''),d.created_at,d.updated_at,COALESCE(r.spec_json::text,'') FROM deployments d LEFT JOIN deployment_compute_connections dc ON dc.tenant_id=d.tenant_id AND dc.deployment_id=d.id LEFT JOIN deployment_revisions r ON r.id=d.active_revision_id WHERE d.tenant_id=? AND d.id=? AND d.desired_state<>'deleted'`, tenant, found.DeploymentID).Scan(&deployment.ID, &deployment.TenantID, &deployment.Name, &deployment.Model, &deployment.Runtime, &deployment.RoutingStrategy, &deployment.DesiredState, &deployment.ObservedState, &deployment.MinReplicas, &deployment.MaxReplicas, &deployment.AutoscalingEnabled, &deployment.ActiveRevisionID, &deployment.CandidateRevisionID, &deployment.ComputeConnectionID, &created, &updated, &spec)
+		if errors.Is(err, sql.ErrNoRows) {
+			return baseline, domain.ErrNotFound
+		}
+		if err != nil {
+			return baseline, err
+		}
+		deployment.CreatedAt, deployment.UpdatedAt = parseTime(created), parseTime(updated)
+		if spec != "" {
+			if err = json.Unmarshal([]byte(spec), &baseline.Spec); err != nil {
+				return baseline, fmt.Errorf("decode the active revision of %s: %w", deployment.Name, err)
+			}
+		}
+		return baseline, nil
+	}
+	return baseline, domain.ErrNotFound
 }
 
 // RecordBindingRateCard records what a closed API behind an external binding
@@ -78,28 +119,18 @@ func (s *Store) BindingRateCard(ctx context.Context, tenant, bindingID string) (
 	return &card, nil
 }
 
-// BindingMetrics reads one binding's served requests in a window, the way
-// RevisionMetrics reads a revision's. ReadyReplicas is the binding's healthy
-// routable targets: one for a healthy external target, the healthy targets
-// of a deployment binding's deployment.
+// BindingMetrics reads one binding's requests in a window, the way
+// RevisionMetrics reads a revision's: a request that failed over away from
+// the binding counts as one of its errors. ReadyReplicas is the binding's
+// healthy routable targets: one for a healthy external target, the healthy
+// targets of a deployment binding's deployment.
 func (s *Store) BindingMetrics(ctx context.Context, tenant string, binding domain.BackendBinding, window time.Duration) (domain.RevisionMetrics, error) {
 	if window <= 0 {
 		return domain.RevisionMetrics{}, errors.New("metrics window must be positive")
 	}
-	var metrics domain.RevisionMetrics
-	var ttft, latency, output sql.NullFloat64
-	err := s.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(AVG(CASE WHEN error_type IS NOT NULL OR status_code IS NULL OR status_code>=400 THEN 1.0 ELSE 0.0 END),0),percentile_cont(0.95) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL),percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) FILTER (WHERE latency_ms IS NOT NULL),`+requestOutputSpeedSQL+` FROM request_records WHERE tenant_id=? AND binding_id=? AND started_at>=NOW()-(?*INTERVAL '1 second')`, tenant, binding.ID, window.Seconds()).Scan(&metrics.Requests, &metrics.ErrorRate, &ttft, &latency, &output)
+	metrics, err := s.requestMetrics(ctx, bindingRequests, binding.ID, `tenant_id=? AND started_at>=NOW()-(?*INTERVAL '1 second')`, tenant, window.Seconds())
 	if err != nil {
 		return metrics, err
-	}
-	if ttft.Valid {
-		metrics.P95TTFTMS = &ttft.Float64
-	}
-	if latency.Valid {
-		metrics.P95LatencyMS = &latency.Float64
-	}
-	if output.Valid {
-		metrics.OutputTokensPerSecond = &output.Float64
 	}
 	switch binding.Kind {
 	case "external":
@@ -124,12 +155,17 @@ func scanBindingQuality(row interface{ Scan(...any) error }) (domain.BindingQual
 	return item, err
 }
 
-// RecordBindingQualityEvidence stores verified evidence for a closed API's
-// binding. Recording the same signed payload twice returns the first row.
+// RecordBindingQualityEvidence stores verified evidence for a migration
+// baseline's binding: a closed API's, or a deployment's the customer already
+// serves. Recording the same signed payload twice returns the first row.
 func (s *Store) RecordBindingQualityEvidence(ctx context.Context, tenant, endpointName, binding string, evidence domain.BindingQualityEvidence) (domain.BindingQualityEvidence, bool, error) {
-	resolved, found, err := s.externalBinding(ctx, tenant, endpointName, binding)
+	resolved, err := s.ResolveEndpointForTenant(ctx, tenant, endpointName)
 	if err != nil {
 		return evidence, false, err
+	}
+	found, ok := endpointBinding(resolved, binding)
+	if !ok {
+		return evidence, false, domain.ErrNotFound
 	}
 	if evidence.Source != domain.QualityEvidenceSourceCustomer && evidence.Source != domain.QualityEvidenceSourceInferCrane {
 		return evidence, false, errors.New("binding quality evidence needs a source")
@@ -191,8 +227,16 @@ func scanMigrationVerdict(row interface{ Scan(...any) error }) (domain.Migration
 }
 
 // RecordMigrationVerdict stores a signed migration verdict. The candidate
-// deployment is resolved by name within the tenant; the same signed payload
-// recorded twice returns the first row.
+// deployment is resolved by name within the tenant; the baseline binding is
+// an external binding of the endpoint, or a deployment binding of another
+// deployment. The same signed payload recorded twice returns the first row.
+//
+// The write holds the endpoint row's lock, as a migration step's activation
+// does when it reads the verdicts again (setEndpointPlan), and created_at is
+// the database's clock read inside that locked insert: either the step sees
+// this verdict, or this verdict is recorded after the step landed and its
+// created_at says so, whatever the writer's own clock reads. Nothing signs
+// created_at; the signed payload carries evaluated_at.
 func (s *Store) RecordMigrationVerdict(ctx context.Context, tenant, deploymentName string, verdict domain.MigrationQualityVerdict) (domain.MigrationQualityVerdict, error) {
 	resolved, err := s.ResolveForTenant(ctx, tenant, deploymentName)
 	if err != nil {
@@ -202,18 +246,34 @@ func (s *Store) RecordMigrationVerdict(ctx context.Context, tenant, deploymentNa
 		return verdict, err
 	}
 	verdict.TenantID, verdict.DeploymentID = tenant, resolved.Deployment.ID
-	verdict.CreatedAt = time.Now().UTC().Truncate(time.Microsecond)
-	result, err := s.ExecContext(ctx, `INSERT INTO migration_quality_verdicts(id,tenant_id,campaign_id,candidate_run_id,endpoint_id,binding_id,deployment_id,revision_id,verdict,code,margin_percent,payload_json,payload_digest,signature,public_key,algorithm,key_id,evaluated_at,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM backend_bindings WHERE id=? AND tenant_id=? AND endpoint_id=? AND kind='external') AND EXISTS(SELECT 1 FROM optimization_campaigns WHERE id=? AND tenant_id=?) ON CONFLICT(tenant_id,payload_digest) DO NOTHING`, verdict.ID, tenant, verdict.CampaignID, verdict.CandidateRunID, verdict.EndpointID, verdict.BindingID, verdict.DeploymentID, verdict.RevisionID, verdict.Verdict, verdict.Code, verdict.MarginPercent, verdict.PayloadJSON, verdict.PayloadDigest, verdict.Signature, verdict.PublicKey, verdict.Algorithm, verdict.KeyID, verdict.EvaluatedAt.UTC(), verdict.CreatedAt, verdict.BindingID, tenant, verdict.EndpointID, verdict.CampaignID, tenant)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return verdict, err
 	}
-	if count, _ := result.RowsAffected(); count == 1 {
-		return verdict, nil
+	defer tx.Rollback()
+	var locked string
+	if err = tx.QueryRowContext(ctx, `SELECT id FROM endpoints WHERE id=? AND tenant_id=? FOR UPDATE`, verdict.EndpointID, tenant).Scan(&locked); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Without the endpoint the insert below finds no binding of it and
+		// records nothing.
+		return verdict, err
+	}
+	var created time.Time
+	err = tx.QueryRowContext(ctx, `INSERT INTO migration_quality_verdicts(id,tenant_id,campaign_id,candidate_run_id,endpoint_id,binding_id,deployment_id,revision_id,verdict,code,margin_percent,payload_json,payload_digest,signature,public_key,algorithm,key_id,evaluated_at,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,clock_timestamp() WHERE EXISTS(SELECT 1 FROM backend_bindings WHERE id=? AND tenant_id=? AND endpoint_id=? AND (kind='external' OR (kind='deployment' AND deployment_id<>?))) AND EXISTS(SELECT 1 FROM optimization_campaigns WHERE id=? AND tenant_id=?) ON CONFLICT(tenant_id,payload_digest) DO NOTHING RETURNING created_at`, verdict.ID, tenant, verdict.CampaignID, verdict.CandidateRunID, verdict.EndpointID, verdict.BindingID, verdict.DeploymentID, verdict.RevisionID, verdict.Verdict, verdict.Code, verdict.MarginPercent, verdict.PayloadJSON, verdict.PayloadDigest, verdict.Signature, verdict.PublicKey, verdict.Algorithm, verdict.KeyID, verdict.EvaluatedAt.UTC(), verdict.BindingID, tenant, verdict.EndpointID, verdict.DeploymentID, verdict.CampaignID, tenant).Scan(&created)
+	if err == nil {
+		verdict.CreatedAt = created.UTC()
+		return verdict, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return verdict, err
+	}
+	if err = tx.Commit(); err != nil {
+		return verdict, err
 	}
 	existing, err := scanMigrationVerdict(s.QueryRowContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND payload_digest=?`, tenant, verdict.PayloadDigest))
 	if errors.Is(err, domain.ErrNotFound) {
 		// Nothing was inserted and no row has this digest: the binding or the
-		// campaign is not this tenant's.
+		// campaign is not this tenant's, or the binding is not a baseline (the
+		// candidate's own deployment).
 		return verdict, domain.ErrNotFound
 	}
 	return existing, err
@@ -222,6 +282,32 @@ func (s *Store) RecordMigrationVerdict(ctx context.Context, tenant, deploymentNa
 // MigrationVerdict reads one verdict by ID.
 func (s *Store) MigrationVerdict(ctx context.Context, tenant, id string) (domain.MigrationQualityVerdict, error) {
 	return scanMigrationVerdict(s.QueryRowContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND id=?`, tenant, id))
+}
+
+// MigrationVerdictsNamingEvidence lists the verdicts whose signed payload
+// names one of these candidate evidence digests (candidate_evidence_digest),
+// newest first: the verdict a graded check recorded with each row. It reads
+// the expression index migration_quality_verdicts_candidate_evidence_idx and
+// is not cut: a graded check records one verdict with each row it writes, so
+// a page of evidence rows names a page of verdicts.
+func (s *Store) MigrationVerdictsNamingEvidence(ctx context.Context, tenant string, digests []string) ([]domain.MigrationQualityVerdict, error) {
+	out := make([]domain.MigrationQualityVerdict, 0)
+	if len(digests) == 0 {
+		return out, nil
+	}
+	rows, err := s.QueryContext(ctx, `SELECT `+migrationVerdictColumns+` FROM migration_quality_verdicts WHERE tenant_id=? AND (payload_json::jsonb->>'candidate_evidence_digest')=ANY(?) ORDER BY created_at DESC,id DESC`, tenant, digests)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		item, scanErr := scanMigrationVerdict(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 // MigrationVerdictsForCampaign lists a campaign's verdicts, newest first.

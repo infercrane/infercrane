@@ -22,6 +22,24 @@ import (
 // the margin. The candidate is not rejected and cannot be switched to.
 const FailureMigrationQualityInconclusive = "quality_migration_inconclusive"
 
+// A closed API that keeps refusing the graded check ends the candidate failed
+// with one of these codes instead of a retry from the first prompt, which
+// would send the same burst again. The customer changes the key's rate limit
+// or the key, or waits for the limit to reset, and starts a new run. An
+// open-model baseline's own replica refusing stays retryable.
+const (
+	// FailureQualityReferenceRateLimited: the closed API still answered HTTP
+	// 429 after the completer's retries were spent.
+	FailureQualityReferenceRateLimited = "quality_reference_rate_limited"
+	// FailureQualityReferenceRateLimitWait: the closed API answered HTTP 429
+	// asking for a longer wait than the check waits; that prompt was not sent
+	// again.
+	FailureQualityReferenceRateLimitWait = "quality_reference_rate_limit_wait"
+	// FailureQualityReferenceCredentialRefused: the closed API answered HTTP
+	// 401 or 403 to the stored key.
+	FailureQualityReferenceCredentialRefused = "quality_reference_credential_refused"
+)
+
 // ErrClosedAPICredentialUnreadable means the closed API's sealed credential
 // is stored but cannot be opened. The check never asks unauthenticated.
 var ErrClosedAPICredentialUnreadable = errors.New("the closed API's stored credential cannot be opened")
@@ -29,7 +47,7 @@ var ErrClosedAPICredentialUnreadable = errors.New("the closed API's stored crede
 // MigrationQualityStore is the persistence of the migration check.
 type MigrationQualityStore interface {
 	QualityCheckStore
-	ExternalBindingTarget(context.Context, string, string, string) (domain.ResolvedEndpoint, domain.BackendBinding, domain.Target, error)
+	MigrationBaseline(context.Context, string, string, string) (domain.MigrationBaseline, error)
 	RecordBindingQualityEvidence(context.Context, string, string, string, domain.BindingQualityEvidence) (domain.BindingQualityEvidence, bool, error)
 	BindingQualityEvidence(context.Context, string, string, int) ([]domain.BindingQualityEvidence, error)
 	RecordMigrationVerdict(context.Context, string, string, domain.MigrationQualityVerdict) (domain.MigrationQualityVerdict, error)
@@ -83,12 +101,18 @@ func (c MigrationQualityCheck) CheckMigration(ctx context.Context, campaign doma
 	if migration == nil || c.Store == nil || len(c.Signer) != ed25519.PrivateKeySize {
 		return MigrationResult{}, errors.New("migration quality check requires a migration campaign, a store, and a signing key")
 	}
-	resolved, binding, target, err := c.Store.ExternalBindingTarget(ctx, campaign.TenantID, migration.Endpoint, migration.Binding)
+	baseline, err := c.Store.MigrationBaseline(ctx, campaign.TenantID, migration.Endpoint, migration.Binding)
 	if errors.Is(err, domain.ErrNotFound) {
-		return MigrationResult{}, fmt.Errorf("%w: the closed API binding %s/%s no longer exists", ErrQualityReferenceUnavailable, migration.Endpoint, migration.Binding)
+		return MigrationResult{}, fmt.Errorf("%w: the baseline binding %s/%s no longer exists", ErrQualityReferenceUnavailable, migration.Endpoint, migration.Binding)
 	}
 	if err != nil {
-		return MigrationResult{}, fmt.Errorf("resolve the closed API: %w", err)
+		return MigrationResult{}, fmt.Errorf("resolve the migration baseline: %w", err)
+	}
+	resolved, binding := baseline.Endpoint, baseline.Binding
+	if binding.Kind == "deployment" && customer != nil {
+		// An open-model baseline is judged only by the graded check: no
+		// customer evidence for it is accepted, so this would wait forever.
+		return MigrationResult{}, operations.Permanent("migration_baseline_customer_evidence", errors.New("this candidate revision has your own signed evaluation, which cannot be compared with an open-model baseline: InferCrane's graded check judges that migration; start the run on a revision without your evaluation attached, or migrate from a closed API"))
 	}
 	if verdict, found, verdictErr := c.recordedVerdict(ctx, campaign, candidate, binding.ID, customer); verdictErr != nil || found {
 		return verdict, verdictErr
@@ -96,7 +120,7 @@ func (c MigrationQualityCheck) CheckMigration(ctx context.Context, campaign doma
 	if customer != nil || QualityWaitsForCustomer(campaign) {
 		return c.customerVerdict(ctx, campaign, candidate, *migration, resolved, binding, customer)
 	}
-	return c.gradedVerdict(ctx, campaign, candidate, *migration, resolved, binding, target)
+	return c.gradedVerdict(ctx, campaign, candidate, *migration, baseline)
 }
 
 // recordedVerdict adopts a verdict already signed for this candidate
@@ -132,7 +156,50 @@ func (c MigrationQualityCheck) recordedVerdict(ctx context.Context, campaign dom
 	return MigrationResult{}, false, nil
 }
 
-func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, migration optimizer.MigrationBaseline, resolved domain.ResolvedEndpoint, binding domain.BackendBinding, target domain.Target) (MigrationResult, error) {
+// baselineReference is the reference the graded check asks: the closed API
+// behind an external binding, or the open model a baseline deployment
+// serves, on a live replica of its active revision with the credential that
+// replica was started with.
+func (c MigrationQualityCheck) baselineReference(ctx context.Context, campaign domain.OptimizationCampaign, migration optimizer.MigrationBaseline, baseline domain.MigrationBaseline) (qualitycheck.Target, error) {
+	binding := baseline.Binding
+	// The control plane never dials a server only an agent reaches.
+	if binding.Kind == "deployment" && (baseline.Endpoint.Endpoint.Residency == "customer-cloud" || binding.OwnershipMode == "agent-managed") {
+		return qualitycheck.Target{}, fmt.Errorf("%w: the baseline is reached through an agent", ErrQualityReferenceUnavailable)
+	}
+	if binding.Kind != "deployment" && baseline.Target.AgentID != "" {
+		return qualitycheck.Target{}, fmt.Errorf("%w: the closed API is reached through an agent", ErrQualityReferenceUnavailable)
+	}
+	if binding.Kind == "deployment" {
+		replica, _, apiKey, err := liveReplica(ctx, c.Store, c.Backends, campaign.TenantID, baseline.Deployment, baseline.Deployment.ActiveRevisionID)
+		if err != nil {
+			return qualitycheck.Target{}, fmt.Errorf("%w: the baseline deployment %s: %w", ErrQualityReferenceUnavailable, baseline.Deployment.Name, err)
+		}
+		model := baseline.Spec.Model
+		if len(baseline.Spec.ModelAdapters) > 0 {
+			model = baseline.Spec.ModelAdapters[0].Name
+		}
+		return qualitycheck.Target{Endpoint: replica.Endpoint, APIKey: apiKey, Model: model, SubjectID: qualitycheck.BindingSubject(binding.ID), Dialect: qualitycheck.DialectModelServer}, nil
+	}
+	target, credential := baseline.Target, ""
+	if c.Credentials != nil {
+		var err error
+		credential, err = c.Credentials.Resolve(ctx, campaign.TenantID, target.ID)
+		switch {
+		case err == nil:
+		case errors.Is(err, domain.ErrNotFound):
+			credential = ""
+		case c.Credentials.Unreadable(err):
+			return qualitycheck.Target{}, fmt.Errorf("%w: %w", ErrQualityReferenceUnavailable, ErrClosedAPICredentialUnreadable)
+		default:
+			return qualitycheck.Target{}, fmt.Errorf("open the closed API credential: %w", err)
+		}
+	}
+	return qualitycheck.Target{Endpoint: target.URL, APIKey: credential, Model: target.UpstreamModel, SubjectID: qualitycheck.BindingSubject(binding.ID), Dialect: qualitycheck.Dialect(migration.Dialect),
+		AtOnce: qualitycheck.ClosedAPIAtOnce}, nil
+}
+
+func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, migration optimizer.MigrationBaseline, baseline domain.MigrationBaseline) (MigrationResult, error) {
+	resolved, binding := baseline.Endpoint, baseline.Binding
 	set, err := (BuiltinQualityCheck{Store: c.Store}).evalSet(ctx, campaign)
 	if err != nil {
 		return MigrationResult{}, err
@@ -140,22 +207,9 @@ func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domai
 	if !set.Graded() {
 		return MigrationResult{}, operations.Permanent("optimization_quality_eval_set_not_graded", errors.New("a migration needs a graded eval set with expected answers"))
 	}
-	if target.AgentID != "" {
-		// The control plane never dials a server only an agent reaches.
-		return MigrationResult{}, fmt.Errorf("%w: the closed API is reached through an agent", ErrQualityReferenceUnavailable)
-	}
-	credential := ""
-	if c.Credentials != nil {
-		credential, err = c.Credentials.Resolve(ctx, campaign.TenantID, target.ID)
-		switch {
-		case err == nil:
-		case errors.Is(err, domain.ErrNotFound):
-			credential = ""
-		case c.Credentials.Unreadable(err):
-			return MigrationResult{}, fmt.Errorf("%w: %w", ErrQualityReferenceUnavailable, ErrClosedAPICredentialUnreadable)
-		default:
-			return MigrationResult{}, fmt.Errorf("open the closed API credential: %w", err)
-		}
+	reference, err := c.baselineReference(ctx, campaign, migration, baseline)
+	if err != nil {
+		return MigrationResult{}, err
 	}
 	draft, err := candidateDraft(candidate)
 	if err != nil {
@@ -165,37 +219,68 @@ func (c MigrationQualityCheck) gradedVerdict(ctx context.Context, campaign domai
 	if err != nil {
 		return MigrationResult{}, fmt.Errorf("resolve candidate deployment: %w", err)
 	}
-	candidateArm, _, err := directReplica(ctx, c.Store, c.Backends, candidate, deployment.Deployment.ID, draft)
+	candidateArm, _, err := directReplica(ctx, c.Store, c.Backends, candidate, deployment.Deployment, draft)
 	if err != nil {
 		return MigrationResult{}, fmt.Errorf("candidate: %w", err)
 	}
-	deadline := c.now().Add(maxQualityCheckDuration)
-	if campaign.ApprovalExpiresAt != nil && campaign.ApprovalExpiresAt.Before(deadline) {
-		deadline = *campaign.ApprovalExpiresAt
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, time.Until(deadline))
+	// The built-in check's limits: a task set's worked answers get longer.
+	checkCtx, cancel := (BuiltinQualityCheck{Now: c.Now}).checkContext(ctx, campaign, set)
 	defer cancel()
-	closedAPI := qualitycheck.Target{Endpoint: target.URL, APIKey: credential, Model: target.UpstreamModel, SubjectID: qualitycheck.BindingSubject(binding.ID), Dialect: qualitycheck.Dialect(migration.Dialect)}
-	comparison, err := qualitycheck.CompareGraded(checkCtx, c.Completer, set, closedAPI, candidateArm.qualityTarget(), c.Now)
+	comparison, err := qualitycheck.CompareGraded(checkCtx, c.Completer, set, reference, candidateArm.qualityTarget(), c.Now)
 	if err != nil {
-		return MigrationResult{}, err
+		return MigrationResult{}, baselineRefusal(err, binding)
 	}
 	referencePayload := comparison.Payload(resolved.Endpoint.Name, true, true)
 	candidatePayload := comparison.Payload(candidate.DeploymentName, false, true)
 	verdict := qualitycheck.MigrationVerdict(referencePayload, candidatePayload, migration.MaxQualityRegressionPercent)
-	candidatePayload.Passed = verdict.Verdict != releaseguard.QualityBlock
+	// The candidate's row reads passed only for a PASS, so the raw evidence
+	// never reads like a PASS for an UNKNOWN. Rows from evaluator version 2
+	// and earlier read passed for anything but BLOCK; every reader decides a
+	// migration setup by its verdict, not this flag (ReadMigrationVerdict,
+	// and Release Guard reads an older graded row as unknown).
+	candidatePayload.Passed = verdict.Verdict == releaseguard.QualityPass
 	referenceEnvelope, err := c.sign(referencePayload)
 	if err != nil {
 		return MigrationResult{}, err
 	}
 	if _, _, err = c.Store.RecordBindingQualityEvidence(ctx, campaign.TenantID, resolved.Endpoint.Name, binding.ID, bindingEvidence(referencePayload, referenceEnvelope, domain.QualityEvidenceSourceInferCrane)); err != nil {
-		return MigrationResult{}, fmt.Errorf("record the closed API's quality evidence: %w", err)
+		if binding.Kind != "deployment" {
+			return MigrationResult{}, fmt.Errorf("record the closed API's quality evidence: %w", err)
+		}
+		return MigrationResult{}, fmt.Errorf("record the baseline's quality evidence: %w", err)
 	}
 	evidence, err := (BuiltinQualityCheck{Store: c.Store, Signer: c.Signer}).record(ctx, candidate.TenantID, candidate.DeploymentName, candidatePayload, qualitycheck.BindingSubject(binding.ID))
 	if err != nil {
 		return MigrationResult{}, err
 	}
-	return c.recordVerdict(ctx, campaign, candidate, migration, resolved, binding, referenceEnvelope.Digest, evidence, verdict)
+	pinned := domain.MigrationBaseline{Endpoint: resolved, Binding: binding}
+	if binding.Kind == "deployment" {
+		// The verdict names the revision that answered, so a later revision
+		// on the baseline needs a new Proof.
+		pinned.Deployment = domain.Deployment{ID: baseline.Deployment.ID, ActiveRevisionID: baseline.Deployment.ActiveRevisionID}
+	}
+	return c.recordVerdict(ctx, campaign, candidate, migration, pinned, referenceEnvelope.Digest, evidence, verdict)
+}
+
+// baselineRefusal ends the candidate when a closed API refused the check's
+// own requests for a reason another try from the first prompt cannot change:
+// still rate limited after the completer's retries, a longer wait asked than
+// the check waits, or a refused key. Every other failure stays retryable, and
+// so does any refusal from an open-model baseline's own replica, which the
+// customer fixes in neither of those ways.
+func baselineRefusal(err error, binding domain.BackendBinding) error {
+	if binding.Kind == "deployment" || !errors.Is(err, qualitycheck.ErrGradedReference) {
+		return err
+	}
+	switch {
+	case errors.Is(err, qualitycheck.ErrRateLimited):
+		return operations.Permanent(FailureQualityReferenceRateLimited, err)
+	case errors.Is(err, qualitycheck.ErrRetryAfterTooLong):
+		return operations.Permanent(FailureQualityReferenceRateLimitWait, err)
+	case errors.Is(err, qualitycheck.ErrCredentialRefused):
+		return operations.Permanent(FailureQualityReferenceCredentialRefused, err)
+	}
+	return err
 }
 
 // customerVerdict compares the customer's signed evidence for the candidate
@@ -223,7 +308,7 @@ func (c MigrationQualityCheck) customerVerdict(ctx context.Context, campaign dom
 			continue
 		}
 		verdict := qualitycheck.MigrationVerdict(referencePayload, candidatePayload, migration.MaxQualityRegressionPercent)
-		return c.recordVerdict(ctx, campaign, candidate, migration, resolved, binding, row.PayloadDigest, *customer, verdict)
+		return c.recordVerdict(ctx, campaign, candidate, migration, domain.MigrationBaseline{Endpoint: resolved, Binding: binding}, row.PayloadDigest, *customer, verdict)
 	}
 	return MigrationResult{}, ErrMigrationEvidencePending
 }
@@ -232,9 +317,11 @@ func (c MigrationQualityCheck) customerVerdict(ctx context.Context, campaign dom
 // verdict needs, for the candidate or for the closed API, is not attached yet.
 var ErrMigrationEvidencePending = errors.New("attach signed evaluations of the candidate revision and of the closed API (binding:<id>) from the same suite")
 
-func (c MigrationQualityCheck) recordVerdict(ctx context.Context, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, migration optimizer.MigrationBaseline, resolved domain.ResolvedEndpoint, binding domain.BackendBinding, referenceDigest string, evidence domain.QualityEvidence, eval releaseguard.QualityEval) (MigrationResult, error) {
+func (c MigrationQualityCheck) recordVerdict(ctx context.Context, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, migration optimizer.MigrationBaseline, baseline domain.MigrationBaseline, referenceDigest string, evidence domain.QualityEvidence, eval releaseguard.QualityEval) (MigrationResult, error) {
+	resolved, binding := baseline.Endpoint, baseline.Binding
 	payload := qualityevidence.MigrationVerdict{
 		Schema: qualityevidence.MigrationVerdictSchema, CampaignID: campaign.ID, Endpoint: resolved.Endpoint.Name, BindingID: binding.ID,
+		BaselineDeploymentID: baseline.Deployment.ID, BaselineRevisionID: baseline.Deployment.ActiveRevisionID,
 		CandidateDeployment: candidate.DeploymentName, CandidateRevisionID: candidate.RevisionID,
 		ReferenceEvidenceDigest: referenceDigest, CandidateEvidenceDigest: evidence.PayloadDigest,
 		Suite: evidence.Suite, SuiteVersion: evidence.SuiteVersion, Evaluator: evidence.Evaluator, EvaluatorVersion: evidence.EvaluatorVersion,

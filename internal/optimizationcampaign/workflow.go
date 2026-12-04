@@ -11,6 +11,7 @@ import (
 
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/operations"
+	"github.com/infercrane/infercrane/internal/releaseguard"
 	"github.com/infercrane/infercrane/internal/workflows"
 )
 
@@ -61,6 +62,12 @@ type executionCheckpoint struct {
 // existing guarded rollout operation. Both publish the request-path generation
 // before persisting campaign promotion.
 func ActivationHandlers(store ActivationStore, refresh func(context.Context) error, now func() time.Time) map[string]operations.Handler {
+	return ActivationHandlersWith(store, refresh, now, nil)
+}
+
+// ActivationHandlersWith also rolls out the winner of a run on an agent's
+// endpoint, through agent (nil refuses such a run).
+func ActivationHandlersWith(store ActivationStore, refresh func(context.Context) error, now func() time.Time, agent *AgentRollout) map[string]operations.Handler {
 	return map[string]operations.Handler{ActivateKind: func(ctx context.Context, operation domain.Operation) (string, error) {
 		var request ActivateRequest
 		if err := json.Unmarshal([]byte(operation.RequestJSON), &request); err != nil {
@@ -78,7 +85,18 @@ func ActivationHandlers(store ActivationStore, refresh func(context.Context) err
 			return "", operations.Permanent("optimization_candidate_not_found", domain.ErrNotFound)
 		}
 		if candidate.State == CandidatePromoted || candidate.State == CandidateObserved {
-			return activationResult(campaign, candidate, activationEndpoint(campaign, candidate)), nil
+			return activationResult(campaign, candidate, activationEndpoint(campaign, candidate), nil), nil
+		}
+		if AgentRun(campaign) {
+			// The rollout checks the approval itself: it stops a rollout
+			// before its switch, never during its watch window.
+			if agent == nil {
+				return "", operations.Permanent("optimization_agent_rollout_unavailable", errors.New("this control plane does not roll out setups an agent measured; apply the setup in your cluster from the run's report"))
+			}
+			if candidate.State != CandidateGuardPassed {
+				return "", operations.Permanent("optimization_candidate_not_qualified", fmt.Errorf("candidate state %s requires %s", candidate.State, CandidateGuardPassed))
+			}
+			return activateAgentRollout(ctx, store, *agent, campaign, candidate)
 		}
 		stamp := time.Now().UTC()
 		if now != nil {
@@ -94,6 +112,9 @@ func ActivationHandlers(store ActivationStore, refresh func(context.Context) err
 		if candidate.State != expected {
 			return "", operations.Permanent("optimization_candidate_not_qualified", fmt.Errorf("candidate state %s requires %s", candidate.State, expected))
 		}
+		// supersededBy is set when a migration canary already serves on a PASS
+		// a BLOCK or UNKNOWN superseded since: the activation says so.
+		var supersededBy *domain.MigrationQualityVerdict
 		if campaign.Intent == IntentEvolveEndpoint {
 			payload, _ := json.Marshal(workflows.RolloutRequest{Name: campaign.TargetDeployment, CandidateID: candidate.RevisionID, TenantID: request.TenantID, Actor: request.Actor})
 			child, _, enqueueErr := store.EnqueueOperation(ctx, domain.Operation{TenantID: request.TenantID, Kind: workflows.RolloutPromoteKind, ResourceType: "deployment", ResourceName: campaign.TargetDeployment, IdempotencyKey: childKey(candidate.ID, "activate"), RequestJSON: string(payload), MaxAttempts: 120})
@@ -104,7 +125,12 @@ func ActivationHandlers(store ActivationStore, refresh func(context.Context) err
 				return "", childErr
 			}
 		} else if migration := campaignRequest(campaign).Migration; migration != nil {
-			if canaryErr := startMigrationCanary(ctx, store, campaign, candidate, migration.Endpoint); canaryErr != nil {
+			started := operation.CreatedAt
+			if started.IsZero() {
+				started = stamp
+			}
+			var canaryErr error
+			if supersededBy, canaryErr = startMigrationCanary(ctx, store, campaign, candidate, migration.Endpoint, started.Add(MigrationBaselineWait), now); canaryErr != nil {
 				return "", canaryErr
 			}
 		} else {
@@ -134,14 +160,14 @@ func ActivationHandlers(store ActivationStore, refresh func(context.Context) err
 			reloaded, reloadErr := store.OptimizationCampaign(ctx, request.TenantID, campaign.ID)
 			if reloadErr == nil {
 				if current, found := candidateByID(reloaded.Candidates, candidate.ID); found && (current.State == CandidatePromoted || current.State == CandidateObserved) {
-					return activationResult(reloaded, current, activationEndpoint(reloaded, current)), nil
+					return activationResult(reloaded, current, activationEndpoint(reloaded, current), supersededBy), nil
 				}
 			}
 		}
 		if err != nil {
 			return "", executionFailure(err)
 		}
-		return activationResult(campaign, promoted, activationEndpoint(campaign, promoted)), nil
+		return activationResult(campaign, promoted, activationEndpoint(campaign, promoted), supersededBy), nil
 	}}
 }
 
@@ -152,40 +178,75 @@ type MigrationSwitcher interface {
 	StartMigrationCanary(ctx context.Context, tenant, endpoint, verdictID string) (activated bool, decision string, err error)
 }
 
+// MigrationBaselineWait is how long an activation keeps trying a canary
+// refused only because the open-model baseline is not routed and ready yet.
+const MigrationBaselineWait = 30 * time.Minute
+
 // startMigrationCanary activates a migration winner the only way a closed
 // API's endpoint changes: a canary that sends at most 5% of its traffic to
 // the candidate, admitted on the candidate's signed PASS verdict. The closed
-// API keeps the rest; later steps are taken on the endpoint.
-func startMigrationCanary(ctx context.Context, store ActivationStore, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, endpoint string) error {
+// API keeps the rest; later steps are taken on the endpoint. A canary refused
+// because an open-model baseline is not routed yet is tried again until
+// waitUntil, then fails saying how to take it by hand.
+//
+// The canary cites the candidate's newest PASS. The store finds a canary that
+// already serves on it before it reads the verdicts again, so a retried
+// activation whose canary landed is done even when a BLOCK or UNKNOWN has
+// superseded that PASS since; the verdict that did is returned, for the
+// activation to say so. Otherwise a superseded PASS starts nothing.
+func startMigrationCanary(ctx context.Context, store ActivationStore, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, endpoint string, waitUntil time.Time, now func() time.Time) (*domain.MigrationQualityVerdict, error) {
 	switcher, ok := store.(MigrationSwitcher)
 	if !ok {
-		return operations.Permanent("optimization_migration_switch_unavailable", errors.New("the staged migration switch is not configured"))
+		return nil, operations.Permanent("optimization_migration_switch_unavailable", errors.New("the staged migration switch is not configured"))
 	}
 	verdicts, err := switcher.MigrationVerdictsForCampaign(ctx, campaign.TenantID, campaign.ID)
 	if err != nil {
-		return operations.Retryable("optimization_migration_verdict_lookup_failed", err)
+		return nil, operations.Retryable("optimization_migration_verdict_lookup_failed", err)
 	}
-	verdictID := ""
-	for _, verdict := range verdicts {
-		if verdict.CandidateRunID == candidate.ID && verdict.RevisionID == candidate.RevisionID && verdict.Verdict == "PASS" {
-			verdictID = verdict.ID
-			break
+	reading := ReadMigrationVerdict(candidate, MigrationVerdicts{Rows: verdicts, Read: true})
+	var pass *domain.MigrationQualityVerdict
+	for index := range verdicts {
+		verdict := &verdicts[index]
+		if verdict.CandidateRunID == candidate.ID && verdict.RevisionID == candidate.RevisionID && verdict.Verdict == releaseguard.QualityPass && (pass == nil || verdict.CreatedAt.After(pass.CreatedAt)) {
+			pass = verdict
 		}
 	}
-	if verdictID == "" {
-		return operations.Permanent("optimization_migration_verdict_missing", errors.New("the candidate has no PASS migration verdict against the closed API"))
+	if pass == nil {
+		return nil, operations.Permanent("optimization_migration_verdict_missing", errors.New("the candidate has no PASS migration verdict against its baseline"))
 	}
-	activated, decision, err := switcher.StartMigrationCanary(ctx, campaign.TenantID, endpoint, verdictID)
+	activated, decision, err := switcher.StartMigrationCanary(ctx, campaign.TenantID, endpoint, pass.ID)
+	if errors.Is(err, domain.ErrMigrationBaselineNotRouted) {
+		hint := fmt.Errorf("%w; when the endpoint serves on its baseline, take the canary step with: infercrane migrate canary %s --verdict %s", err, endpoint, pass.ID)
+		current := time.Now()
+		if now != nil {
+			current = now()
+		}
+		if current.Before(waitUntil) {
+			return nil, operations.Retryable("optimization_migration_baseline_not_routed", hint)
+		}
+		return nil, operations.Permanent("optimization_migration_baseline_not_routed", hint)
+	}
+	if errors.Is(err, domain.ErrMigrationVerdictSuperseded) {
+		superseded := err
+		if !reading.Passed() {
+			superseded = fmt.Errorf("%w: %s %s (%s) supersedes PASS %s", err, reading.Row.Verdict, reading.Row.ID, reading.Row.Code, pass.ID)
+		}
+		return nil, operations.Permanent("optimization_migration_verdict_superseded", superseded)
+	}
 	if errors.Is(err, domain.ErrConflict) {
-		return operations.Permanent("optimization_migration_canary_refused", err)
+		return nil, operations.Permanent("optimization_migration_canary_refused", err)
 	}
 	if err != nil {
-		return operations.Retryable("optimization_migration_canary_failed", err)
+		return nil, operations.Retryable("optimization_migration_canary_failed", err)
 	}
 	if !activated {
-		return operations.Permanent("optimization_migration_canary_refused", fmt.Errorf("endpoint Release Guard decided %s for the canary", decision))
+		return nil, operations.Permanent("optimization_migration_canary_refused", fmt.Errorf("endpoint Release Guard decided %s for the canary", decision))
 	}
-	return nil
+	if !reading.Passed() && reading.Known {
+		// The canary serves on a PASS superseded since it landed.
+		return &reading.Row, nil
+	}
+	return nil, nil
 }
 
 func activationEndpoint(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun) string {
@@ -202,8 +263,16 @@ func activationEndpoint(campaign domain.OptimizationCampaign, candidate domain.O
 	return draft.Name
 }
 
-func activationResult(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, endpoint string) string {
-	encoded, _ := json.Marshal(map[string]any{"campaign_id": campaign.ID, "candidate_id": candidate.ID, "endpoint": endpoint, "deployment": candidate.DeploymentName, "revision_id": candidate.RevisionID, "state": candidate.State, "automatic_promotion": false})
+// activationResult is what an activation reports. supersededBy, for a
+// migration whose canary serves on a PASS superseded since it landed, is the
+// verdict that superseded it: no further step moves traffic on that PASS.
+func activationResult(campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, endpoint string, supersededBy *domain.MigrationQualityVerdict) string {
+	result := map[string]any{"campaign_id": campaign.ID, "candidate_id": candidate.ID, "endpoint": endpoint, "deployment": candidate.DeploymentName, "revision_id": candidate.RevisionID, "state": candidate.State, "automatic_promotion": false}
+	if supersededBy != nil {
+		result["migration_verdict_superseded_by"] = supersededBy.ID
+		result["migration_verdict_superseded"] = fmt.Sprintf("the canary serves on a PASS that %s %s (%s) has superseded since it landed: no step moves more traffic to the new model on it; roll back, or run a new Proof", supersededBy.Verdict, supersededBy.ID, supersededBy.Code)
+	}
+	encoded, _ := json.Marshal(result)
 	return string(encoded)
 }
 
@@ -487,4 +556,24 @@ func executionFailure(err error) error {
 		return operations.Permanent("optimization_authority_unavailable", err)
 	}
 	return operations.Retryable("optimization_step_failed", err)
+}
+
+// activateAgentRollout runs the guarded rollout of an agent run's winner and
+// records its outcome on the candidate: promoted when the watch window
+// passed, rejected when it rolled back.
+func activateAgentRollout(ctx context.Context, store ActivationStore, agent AgentRollout, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun) (string, error) {
+	result, err := agent.Activate(ctx, campaign, candidate)
+	if err != nil {
+		return "", err
+	}
+	to, updates := CandidatePromoted, domain.OptimizationCandidateRun{}
+	if result.Outcome == AgentRolloutRolledBack {
+		to, updates.FailureCode = CandidateRejected, FailureAgentRolloutRolledBack
+	}
+	if _, err = store.TransitionOptimizationCandidate(ctx, campaign.TenantID, campaign.ID, candidate.ID, candidate.State, to, updates); err != nil && !errors.Is(err, domain.ErrConflict) {
+		return "", executionFailure(err)
+	}
+	encoded, _ := json.Marshal(map[string]any{"campaign_id": campaign.ID, "candidate_id": candidate.ID, "endpoint": campaign.TargetEndpoint, "outcome": result.Outcome, "state": to,
+		"plan_id": result.Switch.PlanID, "previous_plan_id": result.Switch.PreviousPlanID, "release_guard": result.Guard.Decision, "promotion": "agent_rollout"})
+	return string(encoded), nil
 }

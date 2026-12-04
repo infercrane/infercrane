@@ -1,6 +1,6 @@
 ---
 title: Migrate from a closed API
-description: Measure your OpenAI, Anthropic, or other closed-API workload as the baseline, compare open models you own on cost, speed, and graded quality, then switch in stages with the closed API as fallback.
+description: Measure your OpenAI, Anthropic, or other closed-API workload, or an open model you already serve, as the baseline; compare open models you own on cost, speed, and graded quality, then switch in stages with the baseline as fallback.
 ---
 
 # Migrate from a closed API
@@ -8,7 +8,8 @@ description: Measure your OpenAI, Anthropic, or other closed-API workload as the
 A migration Proof answers one question with your own traffic: can an open model you run do this
 workload for less, at the same quality? Your current closed API is the baseline. InferCrane measures
 what it costs and how fast it answers, compares open-model setups with it, and switches only in
-stages, with the closed API kept as the fallback.
+stages, with the closed API kept as the fallback. The baseline can also be an open model you already
+serve: see [Migrate from an open model you already serve](#migrate-from-an-open-model-you-already-serve).
 
 ```bash
 OPENAI_API_KEY=... infercrane connect https://api.openai.com/v1 --as support-bot \
@@ -27,6 +28,11 @@ closed API, and InferCrane sends the stored key with each one. Prompts and answe
 gateway; InferCrane records only their timing and token counts. The candidates' GPUs and the graded
 check's requests to the closed API cost money: approve the run's spend cap before it starts.
 </Warning>
+
+On a self-hosted control plane, `connect --token-env` stores the key encrypted. That needs
+`INFERCRANE_CREDENTIAL_ENCRYPTION_KEY` and `INFERCRANE_WORKER_CREDENTIAL_KEY`, each at least 32
+bytes, on the control plane: see
+[keys for stored credentials](/integrations/kubernetes#keys-for-stored-credentials).
 
 ## 1. Measure your current API
 
@@ -71,8 +77,9 @@ rate card, or after `valid_until`, the cost is **unknown**, never zero and never
 
 ## 3. Compare open models with it
 
-A migration run measures open-model setups exactly like any optimization run: every setup is
-replayed on the captured traffic, in turns with the run's control, on the same hardware. The
+A migration run measures open-model setups exactly like any optimization run: every setup runs on
+its own server of the same hardware, in the same time window as the run's control, on the captured
+traffic. The
 setups share one open base model; to compare two open models, run two migrations.
 
 Answer quality is compared with the closed API on a **graded** eval set: each prompt lists the
@@ -92,7 +99,9 @@ answers that count as right, and both the closed API and each setup are scored a
 ```
 
 `exact_match` scores 1 when the answer's words equal an expected answer's, ignoring case and
-punctuation; `token_f1` scores the best word overlap. A migration needs at least 30 graded
+punctuation; `token_f1` scores the best word overlap; `answer_line` scores a
+[task set](/features/semantic-quality#task-sets) by the answer's last `Answer:` line, with one
+expected number or letter from A to D per prompt. A migration needs at least 30 graded
 prompts. Upload the set with `infercrane evaluation set upload` and pass its digest as `--eval-set`.
 
 InferCrane asks the closed API and each setup every prompt with greedy decoding (`--dialect openai`
@@ -105,10 +114,43 @@ compares the two score lists with a paired bootstrap (10,000 resamples, 95% inte
 | BLOCK | The lower bound of the drop is above the margin: the setup is rejected |
 | UNKNOWN | Too few prompts, or the interval straddles the margin: the setup cannot be switched to |
 
+The check asks the closed API every prompt first and then the setup. InferCrane sends the closed
+API 8 prompts at a time and the setup's server 32 at a time, as the answer check asks a
+[task set](/features/semantic-quality#task-sets). Each side's evidence records its own concurrency
+(`items_at_once`). Whether a setup scores the same at 32 at once as one at a time has not been
+tested in the product yet. A check on a task set may run 45 minutes, other checks 30, or until the
+run's approval expires, whichever is first.
+
+Your closed API's rate limit must allow 8 requests at once. A prompt answered with HTTP 429 is sent
+again after the response's `Retry-After`, or after 5, 20, then 60 seconds when it names none, at
+most four times in all. The check waits at most 60 seconds at a time. How a 429 ends:
+
+| What happened | Result |
+|---|---|
+| The closed API still answers 429 after the four tries | The setup ends `failed` with `quality_reference_rate_limited`: raise the key's rate limit, then start a new run |
+| Its `Retry-After` asks for more than 60 seconds | That prompt is not sent again. The setup ends `failed` with `quality_reference_rate_limit_wait`: start a new run once the key's limit has reset |
+| The check has no time left for the wait | The check is tried again later, as after any other failed request |
+
+A closed API that refuses the stored key with HTTP 401 or 403 ends the setup `failed` with
+`quality_reference_credential_refused`: connect the endpoint again with a key it accepts, then start
+a new run. The run's quality step and its report say which of these happened. A current model you
+serve is never ended this way: a 429, 401 or 403 from its own replica is tried again, as before.
+
 A failed request on either side stops the check instead of scoring zero, so a rate-limited closed
 API never makes a setup look better. An answer with no text scores zero. The verdict is signed with
 the control plane's key and binds both sides' evidence digests. Answers are compared in memory and
-never stored.
+never stored. The setup's own evidence row reads `passed` only for a PASS verdict from graded
+evaluator version 3; rows from evaluator version 2 and earlier read `passed` for anything but
+BLOCK, so read the verdict, not that flag. Release Guard reads such an older graded row as unknown
+(`quality_graded_row_before_v3`), and a graded row that is not passed as unknown too
+(`quality_graded_verdict_not_pass`), never as a failed evaluation. An optimized artifact is
+qualified on a graded row only on the setup's PASS verdict. Each graded row in
+`GET /api/v1/deployments/{name}/quality-evidence` names its run: `campaign_id` as signed in the
+verdict that names the row's digest, and `candidate_run_id` as recorded with that verdict, which does
+not sign it. It also names the verdict that decides that setup at the row's revision now
+(`migration_verdict_id`, `migration_verdict`), which can be a later BLOCK or UNKNOWN. Each graded row
+says whether its verdicts were read (`migration_verdict_read`); when they could not be, the other
+fields are absent because they are not known, not because there is no verdict.
 
 To use your own evaluator instead, create the run with `--quality-check customer_evidence`, then
 attach signed results for both sides from the same suite and evaluator: the setup's revision as
@@ -123,6 +165,22 @@ curl -X POST "$INFERCRANE_URL/api/v1/endpoints/support-bot/bindings/primary/qual
 
 Both need paired per-prompt scores (`distribution`) for the bootstrap.
 
+While a setup's check runs, its quality step reads `checking`, or `waiting_for_evidence` while it
+waits for your own signed evaluations. The verdict and the setup's evidence are recorded together.
+From then on the step follows the signed verdicts recorded for the setup's revision, by the rule in
+[Switch in stages](#5-switch-in-stages): `passed` for a PASS that holds, `blocked` for BLOCK, and
+`inconclusive` for UNKNOWN, with words for the verdict's code.
+The report's answer check for each setup, its headline answer quality, and the setup's technique
+result follow the same verdict, and the score alone never decides any of them. An UNKNOWN never
+supports a technique claim. The report reads the verdicts even when the baseline no longer
+resolves. When the verdicts cannot be read, each of these says not known: the verdicts could not be
+read, and the report still loads. A finished run whose winner depends on those verdicts then has the
+outcome `unknown`, never "No setup qualified", until a later read has them. Nothing keeps or sends
+that report as final: the result metrics and the run's notifications wait for a later read, and the
+Proof Report is not assembled (HTTP 503). Graded by InferCrane, the step shows the setup's share of graded
+prompts right; with your own evaluator, its score. The answer check's agreement limits (watch above
+5% different, block above 10%) do not apply to a migration.
+
 ## 4. Read the report
 
 `infercrane optimize report RUN` adds a **Your current API** section:
@@ -135,6 +193,13 @@ Both need paired per-prompt scores (`distribution`) for the bootstrap.
 - **Answer quality**: the signed verdict, both scores, and the interval.
 
 Anything missing stays in the report's `unknown` list with the reason.
+
+The run itself (`GET /api/v1/optimization/campaigns/{id}`, and each run in the list) says what it is
+compared with in `migration.baseline_kind`: `closed_api`, or `deployment` for an
+[open model you already serve](#migrate-from-an-open-model-you-already-serve). The kind is recorded
+when the run is created. A run created before it was recorded reads `unknown`, and so does one
+created by an older control plane during a rolling upgrade; it is not read from the binding the run
+names, which may have changed since.
 
 ## 5. Switch in stages
 
@@ -156,6 +221,67 @@ Approving the run's winner with `infercrane optimize activate` takes the canary 
 The canary interleaves: at 5% it sends one request in every 20 to your deployment, not a first
 run of requests.
 
+Steps land one at a time. When two steps are taken on an endpoint at once, one takes effect and the
+other is refused with 409 Conflict, code `migration_plan_changed`, and changes nothing: read the
+endpoint and decide again. A step whose plan the endpoint already serves, such as the same canary
+twice, is refused with 409 Conflict too. An activation retried after its canary landed finds that
+canary serving and is done.
+
+A client that shows the endpoint before a step is taken, such as a dashboard page, can send the plan
+it showed as `expected_plan_id` on `POST /api/v1/endpoints/{name}/migration` (the endpoint's
+`active_serving_plan_id`). If the endpoint serves another plan by then, the step is refused with
+`migration_plan_changed` and nothing changes. The step holds the endpoint's lock when it stages and
+activates its plan, and refuses there too if the plan changed after it was read.
+
+What the field guarantees is the stage: a page rendered at another stage, such as primary, cannot
+act on a canary. Plans are reused by their content, so the same stage reached again has the same
+plan id: after a rollback and a canary on the same verdict and share, a page rendered on the first
+canary is accepted, since it described the same step. The field does not cover the models'
+readiness. The current model can stop serving after the page rendered, so an abandon from a canary
+can still leave the new model serving alone, as the abandon step describes. The field is optional,
+and sent empty it is refused (422); the CLI does not send it. A control plane older than the field
+refuses it as an unknown field (400).
+
+A PASS holds only while no BLOCK or UNKNOWN for the same setup and revision is recorded at the same
+time or later, for example from your own evaluation attached afterwards. Such a verdict supersedes
+the PASS: a canary or primary step that cites it is refused with `migration_verdict_superseded`,
+naming that verdict, and nothing changes. That reason is on Release Guard's evaluation, in the 409
+body `{"migration": {"activated": false, "evaluation": ...}}`, like any guard refusal; the step's
+own error codes (`migration_plan_changed`, `migration_abandon_would_commit`) come as the 409
+error's `code`. Two verdicts recorded at the same instant cannot be
+ordered, so the PASS does not hold. A PASS recorded after the BLOCK or UNKNOWN holds; cite that one
+(`infercrane migrate verdicts RUN`), since the older PASS stays superseded. A verdict that lands
+between Release Guard's check and the switch is found under the endpoint's lock, and the step is
+refused the same way, as a REJECT recorded after the check's PASS. Verdicts are recorded under that
+lock too, so a step either sees a verdict or lands before it was recorded. `optimize activate`
+cites the newest PASS and ends with `optimization_migration_verdict_superseded` when a verdict
+supersedes it. Retried after its canary landed, it is done, and its result names the verdict that
+superseded the canary's PASS since (`migration_verdict_superseded_by`). Rollback cites no verdict
+and is never refused this way.
+
+Nothing re-examines an endpoint already on a canary or primary when such a verdict arrives later:
+traffic stays where it is, and every further step that rests on that PASS is refused. Roll back, or
+run a new Proof.
+
+The endpoint's read says so. When its active plan cites a PASS (a canary or a primary step),
+`GET /api/v1/endpoints/{name}` adds:
+
+- `active_plan_pass_superseded_by`: `{"verdict_id", "verdict", "code"}` of the verdict that
+  superseded that PASS, by the same rule the switch applies. It is absent while the PASS holds.
+- `active_plan_pass_read`: `true` when the verdicts were read, `false` when they could not be, so
+  "not known" never reads as "holds".
+
+`infercrane endpoint inspect` prints a warning to stderr for either case and leaves its JSON
+unchanged. A plan that cites no verdict, after a rollback or finish or outside a migration, gets
+neither field. A control plane older than these fields omits both, which says nothing either way.
+Through `optimize activate` such a verdict is not recorded once a canary or primary has landed: the
+run's quality step records verdicts only while a setup is validating, and `optimize activate` needs
+the setup qualified. A canary taken by hand (`infercrane migrate canary --verdict`) does not check
+the setup's state. On a closed-API baseline you can take it right after the graded PASS; if that
+setup's validating step is then lost and run again with your own evaluation attached, a second
+verdict is recorded after the canary landed. The fields show that case, and any later path that
+judges a promoted setup again.
+
 A plan that routes between a closed API and an open model never passes the usual same-model check;
 a migration plan cites its signed verdict instead, and only for the endpoint, binding, and revision
 it judged. A weighted plan across two different models exists only as a migration canary. Release
@@ -166,6 +292,87 @@ unavailable at the routing pass); a single failed request is not retried on the 
 
 A migration plan cannot be promoted to another environment: its verdict belongs to this endpoint.
 Run the migration there.
+
+## Migrate from an open model you already serve
+
+The baseline can also be an open model the endpoint serves today, for example a large model you want
+to replace with a smaller one. Name its deployment's binding instead of a closed API's:
+
+```bash
+infercrane migrate capture support-bot --binding current-model --window 24h
+infercrane optimize create Qwen/Qwen3-8B --provider kubernetes --gpu L40S \
+  --migrate-from support-bot/current-model \
+  --workload-fingerprint sha256:TRACE_DIGEST --eval-set sha256:EVAL_DIGEST
+```
+
+Everything above applies, with these differences:
+
+- **The graded check asks your current model on its own server.** InferCrane sends the graded
+  prompts, 32 at a time, to a healthy replica of the baseline deployment's active revision, as a
+  model server, with the credential that replica was started with. That replica also serves your
+  production traffic, so requests to it can slow for the minutes the check runs. The answers are
+  compared in memory and never stored.
+  A run is refused (`migration_baseline_not_serving`) when that deployment has no such replica.
+- **Cost stays unknown.** A rate card prices a closed API's tokens, and a deployment has none, so the
+  report's cost comparison for the current model is **unknown**. The candidates' measured cost is
+  shown as usual.
+- **The switch moves between the two deployments**, with rules of its own, because the current
+  model can stop serving in ways a closed API does not:
+
+  | Step | Plan | Taken when |
+  |---|---|---|
+  | canary | weighted: the new model at most 5%, the current model the rest | the signed PASS verdict for the new model's active revision, while the current model still serves the revision that was judged. It is refused (`migration_canary_baseline_not_routed`) unless the endpoint serves on the current model alone and that model is ready |
+  | primary | primary-fallback: the new model first, the current model as fallback | endpoint Release Guard on the two bindings' requests from the canary |
+  | rollback | the current model alone | the current model is ready; otherwise it is refused (`migration_rollback_baseline_not_ready`) and traffic stays where it is. Start it, or wake it if it scales to zero, then roll back |
+  | finish | the new model alone | after primary, while the new model is ready and still serves the revision the verdict judged. The current model stops being a fallback and rollback ends |
+  | abandon | from a canary: the current model alone if it is ready, otherwise the new model alone. From primary: the current model alone | from a canary, to the new model only on its PASS verdict for the revision it serves, read again before it commits. From primary, abandon never commits to the new model: it rolls back when the current model is ready and is refused otherwise; committing is always `finish`. It is audited like every step |
+
+  The verdict names the revision of the current model that answered. After a new revision there,
+  run a new Proof. `infercrane optimize activate` keeps trying a canary refused because the current
+  model is not routed yet for 30 minutes, then fails with the command that takes it by hand.
+
+  A superseded PASS is refused here as in [Switch in stages](#5-switch-in-stages), and also for the
+  steps that leave the new model serving alone: `finish`, and `abandon` while the current model is
+  down, are refused with `migration_verdict_superseded`, and traffic stays where it is. Rollback,
+  and abandon back to the current model, are never refused for the verdict. With the current model
+  down as well, every step is refused until you act, and the refusal names both models: the new
+  model cannot be left serving alone on a PASS a later verdict replaced. Start the current model
+  and roll back, or run a new Proof for the new model. Your own evaluation
+  cannot be attached for this baseline, so here only another signed verdict for the same run and
+  revision supersedes a PASS.
+- **After the canary is admitted, the 5% holds only while the current model serves.** A weighted
+  plan publishes only the routes that are ready. If the current model goes down after the canary was
+  admitted, the new model serves all of the endpoint's traffic until the current model is back,
+  because failing most requests would be worse.
+- **Two notions of ready.** A switch step needs a model that can take traffic: a healthy server
+  attached to its deployment, or a ready replica of its active revision. A run and its graded check
+  need more: a replica of the active revision that answers requests directly, with an address. A
+  server you attached can serve traffic, but the graded check cannot ask it. So a run can be
+  refused (`migration_baseline_not_serving`) while rollback to the same model is allowed.
+- **When it cannot go forward or back.**
+  - Primary with both models down: nothing serves until one is back. Roll back when the current
+    model is ready again, or finish when the new model is.
+  - A canary with the current model down, and Release Guard refusing primary: rollback is refused
+    while the current model cannot serve. `infercrane migrate abandon ENDPOINT` leaves the new model
+    serving alone on its PASS verdict. Once the current model is ready again, abandon rolls back
+    instead. From primary, abandon is refused while the current model is down
+    (`migration_abandon_would_commit`, 409 Conflict, nothing changes): choose `finish`, or start the
+    current model and roll back.
+  - The current model down, and the new model now on a revision the verdict did not judge: every
+    step is refused, and traffic stays on that revision. A new Proof needs the current model
+    serving, so the exits are: start the current model again and roll back; put the judged revision
+    back on the new model and then finish or abandon; or delete the endpoint.
+- **Retiring the current model is yours.** InferCrane does not scale it down. When the new model has
+  served as primary for as long as you want, run `infercrane migrate finish` and then scale the old
+  deployment down or delete it. Finishing ends the rollback path. Until then you pay for both, and
+  deleting the current model is refused while a migration plan can roll back to it. When its
+  prepaid time ends meanwhile, it keeps running and billing; the cleanup says so in the audit log
+  and raises the `deployment_held` notification.
+<Warning>
+Endpoints served through the InferCrane agent in your own cloud are not covered yet. The control
+plane never reaches a server only an agent reaches, so it cannot ask that baseline the graded
+prompts. A migration naming such a baseline is refused with `migration_baseline_agent_served`.
+</Warning>
 
 ## Next
 

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -25,11 +26,14 @@ import (
 	"github.com/infercrane/infercrane/internal/curatedrecipe"
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/integration"
+	"github.com/infercrane/infercrane/internal/kerneltuning"
+	"github.com/infercrane/infercrane/internal/lab"
 	"github.com/infercrane/infercrane/internal/modelimport"
 	"github.com/infercrane/infercrane/internal/optimizationcapability"
 	"github.com/infercrane/infercrane/internal/performanceprofile"
 	"github.com/infercrane/infercrane/internal/runtimecontract"
 	"github.com/infercrane/infercrane/internal/servingcontract"
+	"github.com/infercrane/infercrane/internal/speculator"
 	"github.com/infercrane/infercrane/internal/support"
 	"github.com/infercrane/infercrane/internal/workloadprofile"
 )
@@ -63,6 +67,9 @@ var objectives = map[string]string{
 	"latency":         "interactive",
 	"throughput":      "throughput",
 	"cost-efficiency": "throughput",
+	// A useful-output goal counts only requests within the first-token limit,
+	// so it plans like an interactive one.
+	lab.ObjectiveUsefulOutput: "interactive",
 }
 
 // Request is the provider-neutral optimization intent. SLO and cost fields are
@@ -93,7 +100,18 @@ type Request struct {
 	MaxCandidates         int      `json:"max_candidates"`
 	Search                string   `json:"search,omitempty"`
 	ModelFeatures         []string `json:"model_features,omitempty"`
-	ModelConfigDigest     string   `json:"model_config_digest,omitempty"`
+	// Prior, when set, lets the results store's measured cells order the
+	// diagnosis's choices and add up to two it missed (diagnosis_prior.go).
+	// It is bound by the server per call and is not part of the input.
+	Prior             PriorFunc `json:"-"`
+	ModelConfigDigest string    `json:"model_config_digest,omitempty"`
+	// ModelTokenizers is the tokenizer digest (modelcheck's TokenizerDigest)
+	// of each model a setup serves, keyed "ID@REVISION", recorded by the
+	// control plane when the proposal names more than one model. A divergence
+	// between two models is read only when both digests are recorded and
+	// equal (qualitycheck.ErrDifferentTokenizers); the planner never reads
+	// the network.
+	ModelTokenizers map[string]string `json:"model_tokenizers,omitempty"`
 	// MaxModelLen bounds the context of untuned baselines for models outside
 	// the reviewed catalog, so the runtime does not reserve KV cache for a
 	// longer context than the GPU was sized for. Reviewed profiles keep their
@@ -105,6 +123,13 @@ type Request struct {
 	// ModelAdapters is the LoRA adapter every candidate serves on the model,
 	// pinned by commit or manifest digest.
 	ModelAdapters []domain.ModelAdapter `json:"model_adapters,omitempty"`
+	// SpeculativeDrafts names drafts for exactly this model and commit: at
+	// most one trained on the customer's own traffic in their own account and
+	// one published. With a diagnosis, each becomes a setup measured against
+	// the starting setup, beside the model's own prediction head and no
+	// speculation. The records are content-free; the files stay where the
+	// customer put them.
+	SpeculativeDrafts []speculator.Draft `json:"speculative_drafts,omitempty"`
 	// QualityCheck chooses who decides whether a candidate's answers are still
 	// good enough. QualityCheckBuiltin (the default) runs InferCrane's
 	// built-in answer check against the campaign control; QualityCheckCustomer
@@ -119,26 +144,38 @@ type Request struct {
 	// by what the diagnosis says is most likely to help. The control API
 	// reads it server-side; it is bound by the input digest.
 	Diagnosis *Diagnosis `json:"diagnosis,omitempty"`
-	// Migration makes the campaign a migration Proof: the closed API behind
-	// an external binding of an existing endpoint is the baseline the
-	// candidates are compared with on cost, speed, and quality. The closed
-	// API is never a candidate, so lineage still binds the candidates to one
-	// open base model.
+	// StartingSetup is what the diagnosed endpoint runs now. The control API
+	// reads it with the diagnosis; it is bound by the input digest, and the
+	// plan starts from it when it can.
+	StartingSetup *StartingSetup `json:"starting_setup,omitempty"`
+	// KernelConfigs is a tuned kernel set for this GPU and engine
+	// (internal/kerneltuning). The proposal adds the starting setup with it
+	// as one candidate (TechniqueTunedKernels).
+	KernelConfigs *domain.KernelConfigSet `json:"kernel_configs,omitempty"`
+	// Migration makes the campaign a migration Proof: a binding of an
+	// existing endpoint is the baseline the candidates are compared with on
+	// cost, speed, and quality. It is a closed API behind an external binding,
+	// or a deployment the customer already serves. The baseline is never a
+	// candidate, so lineage still binds the candidates to one open base
+	// model.
 	Migration *MigrationBaseline `json:"migration,omitempty"`
 }
 
-// MigrationBaseline names the closed API a migration campaign replaces.
+// MigrationBaseline names the binding a migration campaign is measured
+// against: a closed API or a deployment already served.
 type MigrationBaseline struct {
-	// Endpoint is the customer's endpoint; Binding names its external
-	// binding to the closed API.
+	// Endpoint is the customer's endpoint; Binding names the baseline's
+	// binding: an external binding to a closed API, or a deployment binding
+	// other than the candidate's.
 	Endpoint string `json:"endpoint"`
 	Binding  string `json:"binding"`
-	// Dialect is how the closed API reads a chat request:
-	// MigrationDialectOpenAI or MigrationDialectOpenAICompatible.
+	// Dialect is how a closed-API baseline reads a chat request:
+	// MigrationDialectOpenAI or MigrationDialectOpenAICompatible. A
+	// deployment baseline is asked as a model server.
 	Dialect string `json:"dialect"`
 	// MaxQualityRegressionPercent is the largest drop in graded quality, at
 	// the upper bound of the paired-bootstrap interval, a candidate may show
-	// against the closed API and still pass.
+	// against the baseline and still pass.
 	MaxQualityRegressionPercent float64 `json:"max_quality_regression_percent"`
 }
 
@@ -216,6 +253,10 @@ type DeploymentDraft struct {
 		// omitted when empty so existing candidate identities do not change.
 		Env      map[string]string        `json:"env,omitempty" yaml:"env,omitempty"`
 		Workload runtimecontract.Workload `json:"workload,omitzero" yaml:"workload,omitempty"`
+		// KernelConfigs is the engine's own kernels tuned for this GPU and
+		// workload (internal/kerneltuning). It is omitted when empty so
+		// existing candidate identities do not change.
+		KernelConfigs *domain.KernelConfigSet `json:"kernel_configs,omitempty" yaml:"kernel_configs,omitempty"`
 	} `json:"runtime" yaml:"runtime"`
 	Compute struct {
 		Mode string `json:"mode" yaml:"mode"`
@@ -263,14 +304,17 @@ type ModeledEvidence struct {
 // checkpoint considered by the planner. It is not measured evidence and does
 // not become qualified merely because the publisher marks it ready to deploy.
 type ArtifactSeed struct {
-	CatalogID                string   `json:"catalog_id"`
-	Publisher                string   `json:"publisher"`
-	Tool                     string   `json:"tool"`
-	ToolVersion              string   `json:"tool_version"`
-	Algorithm                string   `json:"algorithm"`
-	Format                   string   `json:"format"`
-	BaseRepository           string   `json:"base_repository"`
-	BaseRevision             string   `json:"base_revision,omitempty"`
+	CatalogID      string `json:"catalog_id"`
+	Publisher      string `json:"publisher"`
+	Tool           string `json:"tool"`
+	ToolVersion    string `json:"tool_version"`
+	Algorithm      string `json:"algorithm"`
+	Format         string `json:"format"`
+	BaseRepository string `json:"base_repository"`
+	BaseRevision   string `json:"base_revision,omitempty"`
+	// BaseScreeningRevision is the base revision the catalog screened a
+	// publisher-declared build against (the base head when it was reviewed).
+	BaseScreeningRevision    string   `json:"base_screening_revision,omitempty"`
 	LineageState             string   `json:"lineage_state"`
 	OutputRepository         string   `json:"output_repository"`
 	OutputRevision           string   `json:"output_revision"`
@@ -298,6 +342,9 @@ type Candidate struct {
 	Limitations           []string         `json:"limitations"`
 	ModeledEvidence       *ModeledEvidence `json:"modeled_evidence,omitempty"`
 	ArtifactSeed          *ArtifactSeed    `json:"artifact_seed,omitempty"`
+	// Technique names the technique-contract technique that made this
+	// setup, its version, and the artifact it serves (technique_path.go).
+	Technique *CandidateTechnique `json:"technique,omitempty"`
 	// Reason is set on every candidate of a diagnosis-ordered proposal.
 	Reason     *CandidateReason `json:"reason,omitempty"`
 	Deployment DeploymentDraft  `json:"deployment"`
@@ -324,9 +371,12 @@ type Proposal struct {
 	StartingPoint      *StartingPoint `json:"starting_point,omitempty"`
 	PostDeployWorkflow []string       `json:"post_deploy_workflow,omitempty"`
 	// Diagnosis is present when the input carried a diagnosis.
-	Diagnosis         *DiagnosisPlan `json:"diagnosis,omitempty"`
-	Mutation          string         `json:"mutation"`
-	SelectionBoundary string         `json:"selection_boundary"`
+	Diagnosis *DiagnosisPlan `json:"diagnosis,omitempty"`
+	// Upgrade is present on an upgrade Proof: what the second setup changes
+	// from the current one, the engine release or the model (UpgradeSetups).
+	Upgrade           *Upgrade `json:"upgrade,omitempty"`
+	Mutation          string   `json:"mutation"`
+	SelectionBoundary string   `json:"selection_boundary"`
 }
 
 // Source creates candidate configurations. It may estimate or discover, but
@@ -343,6 +393,9 @@ func ValidateProposal(proposal Proposal) error {
 	}
 	request := normalizeRequest(proposal.Input)
 	if err := validateRequest(request); err != nil {
+		return err
+	}
+	if err := startingSetupSource(request, proposal.AlgorithmVersion == UpgradeAlgorithmVersion); err != nil {
 		return err
 	}
 	encoded, err := json.Marshal(request)
@@ -377,6 +430,11 @@ func ValidateProposal(proposal Proposal) error {
 		if candidate.EvidenceState == EvidenceModeled && candidate.ModeledEvidence == nil {
 			return errors.New("modeled candidate requires modeled evidence provenance")
 		}
+		if candidate.Technique != nil {
+			if err := validateCandidateTechnique(*candidate.Technique); err != nil {
+				return err
+			}
+		}
 		if candidate.ArtifactSeed != nil {
 			if err := validateArtifactSeed(*candidate.ArtifactSeed); err != nil {
 				return err
@@ -387,6 +445,9 @@ func ValidateProposal(proposal Proposal) error {
 		}
 		if err := support.ValidateRuntimeEnv(candidate.Deployment.Runtime.Engine, candidate.Deployment.Runtime.Version, candidate.Deployment.Resources.GPU, candidate.Deployment.Runtime.Workload, candidate.Deployment.Runtime.Env); err != nil {
 			return fmt.Errorf("proposal candidate runtime env: %w", err)
+		}
+		if err := kerneltuning.ValidateForDeployment(candidate.Deployment.Runtime.KernelConfigs, candidate.Deployment.Runtime.Engine, candidate.Deployment.Runtime.Version, candidate.Deployment.Resources.GPU, candidate.Deployment.Runtime.Workload.Empty()); err != nil {
+			return fmt.Errorf("proposal candidate kernel configs: %w", err)
 		}
 		if candidate.Reason != nil {
 			if err := validateCandidateReason(*candidate.Reason); err != nil {
@@ -406,8 +467,12 @@ func ValidateProposal(proposal Proposal) error {
 			return errors.New("proposal starting point is incomplete or does not reference a candidate")
 		}
 	}
+	if err := validateUpgrade(proposal); err != nil {
+		return err
+	}
 	// A campaign measures every candidate against one control, so the
-	// candidates must serve one base model or artifacts built from it.
+	// candidates must serve one base model or artifacts built from it, or,
+	// in an upgrade Proof, the model that replaces it.
 	if _, err := ProposalLineage(proposal); err != nil {
 		return err
 	}
@@ -431,6 +496,12 @@ func (s CatalogSource) Propose(_ context.Context, request Request) (Proposal, er
 	if err := validateRequest(request); err != nil {
 		return Proposal{}, err
 	}
+	if err := startingSetupSource(request, false); err != nil {
+		return Proposal{}, err
+	}
+	if err := ValidateMeasurable(request); err != nil {
+		return Proposal{}, err
+	}
 	input, err := json.Marshal(request)
 	if err != nil {
 		return Proposal{}, err
@@ -438,20 +509,31 @@ func (s CatalogSource) Propose(_ context.Context, request Request) (Proposal, er
 	sum := sha256.Sum256(input)
 	proposal := Proposal{SchemaVersion: SchemaVersion, AlgorithmVersion: AlgorithmVersion, Input: request, InputDigest: hex.EncodeToString(sum[:]), Mutation: "none", SelectionBoundary: "configuration candidates only; benchmark, quality, cost, and Release Guard evidence are required before qualification"}
 	applyWorkloadBoundary(&proposal)
+	applyObjectiveMetric(&proposal)
+	proposal.Warnings = append(proposal.Warnings, prerequisiteWarnings(s.Integrations, request)...)
 	if request.Diagnosis != nil {
 		// Plan every candidate first so the diagnosis ranks the whole set
 		// before the requested bound cuts it.
 		proposal.Input.MaxCandidates = maxProposalCandidates
 	}
 	proposal, err = s.proposeReviewed(proposal)
-	if err == nil && request.Search == SearchRecipes {
+	if err == nil && searchesSetups(request) {
 		proposal, err = s.expandRecipeSearch(proposal)
 	}
-	if err != nil || request.Diagnosis == nil {
+	if err != nil {
 		return proposal, err
 	}
-	proposal.Input = request
-	return applyDiagnosis(proposal)
+	if request.Diagnosis != nil {
+		proposal.Input = request
+		if proposal, err = applyDiagnosis(proposal); err != nil {
+			return proposal, err
+		}
+	}
+	if proposal, err = applyUnruledTechniques(proposal); err != nil {
+		return proposal, err
+	}
+	proposal.Warnings = append(proposal.Warnings, undeployableWarnings(s.Integrations, proposal.Candidates)...)
+	return proposal, nil
 }
 
 const (
@@ -471,7 +553,7 @@ func (s CatalogSource) proposeReviewed(proposal Proposal) (Proposal, error) {
 	if !ok {
 		return s.proposeGeneric(proposal)
 	}
-	compatibility := matchingCompatibility(s.Integrations.Compatibility, request)
+	compatibility := matchingCompatibility(s.Integrations, request)
 	if len(compatibility) == 0 {
 		proposal.Missing = []string{"qualified_provider_runtime_compatibility"}
 		return proposal, nil
@@ -510,8 +592,14 @@ func (s CatalogSource) proposeReviewed(proposal Proposal) (Proposal, error) {
 		if qualificationRank(a.CompatibilityState) != qualificationRank(b.CompatibilityState) {
 			return qualificationRank(a.CompatibilityState) < qualificationRank(b.CompatibilityState)
 		}
+		if adapterRank(a, request) != adapterRank(b, request) {
+			return adapterRank(a, request) < adapterRank(b, request)
+		}
 		if artifactRank(a) != artifactRank(b) {
 			return artifactRank(a) < artifactRank(b)
+		}
+		if a.Deployment.Provider.Adapter != b.Deployment.Provider.Adapter {
+			return a.Deployment.Provider.Adapter < b.Deployment.Provider.Adapter
 		}
 		return a.ID < b.ID
 	})
@@ -576,6 +664,7 @@ func normalizeRequest(request Request) Request {
 	request.WorkloadFingerprint = strings.TrimSpace(request.WorkloadFingerprint)
 	request.QualityCheck = strings.ToLower(strings.TrimSpace(request.QualityCheck))
 	request.QualityEvalSet = strings.ToLower(strings.TrimSpace(request.QualityEvalSet))
+	request.SpeculativeDrafts = normalizeDrafts(request.SpeculativeDrafts)
 	if request.Diagnosis != nil {
 		diagnosis := normalizeDiagnosis(*request.Diagnosis)
 		request.Diagnosis = &diagnosis
@@ -644,14 +733,23 @@ func validateRequest(request Request) error {
 	if len(request.ModelSecretReferenceID) > 255 {
 		return errors.New("model_secret_reference_id must not exceed 255 characters")
 	}
+	if err := validateKernelConfigs(request); err != nil {
+		return err
+	}
 	if err := modelimport.ValidateDeployment(request.ModelIdentity, request.ModelRevision, "", "elastic", request.ModelAdapters, nil); err != nil {
 		return err
 	}
 	if err := validateSearch(request); err != nil {
 		return err
 	}
+	if err := validateModelTokenizers(request.ModelTokenizers); err != nil {
+		return err
+	}
+	if err := validateDrafts(request); err != nil {
+		return err
+	}
 	if _, ok := objectives[request.Objective]; !ok {
-		return errors.New("objective must be interactive, latency, throughput, or cost-efficiency")
+		return errors.New("objective must be interactive, latency, throughput, cost-efficiency, or useful-output")
 	}
 	if _, err := performanceprofile.Get(request.WorkloadProfile); err != nil {
 		return err
@@ -733,6 +831,12 @@ func validateRequest(request Request) error {
 			return err
 		}
 	}
+	if request.StartingSetup != nil {
+		// Where it may come from depends on the proposal (startingSetupSource).
+		if err := validateStartingSetup(*request.StartingSetup); err != nil {
+			return err
+		}
+	}
 	if request.Migration != nil {
 		if err := validateMigration(request); err != nil {
 			return err
@@ -788,7 +892,7 @@ func (s CatalogSource) proposeGeneric(proposal Proposal) (Proposal, error) {
 	if entry, found := findRecipe(s.Recipes, model); found {
 		model = entry.Model
 	}
-	compatibility := matchingCompatibility(s.Integrations.Compatibility, request)
+	compatibility := matchingCompatibility(s.Integrations, request)
 	if len(compatibility) == 0 {
 		proposal.Missing = []string{"qualified_provider_runtime_compatibility"}
 		return proposal, nil
@@ -813,8 +917,14 @@ func (s CatalogSource) proposeGeneric(proposal Proposal) (Proposal, error) {
 		if qualificationRank(proposal.Candidates[i].CompatibilityState) != qualificationRank(proposal.Candidates[j].CompatibilityState) {
 			return qualificationRank(proposal.Candidates[i].CompatibilityState) < qualificationRank(proposal.Candidates[j].CompatibilityState)
 		}
+		if adapterRank(proposal.Candidates[i], request) != adapterRank(proposal.Candidates[j], request) {
+			return adapterRank(proposal.Candidates[i], request) < adapterRank(proposal.Candidates[j], request)
+		}
 		if artifactRank(proposal.Candidates[i]) != artifactRank(proposal.Candidates[j]) {
 			return artifactRank(proposal.Candidates[i]) < artifactRank(proposal.Candidates[j])
+		}
+		if proposal.Candidates[i].Deployment.Provider.Adapter != proposal.Candidates[j].Deployment.Provider.Adapter {
+			return proposal.Candidates[i].Deployment.Provider.Adapter < proposal.Candidates[j].Deployment.Provider.Adapter
 		}
 		return proposal.Candidates[i].ID < proposal.Candidates[j].ID
 	})
@@ -906,7 +1016,7 @@ func (s CatalogSource) expandCheckpointCandidates(baselines []Candidate, request
 			revision = entry.Revision
 		}
 	}
-	for _, compatible := range matchingCompatibility(s.Integrations.Compatibility, request) {
+	for _, compatible := range matchingCompatibility(s.Integrations, request) {
 		if compatible.Runtime != "vllm" && compatible.Runtime != "sglang" {
 			continue
 		}
@@ -955,7 +1065,7 @@ func checkpointCandidate(baseline Candidate, entry checkpointcatalog.Entry, publ
 	artifact := ArtifactSeed{
 		CatalogID: entry.ID, Publisher: publisher, Tool: quantization.Tool,
 		ToolVersion: quantization.ToolVersion, Algorithm: quantization.Scheme, Format: entry.Artifact.Format,
-		BaseRepository: entry.Base.Repository, BaseRevision: entry.Base.DeclaredRevision,
+		BaseRepository: entry.Base.Repository, BaseRevision: entry.Base.DeclaredRevision, BaseScreeningRevision: entry.Base.ScreeningRevision,
 		LineageState: entry.Base.Lineage, OutputRepository: entry.Repository,
 		OutputRevision: entry.Revision, ManifestDigest: entry.Artifact.ManifestDigest,
 		ModelCardDigest: entry.Artifact.ModelCardDigest, LicenseSPDX: entry.License.SPDX,
@@ -1019,6 +1129,9 @@ func validateArtifactSeed(seed ArtifactSeed) error {
 	if seed.LineageState == LineageExact && !immutableModelRevision(seed.BaseRevision) {
 		return errors.New("publisher artifact exact lineage requires an immutable base revision")
 	}
+	if seed.BaseScreeningRevision != "" && !immutableModelRevision(seed.BaseScreeningRevision) {
+		return errors.New("publisher artifact screening revision must be immutable")
+	}
 	if !immutableModelRevision(seed.OutputRevision) || !sha256Digest(seed.ManifestDigest) || !sha256Digest(seed.ModelCardDigest) || seed.LicenseDigest != "" && !sha256Digest(seed.LicenseDigest) {
 		return errors.New("publisher artifact candidate requires immutable output and manifest identity")
 	}
@@ -1040,6 +1153,41 @@ func applyWorkloadBoundary(proposal *Proposal) {
 	}
 	proposal.Warnings = append(proposal.Warnings, "The public workload prior is day-zero screening evidence. Replace it with representative customer replay before qualification or promotion.")
 	proposal.SelectionBoundary += "; public workload priors cannot qualify or promote a production candidate"
+}
+
+// applyObjectiveMetric warns when the objective ranks on another metric than
+// its usual one, so the substitution is visible before anything is measured.
+func applyObjectiveMetric(proposal *Proposal) {
+	metric, ok := lab.ObjectiveMetric(proposal.Input.Objective, proposal.Input.WorkloadProfile)
+	if !ok || metric.Note == "" {
+		return
+	}
+	proposal.Warnings = append(proposal.Warnings, fmt.Sprintf("Objective %s ranks setups on %s on the %s profile: %s.", proposal.Input.Objective, metric.Label, proposal.Input.WorkloadProfile, metric.Note))
+}
+
+// ValidateMeasurable rejects a limit the request's workload profile can never
+// measure. A non-streaming (buffered) run receives each answer whole, so it
+// measures neither time to first token nor time per output token, and a TTFT
+// or TPOT limit would reject every setup only after the run spent its whole
+// measurement time. It is checked when a proposal is made and when a run is
+// created, not when a stored run is ranked.
+func ValidateMeasurable(request Request) error {
+	request = normalizeRequest(request)
+	profile, err := performanceprofile.Get(request.WorkloadProfile)
+	if err != nil || profile.Streaming {
+		return nil
+	}
+	var limits []string
+	if request.MaxTTFTP95MS != nil {
+		limits = append(limits, "max_ttft_p95_ms")
+	}
+	if request.MaxTPOTP95MS != nil {
+		limits = append(limits, "max_tpot_p95_ms")
+	}
+	if len(limits) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s cannot be measured on the %s profile: it receives each answer whole, so no run measures time to first token or time per output token and every setup would miss the limit; use a streaming profile such as interactive, or drop the limit (latency objectives on %s rank on p95 request latency)", strings.Join(limits, " and "), profile.Name, profile.Name)
 }
 
 func requireCustomerReplay(request Request, required, limitations []string) ([]string, []string) {
@@ -1101,11 +1249,7 @@ func buildGenericCandidate(model, revision string, compatible integration.Runtim
 func genericRuntimeArgs(compatible integration.RuntimeCompatibility, request Request) []string {
 	args := []string{}
 	sglang := compatible.Runtime == "sglang"
-	if request.MaxModelLen > 0 {
-		flag := "--max-model-len"
-		if sglang {
-			flag = "--context-length"
-		}
+	if flag := optimizationcapability.ContextLengthFlag(compatible.Runtime); request.MaxModelLen > 0 && flag != "" {
 		args = append(args, flag, strconv.Itoa(request.MaxModelLen))
 	}
 	if request.GPUCount > 1 && compatible.Adapter != "kubernetes-dynamo" {
@@ -1118,7 +1262,22 @@ func genericRuntimeArgs(compatible integration.RuntimeCompatibility, request Req
 	return args
 }
 
-func matchingCompatibility(entries []integration.RuntimeCompatibility, request Request) []integration.RuntimeCompatibility {
+// matchingCompatibility returns the entries a proposal may use: the request's
+// provider and runtimes, a qualified state (simulated only when asked), for an
+// entry narrowed to one qualified tuple the request's GPU and the runtime's
+// pinned version, an adapter whose prerequisite is known to be there
+// (prerequisiteKnown), and for an agent's endpoint an adapter whose setups are
+// plain servers (agentEndpoint). One entry per runtime, adapter, and mode
+// remains.
+func matchingCompatibility(integrations integration.Snapshot, request Request) []integration.RuntimeCompatibility {
+	offered, _ := filterCompatibility(integrations, request)
+	return offered
+}
+
+// filterCompatibility also returns the entries that matched the request but
+// were withheld: their adapter's prerequisite is not known to be there, or the
+// plan is for an agent's endpoint and their setups are not plain servers.
+func filterCompatibility(integrations integration.Snapshot, request Request) (offered, withheld []integration.RuntimeCompatibility) {
 	allowedRuntime := func(value string) bool {
 		if len(request.Runtimes) == 0 {
 			return true
@@ -1131,7 +1290,7 @@ func matchingCompatibility(entries []integration.RuntimeCompatibility, request R
 		return false
 	}
 	var out []integration.RuntimeCompatibility
-	for _, entry := range entries {
+	for _, entry := range integrations.Compatibility {
 		if request.Provider != entry.Cloud && request.Provider != entry.Adapter || !allowedRuntime(entry.Runtime) {
 			continue
 		}
@@ -1141,9 +1300,123 @@ func matchingCompatibility(entries []integration.RuntimeCompatibility, request R
 		if entry.State != integration.QualificationLocal && entry.State != integration.QualificationReal && !(request.IncludeSimulated && entry.State == integration.QualificationSimulated) {
 			continue
 		}
+		if !entry.Applies(request.GPU, runtimeVersion(integrations.Runtimes, entry.Runtime)) {
+			continue
+		}
+		if !prerequisiteKnown(integrations.Providers, entry, request) || agentEndpoint(request) && !plainServerAdapter(integrations.Providers, entry.Adapter) {
+			withheld = append(withheld, entry)
+			continue
+		}
 		out = append(out, entry)
 	}
-	return out
+	return integration.Strongest(out), withheld
+}
+
+// prerequisiteKnown reports whether a setup on the entry's adapter can be
+// offered. An adapter that needs software beside its cloud, such as
+// kubernetes-dynamo with NVIDIA Dynamo, is offered only when the request names
+// the adapter, or the control plane is configured to run the entry's runtime
+// through that software. Asking for the cloud says nothing about what else
+// runs in it. The CLI plans from the catalog alone, which configures nothing.
+func prerequisiteKnown(providers []integration.ProviderProfile, entry integration.RuntimeCompatibility, request Request) bool {
+	if request.Provider == entry.Adapter || request.ProviderAdapter == entry.Adapter {
+		return true
+	}
+	return providerProfile(providers, entry.Adapter).PrerequisiteConfigured(entry.Runtime)
+}
+
+// agentEndpoint reports whether the plan is for an endpoint an InferCrane
+// agent serves: the control API recorded its starting setup as declared for
+// that endpoint. The agent measures every setup there and starts plain servers
+// only, so a setup it would start as something else is never offered.
+func agentEndpoint(request Request) bool {
+	return request.StartingSetup != nil && request.StartingSetup.Endpoint != ""
+}
+
+// plainServerAdapter reports, from the adapter's provider profile, whether a
+// setup on it is a plain server. An adapter without a profile is not known to
+// be one.
+func plainServerAdapter(providers []integration.ProviderProfile, adapter string) bool {
+	for _, profile := range providers {
+		if profile.Adapter == adapter {
+			return profile.PlainServer()
+		}
+	}
+	return false
+}
+
+// prerequisiteWarnings says, once per adapter, which setups the planner left
+// out and why: their adapter's prerequisite is not known to be there, and how
+// to plan them (a control plane that knows its own configuration names the
+// settings; the catalog can only say to name the adapter), or, for an agent's
+// endpoint, they are not plain servers.
+func prerequisiteWarnings(integrations integration.Snapshot, request Request) []string {
+	_, withheld := filterCompatibility(integrations, request)
+	runtimes := map[string][]string{}
+	for _, entry := range withheld {
+		if !slices.Contains(runtimes[entry.Adapter], entry.Runtime) {
+			runtimes[entry.Adapter] = append(runtimes[entry.Adapter], entry.Runtime)
+		}
+	}
+	warnings := []string{}
+	for _, adapter := range slices.Sorted(maps.Keys(runtimes)) {
+		profile := providerProfile(integrations.Providers, adapter)
+		slices.Sort(runtimes[adapter])
+		if agentEndpoint(request) {
+			warnings = append(warnings, fmt.Sprintf("Setups on %s (%s) were left out: the endpoint's InferCrane agent starts plain servers only, and they need %s.", adapter, strings.Join(runtimes[adapter], ", "), profile.Prerequisite.Name))
+			continue
+		}
+		leftOut := fmt.Sprintf("Setups on %s (%s) were left out: they need %s", adapter, strings.Join(runtimes[adapter], ", "), profile.Prerequisite.Name)
+		if gap := profile.PrerequisiteGap(runtimes[adapter]...); gap != "" {
+			warnings = append(warnings, fmt.Sprintf("%s, and %s.", leftOut, gap))
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("%s, and InferCrane does not know it runs there. Name provider %s if it does.", leftOut, adapter))
+	}
+	return warnings
+}
+
+// undeployableWarnings says, once per adapter, which proposed setups this
+// control plane cannot deploy because it is known not to run their runtime
+// through the adapter's prerequisite, and which settings would let it. Such a
+// setup is still proposed when the request names its adapter: the operator
+// may be about to set them. Planning from the catalog alone, which cannot
+// know, says nothing.
+func undeployableWarnings(integrations integration.Snapshot, candidates []Candidate) []string {
+	runtimes := map[string][]string{}
+	for _, candidate := range candidates {
+		adapter, runtime := candidate.Deployment.Provider.Adapter, candidate.Deployment.Runtime.Engine
+		if !slices.Contains(runtimes[adapter], runtime) {
+			runtimes[adapter] = append(runtimes[adapter], runtime)
+		}
+	}
+	warnings := []string{}
+	for _, adapter := range slices.Sorted(maps.Keys(runtimes)) {
+		profile := providerProfile(integrations.Providers, adapter)
+		var missing []string
+		for _, runtime := range runtimes[adapter] {
+			if profile.PrerequisiteMissing(runtime) {
+				missing = append(missing, runtime)
+			}
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		slices.Sort(missing)
+		warnings = append(warnings, fmt.Sprintf("Setups on %s (%s) will fail to deploy: %s.", adapter, strings.Join(missing, ", "), profile.PrerequisiteGap(missing...)))
+	}
+	return warnings
+}
+
+// providerProfile is the adapter's profile, or the zero profile, which needs
+// nothing beside its cloud, for an adapter the snapshot does not list.
+func providerProfile(providers []integration.ProviderProfile, adapter string) integration.ProviderProfile {
+	for _, profile := range providers {
+		if profile.Adapter == adapter {
+			return profile
+		}
+	}
+	return integration.ProviderProfile{}
 }
 
 func matchingProfiles(entries []curatedrecipe.ServingProfile, request Request) []curatedrecipe.ServingProfile {
@@ -1304,6 +1577,27 @@ func contains(values []string, value string) bool {
 	return false
 }
 
+// adapterRank puts a candidate on the adapter the request names ahead of
+// candidates on another adapter of the same cloud. A provider such as
+// "kubernetes" names both a cloud and its plain adapter, and the catalog also
+// offers that cloud through the Dynamo serving graph. With equal evidence the
+// order between the two used to fall to their content hashes, which change
+// with the workload profile. The first candidate is the starting setup a
+// diagnosis plans from, so the profile decided whether engine-flag techniques
+// became setups or were all refused for a serving graph nobody asked for.
+//
+// A provider that names only a cloud, such as "runpod", names no adapter. Its
+// adapters are then taken in name order after the artifact rank, so the
+// starting setup is still the same for every profile. Neither rule reads what
+// a diagnosed endpoint actually runs: the request says which kind of server
+// the plan starts from.
+func adapterRank(candidate Candidate, request Request) int {
+	if candidate.Deployment.Provider.Adapter == request.Provider {
+		return 0
+	}
+	return 1
+}
+
 func qualificationRank(state string) int {
 	switch state {
 	case string(integration.QualificationReal):
@@ -1332,4 +1626,33 @@ func safeName(value string) string {
 		}
 	}
 	return strings.Trim(strings.TrimSpace(b.String()), "-")
+}
+
+// maxModelTokenizers bounds model_tokenizers: the starting setup's model and
+// the published checkpoints a proposal may add.
+const maxModelTokenizers = 16
+
+var tokenizerDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
+// validateModelTokenizers checks each entry names one model at one revision
+// and carries a sha256 tokenizer digest.
+func validateModelTokenizers(tokenizers map[string]string) error {
+	if len(tokenizers) > maxModelTokenizers {
+		return fmt.Errorf("model_tokenizers names at most %d models", maxModelTokenizers)
+	}
+	for key, digest := range tokenizers {
+		model, revision, found := strings.Cut(key, "@")
+		if !found || model == "" || revision == "" || len(key) > 512 {
+			return fmt.Errorf("model_tokenizers key %q must be MODEL@REVISION", key)
+		}
+		if !tokenizerDigestPattern.MatchString(digest) {
+			return fmt.Errorf("model_tokenizers %q must be a sha256 digest", key)
+		}
+	}
+	return nil
+}
+
+// TokenizerKey is a model's key in model_tokenizers.
+func TokenizerKey(model, revision string) string {
+	return model + "@" + revision
 }

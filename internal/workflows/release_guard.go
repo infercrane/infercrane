@@ -8,6 +8,7 @@ import (
 
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/operations"
+	"github.com/infercrane/infercrane/internal/pricewithheld"
 )
 
 const ReleaseGuardEvaluateKind = "release-guard.evaluate"
@@ -17,7 +18,10 @@ type ReleaseGuardStore interface {
 	Audit(context.Context, domain.AuditEvent) error
 }
 
-func ReleaseGuardHandlers(store ReleaseGuardStore) map[string]operations.Handler {
+// ReleaseGuardHandlers evaluate a deployment's Release Guard. On a control
+// plane that sells managed compute (managed), the stored result leaves out
+// InferCrane's rate (pricewithheld.GuardEvaluation).
+func ReleaseGuardHandlers(store ReleaseGuardStore, managed bool) map[string]operations.Handler {
 	return map[string]operations.Handler{ReleaseGuardEvaluateKind: func(ctx context.Context, operation domain.Operation) (string, error) {
 		request, err := decodeRollout(operation)
 		if err != nil {
@@ -31,7 +35,8 @@ func ReleaseGuardHandlers(store ReleaseGuardStore) map[string]operations.Handler
 			return "", operations.Retryable("release_guard_evaluation_failed", err)
 		}
 		_ = store.Audit(context.WithoutCancel(ctx), domain.AuditEvent{TenantID: request.TenantID, Actor: request.Actor, Action: "release_guard.evaluate", ResourceType: "deployment", ResourceName: request.Name, Outcome: evaluation.Decision, Payload: operation.RequestJSON})
-		result, _ := json.Marshal(map[string]any{"evaluation_id": evaluation.ID, "decision": evaluation.Decision, "reasons": json.RawMessage(evaluation.ReasonCodesJSON), "metrics": json.RawMessage(evaluation.MetricsJSON), "policy": json.RawMessage(evaluation.PolicyJSON)})
+		metrics, reasons := pricewithheld.GuardEvaluation(managed, evaluation.MetricsJSON, evaluation.ReasonCodesJSON)
+		result, _ := json.Marshal(map[string]any{"evaluation_id": evaluation.ID, "decision": evaluation.Decision, "reasons": json.RawMessage(reasons), "metrics": json.RawMessage(metrics), "policy": json.RawMessage(evaluation.PolicyJSON)})
 		return string(result), nil
 	}}
 }

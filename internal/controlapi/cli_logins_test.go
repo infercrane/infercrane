@@ -164,7 +164,7 @@ func (m *memoryCLILogins) RevokeCLISession(_ context.Context, tenant, id string)
 	return nil
 }
 
-func (m *memoryCLILogins) TouchCLISession(context.Context, string, time.Time, time.Duration) error {
+func (m *memoryCLILogins) TouchCLISession(context.Context, string, string, time.Time, time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.touches++

@@ -20,7 +20,7 @@ Monthly cost at your traffic  $3.90          unknown        unknown
                               └ cost per output token is unknown: no setup qualified
 
 How it was measured
-  Noise band: ±5.1% on p95 time to first token; your current setup varied 1.3% between runs (limit 5%); 4 runs of your current setup and 3 of the closest challenger, taken in turns in the same window.
+  Noise band: ±5.1% on p95 time to first token; your current setup varied 1.3% between runs (limit 5%); 4 runs of your current setup and 3 of the closest challenger, each on its own server in the same time window.
   Closest challenger: p95 time to first token +14.1% against your current setup, worse.
   Load: a replay of your traffic (profile interactive, 1 concurrent requests, 121 requests per run).
   Monthly projection: 121 requests and 14,429 output tokens in 1h 0m of your traffic, scaled to a 730-hour month; measured cost per output token times your replayed output-token volume; assumes servers stay busy, so idle capacity is not included.

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/acceleratorlab"
@@ -55,19 +57,24 @@ import (
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/performanceprofile"
+	"github.com/infercrane/infercrane/internal/pricewithheld"
 	"github.com/infercrane/infercrane/internal/pricing"
+	"github.com/infercrane/infercrane/internal/proofreport"
 	"github.com/infercrane/infercrane/internal/provideridentity"
 	"github.com/infercrane/infercrane/internal/provision"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 	"github.com/infercrane/infercrane/internal/qualityevidence"
 	"github.com/infercrane/infercrane/internal/recipe"
 	"github.com/infercrane/infercrane/internal/releaseguard"
+	"github.com/infercrane/infercrane/internal/resultprior"
+	"github.com/infercrane/infercrane/internal/resultstore"
 	"github.com/infercrane/infercrane/internal/sandboxprovider"
 	"github.com/infercrane/infercrane/internal/secrets"
 	"github.com/infercrane/infercrane/internal/store"
 	"github.com/infercrane/infercrane/internal/support"
 	"github.com/infercrane/infercrane/internal/trainingartifact"
 	"github.com/infercrane/infercrane/internal/upstreamcredential"
+	"github.com/infercrane/infercrane/internal/workercredential"
 	"github.com/infercrane/infercrane/internal/workflows"
 	"github.com/infercrane/infercrane/internal/workloadprofile"
 )
@@ -78,7 +85,7 @@ type Store interface {
 	RequestOperationCancel(context.Context, string) error
 	EnqueueOperation(context.Context, domain.Operation) (domain.Operation, bool, error)
 	SubmitCloudDeployment(context.Context, domain.Deployment, domain.Operation) (domain.Deployment, domain.Operation, bool, error)
-	SubmitDeploymentDelete(context.Context, string, string, string, domain.Operation) (domain.Operation, bool, error)
+	SubmitDeploymentDeleteCancelling(context.Context, string, string, string, domain.Operation, []string) (store.DeploymentDeletion, error)
 	ResolveForTenant(context.Context, string, string) (domain.ResolvedDeployment, error)
 	EventsForTenant(context.Context, string, string) ([]domain.Event, error)
 	RequestStats(context.Context, string, time.Duration) (domain.RequestStats, error)
@@ -339,7 +346,10 @@ type API struct {
 	PassportPrivateKey       ed25519.PrivateKey
 	EndpointRefresh          func(context.Context) error
 	CredentialRefresh        func(context.Context) error
-	DiscoveryClient          *http.Client
+	// SuspensionRefresh reloads the in-memory suspended-workspace snapshot
+	// after an operator suspends or lifts a workspace.
+	SuspensionRefresh func(context.Context) error
+	DiscoveryClient   *http.Client
 	// HuggingFaceSearch answers live searches of the public Hugging Face
 	// models API. Nil disables the search route with a typed 503.
 	HuggingFaceSearch *huggingfacesearch.Searcher
@@ -414,6 +424,9 @@ type API struct {
 	// connection. Empty keeps that process-wide inventory bootstrap-only, which
 	// is what a hosted multi-customer control plane needs.
 	OperatorComputeTenants []string
+	// ResultReports caches the outcome and cost the metrics route reads from
+	// optimization run reports. Nil leaves those series absent.
+	ResultReports *ResultReports
 	// SealedSecrets seals a workspace's own secret values with the tenant
 	// credential key. Without that key, sealed secrets are unavailable.
 	SealedSecrets      secrets.Sealed
@@ -424,6 +437,12 @@ type API struct {
 		List(context.Context, string) ([]domain.ComputeConnection, error)
 		Delete(context.Context, string, string) error
 	}
+	// AWSConnections connects a workspace's AWS account by IAM role. Nil, or
+	// without AWSConnectionPrincipalARN and AWSConnectionTemplateURL, leaves
+	// AWS setup reported as unavailable.
+	AWSConnections            AWSConnectionService
+	AWSConnectionPrincipalARN string
+	AWSConnectionTemplateURL  string
 	// Notifications manages workspace destinations for optimization run
 	// events. Nil when sealed destination storage is not configured.
 	Notifications notificationService
@@ -433,7 +452,8 @@ type API struct {
 	// CLISessionUsage records when keys issued by `infercrane login` were
 	// last used on this API. Nil disables the record.
 	CLISessionUsage *CLISessionUsage
-	// Now overrides the clock for CLI sign-in expiry in tests.
+	// Now overrides the clock in tests: CLI sign-in expiry, dataset
+	// registration, and the moment a change report is read.
 	Now func() time.Time
 	// Agents manages InferCrane agents and serves the outbound-only agent
 	// protocol. Nil disables both.
@@ -483,7 +503,18 @@ type BackendMetadata struct {
 	APIKey     string
 	APIKeyEnv  string
 	Serverless bool
+	// WorkerMaster derives the credential of a worker that was started with
+	// its own tenant-and-deployment-scoped one. APIKey is then sent only to
+	// workers on operator compute that share the operator's credential.
+	WorkerMaster string
 }
+
+// workerCredential returns what a direct request to one of this backend's
+// workers presents, or "" when nothing may be sent to it.
+func (b BackendMetadata) workerCredential(deployment domain.Deployment, replica domain.Replica) string {
+	return workercredential.Source{Master: b.WorkerMaster, Shared: b.APIKey}.Credential(deployment.TenantID, deployment.ID, deployment.ComputeConnectionID, replica.ProviderDetails)
+}
+
 type identityKey struct{}
 
 func (a API) decisions() (decisionStore, bool) {
@@ -541,12 +572,16 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/admin/model-api/plans", a.auth(authz.ManageModelAPI, a.compileModelAPISupplyPlan))
 	mux.HandleFunc("POST /api/v1/admin/model-api/publications", a.auth(authz.ManageModelAPI, a.publishModelAPIOperatorRoute))
 	mux.HandleFunc("POST /api/v1/admin/model-api/entitlements", a.auth(authz.ManageModelAPI, a.publishModelAPIEntitlement))
+	mux.HandleFunc("GET /api/v1/admin/model-api/usage-reservations", a.auth(authz.ManageModelAPI, a.listModelAPIUsageHolds))
+	mux.HandleFunc("POST /api/v1/admin/model-api/usage-reservations/{id}/resolution", a.auth(authz.ManageModelAPI, a.resolveModelAPIUsageHold))
 	mux.HandleFunc("POST /api/v1/admin/model-api/usage-reservations/{id}/evidence", a.auth(authz.ManageModelAPI, a.recordModelAPIUsageReconciliationEvidence))
 	mux.HandleFunc("POST /api/v1/admin/marketplace/receipts", a.auth(authz.ManageModelAPI, a.recordMarketplaceReceipt))
 	mux.HandleFunc("POST /api/v1/admin/marketplace/billing/requests", a.auth(authz.ManageModelAPI, a.marketplaceBillingRequests))
 	mux.HandleFunc("GET /api/v1/compute/providers", a.auth(authz.Read, a.computeProviders))
 	mux.HandleFunc("GET /api/v1/compute/connections", a.auth(authz.Read, a.computeConnections))
 	mux.HandleFunc("POST /api/v1/compute/connections", a.auth(authz.ManageSecrets, a.createComputeConnection))
+	mux.HandleFunc("GET /api/v1/compute/connections/aws-setup", a.auth(authz.ManageSecrets, a.awsConnectionSetup))
+	mux.HandleFunc("POST /api/v1/compute/connections/{id}/verify", a.auth(authz.ManageSecrets, a.verifyComputeConnection))
 	mux.HandleFunc("DELETE /api/v1/compute/connections/{id}", a.auth(authz.ManageSecrets, a.deleteComputeConnection))
 	mux.HandleFunc("GET /api/v1/catalog/gpu-prices", a.auth(authz.Read, a.gpuPrices))
 	mux.HandleFunc("GET /api/v1/catalog/accelerators", a.auth(authz.Read, a.accelerators))
@@ -602,6 +637,13 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/optimization/campaigns", a.auth(authz.Deploy, a.createOptimizationCampaign))
 	mux.HandleFunc("GET /api/v1/optimization/campaigns/{id}", a.auth(authz.Read, a.optimizationCampaign))
 	mux.HandleFunc("GET /api/v1/optimization/campaigns/{id}/report", a.auth(authz.Read, a.optimizationCampaignReport))
+	mux.HandleFunc("GET /api/v1/optimization/band-study", a.auth(authz.Read, a.optimizationBandStudy))
+	mux.HandleFunc("GET /api/v1/optimization/proof-report", a.auth(authz.Read, a.optimizationProofReport))
+	mux.HandleFunc("GET /api/v1/changes", a.auth(authz.Read, a.changes))
+	mux.HandleFunc("GET /api/v1/optimization/results", a.auth(authz.Read, a.listResultRecords))
+	mux.HandleFunc("POST /api/v1/optimization/results", a.auth(authz.Deploy, a.importResultRecords))
+	mux.HandleFunc("POST /api/v1/optimization/results/rank", a.auth(authz.Read, a.rankResultSetups))
+	mux.HandleFunc("GET /api/v1/optimization/results/{id}", a.auth(authz.Read, a.resultRecord))
 	mux.HandleFunc("POST /api/v1/optimization/campaigns/{id}/approve", a.auth(authz.Deploy, a.approveOptimizationCampaign))
 	mux.HandleFunc("POST /api/v1/optimization/campaigns/{id}/activate", a.auth(authz.Deploy, a.activateOptimizationCampaign))
 	mux.HandleFunc("POST /api/v1/optimization/campaigns/{id}/cancel", a.auth(authz.Deploy, a.cancelOptimizationCampaign))
@@ -664,6 +706,7 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/endpoints/{name}/monitoring", a.auth(authz.Read, a.endpointMonitoring))
 	mux.HandleFunc("GET /api/v1/endpoints/{name}/optimization-readiness", a.auth(authz.Read, a.endpointOptimizationReadiness))
 	mux.HandleFunc("GET /api/v1/endpoints/{name}/gpu-profile", a.auth(authz.Read, a.endpointGPUProfile))
+	mux.HandleFunc("GET /api/v1/metrics", a.auth(authz.Read, a.resultMetrics))
 	mux.HandleFunc("GET /api/v1/endpoints/{name}/gpu-profiles", a.auth(authz.Read, a.endpointGPUProfiles))
 	mux.HandleFunc("GET /api/v1/endpoints/{name}/gpu-profiles/compare", a.auth(authz.Read, a.compareEndpointGPUProfiles))
 	mux.HandleFunc("GET /api/v1/endpoints/{name}/gpu-profiles/{id}", a.auth(authz.Read, a.endpointGPUProfileByID))
@@ -709,6 +752,10 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/deployments/{name}/revisions", a.auth(authz.Read, a.revisions))
 	mux.HandleFunc("POST /api/v1/deployments/{name}/quality-evidence", a.auth(authz.Deploy, a.recordQualityEvidence))
 	mux.HandleFunc("POST /api/v1/quality/eval-sets", a.auth(authz.Deploy, a.uploadQualityEvalSet))
+	mux.HandleFunc("POST /api/v1/datasets", a.auth(authz.Deploy, a.registerDataset))
+	mux.HandleFunc("GET /api/v1/datasets", a.auth(authz.Read, a.datasets))
+	mux.HandleFunc("GET /api/v1/datasets/{digest}", a.auth(authz.Read, a.dataset))
+	mux.HandleFunc("DELETE /api/v1/datasets/{digest}", a.auth(authz.Deploy, a.deleteDataset))
 	mux.HandleFunc("GET /api/v1/quality/eval-sets/{digest}", a.auth(authz.Read, a.qualityEvalSet))
 	mux.HandleFunc("DELETE /api/v1/quality/eval-sets/{digest}", a.auth(authz.Deploy, a.deleteQualityEvalSet))
 	mux.HandleFunc("GET /api/v1/deployments/{name}/quality-evidence", a.auth(authz.Read, a.qualityEvidence))
@@ -731,6 +778,9 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/billing/ledger", a.auth(authz.Read, a.managedWalletLedger))
 	mux.HandleFunc("POST /api/v1/billing/checkout-sessions", a.auth(authz.Read, a.createManagedCheckoutSession))
 	mux.HandleFunc("POST /api/v1/billing/webhooks/stripe", a.managedStripeWebhook)
+	mux.HandleFunc("GET /api/v1/admin/workspaces/suspensions", a.auth(authz.ManageTenant, a.listWorkspaceSuspensions))
+	mux.HandleFunc("POST /api/v1/admin/workspaces/{id}/suspension", a.auth(authz.ManageTenant, a.suspendWorkspace))
+	mux.HandleFunc("DELETE /api/v1/admin/workspaces/{id}/suspension", a.auth(authz.ManageTenant, a.liftWorkspaceSuspension))
 	mux.HandleFunc("POST /api/v1/admin/billing/credits", a.auth(authz.ManageTenant, a.creditManagedWallet))
 	mux.HandleFunc("GET /api/v1/admin/billing/reservations", a.auth(authz.ManageTenant, a.managedUsageReservations))
 	mux.HandleFunc("POST /api/v1/admin/billing/reservations/{id}/settlement", a.auth(authz.ManageTenant, a.settleManagedUsage))
@@ -771,7 +821,7 @@ func (a API) recordQualityEvidence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if reservedEvaluator(payload.Evaluator) {
-		writeError(w, http.StatusUnprocessableEntity, "reserved_quality_evaluator", "the evaluator names "+qualitycheck.Evaluator+" and "+qualitycheck.GradedEvaluator+" are reserved for InferCrane's own checks")
+		writeError(w, http.StatusUnprocessableEntity, "reserved_quality_evaluator", "the evaluator names "+qualitycheck.Evaluator+", "+qualitycheck.GradedEvaluator+" and "+qualitycheck.TaskEvaluator+" are reserved for InferCrane's own checks")
 		return
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
@@ -819,6 +869,7 @@ func (a API) qualityEvidence(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		data = append(data, qualityEvidenceResponse(item))
 	}
+	a.withGradedRowVerdicts(r.Context(), actor.TenantID, items, data)
 	verdicts, err := qualityVerdictsResponse(r.Context(), store, actor.TenantID, r.PathValue("name"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "quality verdicts could not be computed")
@@ -850,6 +901,94 @@ func qualityVerdictsResponse(ctx context.Context, store qualityEvidenceStore, te
 	}
 	view.State, view.QualityReport = state, report
 	return view, nil
+}
+
+// gradedRowVerdictStore reads the migration verdicts behind graded rows.
+type gradedRowVerdictStore interface {
+	MigrationVerdictsNamingEvidence(context.Context, string, []string) ([]domain.MigrationQualityVerdict, error)
+	MigrationVerdictsForSetup(ctx context.Context, tenant, campaign, run, revision string) ([]domain.MigrationQualityVerdict, error)
+}
+
+// withGradedRowVerdicts adds, to each graded check row, the migration run it
+// belongs to and the verdict that decides that run's setup at the row's
+// revision. The row's own verdict is the signed one whose payload names the
+// row's payload digest, the same revision and the campaign recorded with it:
+// campaign_id is that signed campaign; candidate_run_id is recorded with the
+// verdict and not signed. The deciding verdict is read by the shared rule
+// (optimizationcampaign.ReadMigrationVerdict) from every verdict of that
+// setup at that revision, since a later one can supersede the verdict
+// recorded with the row. Every graded row says whether its verdicts were
+// read (migration_verdict_read): false when a lookup failed, which is
+// logged, so it never reads as a row without a verdict.
+func (a API) withGradedRowVerdicts(ctx context.Context, tenant string, items []domain.QualityEvidence, data []map[string]any) {
+	store, ok := a.Store.(gradedRowVerdictStore)
+	if !ok {
+		return
+	}
+	var digests []string
+	for _, item := range items {
+		if item.Evaluator == qualitycheck.GradedEvaluator && item.PayloadDigest != "" {
+			digests = append(digests, item.PayloadDigest)
+		}
+	}
+	if len(digests) == 0 {
+		return
+	}
+	named, err := store.MigrationVerdictsNamingEvidence(ctx, tenant, digests)
+	if err != nil {
+		slog.Default().Warn("the migration verdicts behind graded rows could not be read", "tenant", tenant, "error", err)
+		for index, item := range items {
+			if item.Evaluator == qualitycheck.GradedEvaluator {
+				data[index]["migration_verdict_read"] = false
+			}
+		}
+		return
+	}
+	type signedVerdict struct {
+		row     domain.MigrationQualityVerdict
+		payload qualityevidence.MigrationVerdict
+	}
+	byDigest := map[string]signedVerdict{}
+	for _, verdict := range named {
+		payload, decodeErr := qualityevidence.DecodeMigrationVerdict(passport.Envelope{PayloadJSON: verdict.PayloadJSON, Digest: verdict.PayloadDigest, Signature: verdict.Signature, PublicKey: verdict.PublicKey, Algorithm: verdict.Algorithm, KeyID: verdict.KeyID})
+		if decodeErr != nil || payload.CampaignID != verdict.CampaignID || payload.CandidateRevisionID != verdict.RevisionID {
+			// Not what it was signed as: it names no row.
+			continue
+		}
+		// Rows come newest first: the newest verdict naming a row is its own.
+		if _, seen := byDigest[payload.CandidateEvidenceDigest]; !seen {
+			byDigest[payload.CandidateEvidenceDigest] = signedVerdict{verdict, payload}
+		}
+	}
+	type setup struct{ campaign, run, revision string }
+	readings := map[setup]*optimizationcampaign.MigrationVerdictReading{}
+	for index, item := range items {
+		if item.Evaluator != qualitycheck.GradedEvaluator {
+			continue
+		}
+		own, found := byDigest[item.PayloadDigest]
+		if !found || own.payload.CandidateRevisionID != item.RevisionID {
+			data[index]["migration_verdict_read"] = true
+			continue
+		}
+		data[index]["campaign_id"], data[index]["candidate_run_id"] = own.payload.CampaignID, own.row.CandidateRunID
+		key := setup{own.payload.CampaignID, own.row.CandidateRunID, item.RevisionID}
+		reading, loaded := readings[key]
+		if !loaded {
+			rows, readErr := store.MigrationVerdictsForSetup(ctx, tenant, key.campaign, key.run, key.revision)
+			if readErr != nil {
+				slog.Default().Warn("a graded row's migration verdicts could not be read", "tenant", tenant, "campaign", key.campaign, "error", readErr)
+			} else {
+				value := optimizationcampaign.ReadMigrationVerdict(domain.OptimizationCandidateRun{ID: key.run, TenantID: tenant, CampaignID: key.campaign, RevisionID: key.revision}, optimizationcampaign.MigrationVerdicts{Rows: rows, Read: true})
+				reading = &value
+			}
+			readings[key] = reading
+		}
+		data[index]["migration_verdict_read"] = reading != nil
+		if reading != nil && reading.Known {
+			data[index]["migration_verdict_id"], data[index]["migration_verdict"] = reading.Row.ID, reading.Verdict
+		}
+	}
 }
 
 func qualityEvidenceResponse(item domain.QualityEvidence) map[string]any {
@@ -930,7 +1069,7 @@ func (a API) planIntent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, failure.Code, failure.Message)
 		return
 	}
-	plan, err := (intentplan.Planner{Recipes: curatedrecipe.All(), Compatibility: a.Integrations.Compatibility, Providers: providers, Prices: prices, Unreviewed: unreviewed}).Plan(request)
+	plan, err := (intentplan.Planner{Recipes: curatedrecipe.All(), Compatibility: a.Integrations.Compatibility, Providers: providers, Prices: prices, Unreviewed: unreviewed, ManagedCompute: a.ManagedDeployments.Enabled, OwnCompute: a.ownCompute(r.Context(), actor)}).Plan(request)
 	if errors.Is(err, intentplan.ErrInvalidRequest) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_intent", err.Error())
 		return
@@ -940,6 +1079,46 @@ func (a API) planIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, intentplan.NewEnvelope(plan))
+}
+
+// ownCompute reports whether the caller deploys on a provider with its own
+// account: a provider its workspace owns, or one of its verified compute
+// connections. The planner calls it only on a control plane that sells
+// managed compute, and only for a provider with a current price for the
+// plan's GPU, in an ordinary plan or a Start plan, because whether that price
+// is shown depends on it. Then, unless the workspace owns the provider, a
+// planning request reads compute connections from PostgreSQL, once at most;
+// without such a price it does not read them. When that read fails, no
+// connection counts as the caller's own, so the price is not shown: a plan
+// never states InferCrane's rate by mistake.
+func (a API) ownCompute(ctx context.Context, actor domain.Principal) func(string) bool {
+	var (
+		once        sync.Once
+		connections map[string]bool
+	)
+	return func(provider string) bool {
+		for _, candidate := range a.ComputeProviders {
+			if candidate.ID == provider && a.providerWorkspaceOwned(actor, candidate) {
+				return true
+			}
+		}
+		once.Do(func() {
+			connections = map[string]bool{}
+			if a.ComputeConnections == nil {
+				return
+			}
+			items, err := a.ComputeConnections.List(ctx, actor.TenantID)
+			if err != nil {
+				return
+			}
+			for _, item := range items {
+				if item.Status == "verified" {
+					connections[item.Provider] = true
+				}
+			}
+		})
+		return connections[provider]
+	}
 }
 
 func (a API) modelAPIModels(w http.ResponseWriter, r *http.Request) {
@@ -1079,6 +1258,10 @@ func customerQualificationNote(qualification string) string {
 type optimizationProposalBody struct {
 	optimizer.Request
 	DiagnosisEndpoint string `json:"diagnosis_endpoint,omitempty"`
+	// DeclaredSetup is what an agent endpoint's server runs, declared by its
+	// operator; the agent cannot read an engine's flags. Only with
+	// diagnosis_endpoint naming an endpoint one InferCrane agent serves.
+	DeclaredSetup *optimizer.DeclaredSetup `json:"declared_setup,omitempty"`
 }
 
 func (a API) proposeOptimization(w http.ResponseWriter, r *http.Request) {
@@ -1091,8 +1274,8 @@ func (a API) proposeOptimization(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_optimization_request", "provider_adapter is derived from the selected tenant compute connection")
 		return
 	}
-	if request.Diagnosis != nil {
-		writeError(w, http.StatusBadRequest, "invalid_optimization_request", "diagnosis is read by the server; name the endpoint in diagnosis_endpoint instead")
+	if request.Diagnosis != nil || request.StartingSetup != nil {
+		writeError(w, http.StatusBadRequest, "invalid_optimization_request", "diagnosis and starting_setup are read by the server; name the endpoint in diagnosis_endpoint instead")
 		return
 	}
 	if endpoint := strings.TrimSpace(body.DiagnosisEndpoint); endpoint != "" {
@@ -1114,6 +1297,32 @@ func (a API) proposeOptimization(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		request.Diagnosis = diagnosis
+		// The plan starts from what the endpoint runs: the active revision of
+		// the one deployment it routes to. Without one, the plan starts from
+		// its own setup, as before.
+		if setups, ok := a.Store.(endpointSetupStore); ok {
+			name, revision, spec, setupErr := setups.EndpointActiveSetup(r.Context(), actor.TenantID, endpoint)
+			switch {
+			case setupErr == nil:
+				request.StartingSetup = &optimizer.StartingSetup{Deployment: name, Revision: revision, Engine: spec.Runtime, Version: spec.RuntimeVersion,
+					Args: spec.RuntimeArgs, Env: spec.RuntimeEnv, GPU: spec.GPU, GPUCount: spec.GPUCount}
+			case errors.Is(setupErr, domain.ErrNotFound):
+			default:
+				writeError(w, http.StatusInternalServerError, "internal", "the endpoint's active setup could not be read")
+				return
+			}
+		}
+		if body.DeclaredSetup != nil {
+			declared, refused := a.declaredAgentSetup(r.Context(), actor.TenantID, endpoint, *body.DeclaredSetup, request.StartingSetup != nil)
+			if refused != "" {
+				writeError(w, http.StatusUnprocessableEntity, "invalid_declared_setup", refused)
+				return
+			}
+			request.StartingSetup = &declared
+		}
+	} else if body.DeclaredSetup != nil {
+		writeError(w, http.StatusBadRequest, "invalid_optimization_request", "declared_setup describes the server of the endpoint named in diagnosis_endpoint")
+		return
 	}
 	request.ComputeConnectionID = strings.TrimSpace(request.ComputeConnectionID)
 	if request.ComputeConnectionID != "" {
@@ -1133,6 +1342,9 @@ func (a API) proposeOptimization(w http.ResponseWriter, r *http.Request) {
 		}
 		if connection.Status != "verified" || connection.Provider != strings.ToLower(strings.TrimSpace(request.Provider)) || strings.TrimSpace(connection.Adapter) == "" {
 			writeError(w, http.StatusUnprocessableEntity, "compute_connection_mismatch", "compute connection is not verified for the selected provider")
+			return
+		}
+		if refuseUnopenedConnectionLaunch(w, connection) {
 			return
 		}
 		request.ProviderAdapter = connection.Adapter
@@ -1155,7 +1367,22 @@ func (a API) proposeOptimization(w http.ResponseWriter, r *http.Request) {
 		writeError(w, failure.Status, failure.Code, failure.Message)
 		return
 	}
-	proposal, err := optimizer.NewCatalogSource(curatedrecipe.All(), a.Integrations).Propose(r.Context(), request)
+	if !writeEvalSetRefusal(w, a.checkEvalSet(r.Context(), r.Context().Value(identityKey{}).(domain.Principal).TenantID, &request.QualityEvalSet, request.Migration != nil)) {
+		return
+	}
+	// The results store's prior orders the diagnosis's choices from the
+	// caller's measured cells and other organizations' shared numbers.
+	if results, ok := a.Store.(resultstore.Store); ok {
+		ctx, tenant := r.Context(), r.Context().Value(identityKey{}).(domain.Principal).TenantID
+		request.Prior = func(query resultprior.Query) (resultprior.Ranking, error) {
+			return resultprior.StorePrior{Store: results, UseShared: true}.Rank(ctx, tenant, query)
+		}
+	}
+	source := optimizer.NewCatalogSource(curatedrecipe.All(), a.Integrations)
+	request = a.withModelTokenizers(r.Context(), request, func(request optimizer.Request) (optimizer.Proposal, error) {
+		return source.Propose(r.Context(), request)
+	})
+	proposal, err := source.Propose(r.Context(), request)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_request", err.Error())
 		return
@@ -1363,6 +1590,9 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 		Proposal         optimizer.Proposal `json:"proposal"`
 		Intent           string             `json:"intent"`
 		TargetDeployment string             `json:"target_deployment,omitempty"`
+		// TargetEndpoint names an endpoint an InferCrane agent serves: the
+		// agent measures every setup in the customer's cluster.
+		TargetEndpoint string `json:"target_endpoint,omitempty"`
 	}
 	if !decodeMutationBody(w, r, &request) {
 		return
@@ -1371,7 +1601,55 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_proposal", err.Error())
 		return
 	}
+	if err := validateCandidateEngineArgs(request.Proposal.Candidates); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_proposal", err.Error())
+		return
+	}
+	// A run that cannot measure its own limits would spend its whole
+	// measurement time before rejecting every setup.
+	if err := optimizer.ValidateMeasurable(request.Proposal.Input); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_proposal", err.Error())
+		return
+	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
+	// The input digest covers the normalised input, so the eval set is
+	// stored as it is looked up: trimmed and in lower case.
+	request.Proposal.Input.QualityEvalSet = strings.ToLower(strings.TrimSpace(request.Proposal.Input.QualityEvalSet))
+	// The run is built once, as it is stored (campaignRecord): the create
+	// stores it and a retry is compared with it by the store's rule.
+	proposalJSON, marshalErr := json.Marshal(request.Proposal)
+	candidates, invalid := campaignCandidateRuns(request.Proposal)
+	record := func(agentID, baselineKind string) domain.OptimizationCampaign {
+		return campaignRecord(actor.TenantID, key, request.Proposal, proposalJSON, request.Intent, request.TargetDeployment, request.TargetEndpoint, agentID, baselineKind)
+	}
+	// answeredRetry answers a retried create of a run that already exists,
+	// with that run, before anything that can change since is read again:
+	// the Data registry, the eval set's upload, the migration's baseline,
+	// the compute connection. A key reused for another request is a
+	// conflict, as the store decides it.
+	answeredRetry := func(agentID string) bool {
+		if marshalErr != nil || invalid != "" {
+			return false
+		}
+		existing, found, retryErr := a.retriedCampaign(r.Context(), record(agentID, ""), len(candidates))
+		switch {
+		case errors.Is(retryErr, domain.ErrConflict):
+			writeError(w, http.StatusConflict, "idempotency_conflict", "idempotency key belongs to a different optimization proposal")
+		case retryErr != nil:
+			writeError(w, http.StatusInternalServerError, "internal", "optimization run could not be read")
+		case found:
+			_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "optimization_campaign.create", ResourceType: "optimization_campaign", ResourceName: existing.ID, Outcome: "succeeded"})
+			w.Header().Set("Location", "/api/v1/optimization/campaigns/"+existing.ID)
+			writeJSON(w, http.StatusOK, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(existing), a.campaignQualityInputs(r.Context(), actor.TenantID, existing)[existing.ID]), "created": false, "provider_mutation": false})
+		default:
+			return false
+		}
+		return true
+	}
+	// A run on an agent's endpoint is compared once its agent is read, below.
+	if strings.TrimSpace(request.TargetEndpoint) == "" && answeredRetry("") {
+		return
+	}
 	if request.Proposal.Input.ComputeConnectionID != "" && actor.ID != "bootstrap" {
 		if a.ComputeConnections == nil {
 			writeError(w, http.StatusConflict, "compute_connection_required", "optimization run storage cannot validate the selected compute connection")
@@ -1390,6 +1668,9 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusUnprocessableEntity, "compute_connection_mismatch", "optimization proposal is not bound to the active tenant compute connection")
 			return
 		}
+		if refuseUnopenedConnectionLaunch(w, connection) {
+			return
+		}
 	}
 	if request.Intent == "" {
 		request.Intent = optimizationcampaign.IntentNewEndpoint
@@ -1398,37 +1679,91 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_intent", "intent must be new_endpoint or evolve_endpoint")
 		return
 	}
-	request.TargetDeployment = strings.TrimSpace(request.TargetDeployment)
-	if request.Intent == optimizationcampaign.IntentNewEndpoint && request.TargetDeployment != "" || request.Intent == optimizationcampaign.IntentEvolveEndpoint && request.TargetDeployment == "" {
-		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_intent", "new_endpoint cannot name a target; evolve_endpoint requires target_deployment")
+	request.TargetDeployment, request.TargetEndpoint = strings.TrimSpace(request.TargetDeployment), strings.TrimSpace(request.TargetEndpoint)
+	targets := boolCount(request.TargetDeployment != "") + boolCount(request.TargetEndpoint != "")
+	if request.Intent == optimizationcampaign.IntentNewEndpoint && targets != 0 || request.Intent == optimizationcampaign.IntentEvolveEndpoint && targets != 1 {
+		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_intent", "new_endpoint cannot name a target; evolve_endpoint requires target_deployment, or target_endpoint for an endpoint an agent serves")
 		return
 	}
+	// The control plane deploys every setup of a run but an agent's, which
+	// the agent starts in its own cluster.
+	if request.TargetEndpoint == "" {
+		if refused := a.proposalPrerequisiteRefusal(request.Proposal); refused != "" {
+			writeError(w, http.StatusUnprocessableEntity, "prerequisite_not_configured", refused)
+			return
+		}
+	}
+	agentID := ""
+	if request.TargetEndpoint != "" {
+		var refused string
+		if agentID, refused = a.agentRunTarget(r.Context(), actor.TenantID, request.TargetEndpoint, request.Proposal); refused != "" {
+			writeError(w, http.StatusUnprocessableEntity, "invalid_agent_run", refused)
+			return
+		}
+		if answeredRetry(agentID) {
+			return
+		}
+	}
+	// A declared live setup the proposal carries itself (an upgrade Proof on
+	// an agent's endpoint) is checked here, as the proposal API checks one
+	// it records. A diagnosed plan's was checked when it was planned.
+	if setup := request.Proposal.Input.StartingSetup; setup != nil && setup.Endpoint != "" && (request.TargetEndpoint != "" || request.Proposal.Input.Diagnosis == nil) {
+		if refused := proposalDeclaredSetup(request.Proposal, request.TargetEndpoint); refused != "" {
+			writeError(w, http.StatusUnprocessableEntity, "invalid_declared_setup", refused)
+			return
+		}
+	}
+	// A registered eval set must still be kept, be for evaluation, and, for
+	// a migration or a model change, hold graded answers (checkEvalSet).
+	upgradesModel := request.Proposal.Upgrade != nil && request.Proposal.Upgrade.Kind == optimizer.UpgradeModel
+	if !writeEvalSetRefusal(w, a.checkEvalSet(r.Context(), actor.TenantID, &request.Proposal.Input.QualityEvalSet, request.Proposal.Input.Migration != nil || upgradesModel)) {
+		return
+	}
+	// A model change is judged on a task set. An agent keeps its eval sets
+	// beside it, so its answers say which kind it used; the control plane
+	// reads an uploaded one now.
+	if upgrade := request.Proposal.Upgrade; upgrade != nil && upgrade.Kind == optimizer.UpgradeModel && request.TargetEndpoint == "" {
+		if !a.validModelChangeTaskSet(w, r, actor.TenantID, request.Proposal.Input.QualityEvalSet) {
+			return
+		}
+	}
+	// A migration records its baseline's kind as it was checked here.
+	migrationBaselineKind := ""
 	if migration := request.Proposal.Input.Migration; migration != nil {
 		if request.Intent != optimizationcampaign.IntentNewEndpoint {
 			writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_intent", "a migration Proof measures new owned setups; it cannot evolve a deployment")
 			return
 		}
-		if !a.validMigrationCampaign(w, r, actor.TenantID, request.Proposal.Input) {
+		kind, valid := a.validMigrationCampaign(w, r, actor.TenantID, request.Proposal.Input)
+		if !valid {
 			return
 		}
+		migrationBaselineKind = kind
 	}
-	proposalJSON, err := json.Marshal(request.Proposal)
-	if err != nil || len(proposalJSON) > 1<<20 {
+	if marshalErr != nil || len(proposalJSON) > 1<<20 {
 		writeError(w, http.StatusRequestEntityTooLarge, "proposal_too_large", "optimization proposal exceeds the one MiB storage boundary")
 		return
 	}
-	campaign := domain.OptimizationCampaign{TenantID: actor.TenantID, IdempotencyKey: key, InputDigest: request.Proposal.InputDigest, ModelIdentity: request.Proposal.Input.ModelIdentity, Objective: request.Proposal.Input.Objective, Source: request.Proposal.AlgorithmVersion, Intent: request.Intent, TargetDeployment: request.TargetDeployment, ProposalJSON: string(proposalJSON)}
-	candidates, invalid := campaignCandidateRuns(request.Proposal)
 	if invalid != "" {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_optimization_proposal", invalid)
 		return
 	}
-	campaign, created, err := store.CreateOptimizationCampaign(r.Context(), campaign, candidates)
+	campaign, created, err := store.CreateOptimizationCampaign(r.Context(), record(agentID, migrationBaselineKind), candidates)
 	if errors.Is(err, domain.ErrConflict) {
 		writeError(w, http.StatusConflict, "idempotency_conflict", "idempotency key belongs to a different optimization proposal")
 		return
 	}
+	if errors.Is(err, optimizationcampaign.ErrTargetModelMismatch) {
+		writeError(w, http.StatusUnprocessableEntity, "optimization_target_model_mismatch", err.Error())
+		return
+	}
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusUnprocessableEntity, "optimization_target_not_found", "the deployment or agent this run improves was not found in the active workspace")
+		return
+	}
 	if err != nil {
+		// The store's own error names no secret; it is what an operator needs.
+		slog.Default().Error("optimization run could not be persisted", "tenant", actor.TenantID, "intent", request.Intent, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal", "optimization run could not be persisted")
 		return
 	}
@@ -1438,7 +1773,7 @@ func (a API) createOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 		status = http.StatusCreated
 	}
 	w.Header().Set("Location", "/api/v1/optimization/campaigns/"+campaign.ID)
-	writeJSON(w, status, map[string]any{"campaign": optimizationCampaignResponse(campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "created": created, "provider_mutation": false})
+	writeJSON(w, status, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "created": created, "provider_mutation": false})
 }
 
 // campaignCandidateRuns turns a validated proposal's setups into run rows. A
@@ -1488,7 +1823,7 @@ func (a API) optimizationCampaign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "optimization run could not be loaded")
 		return
 	}
-	response := optimizationCampaignResponse(campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID])
+	response := optimizationCampaignResponse(a.servedCampaign(campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID])
 	response["spend"] = a.campaignSpend(r.Context(), actor.TenantID, campaign)
 	writeJSON(w, http.StatusOK, map[string]any{"campaign": response})
 }
@@ -1525,6 +1860,13 @@ func (a API) campaignSpend(ctx context.Context, tenant string, campaign domain.O
 // finished run's report is signed with the passport signing key; without the
 // key, or before the run finishes, the signature is null and the response
 // says why.
+// reportOptions are the facts every campaign report this control plane serves
+// reads: on InferCrane Cloud, which sells managed compute, a report never
+// states InferCrane's rate (optimizationreport.Evidence.ManagedCompute).
+func (a API) reportOptions() optimizationreport.Options {
+	return optimizationreport.Options{ManagedCompute: a.ManagedDeployments.Enabled}
+}
+
 func (a API) optimizationCampaignReport(w http.ResponseWriter, r *http.Request) {
 	store, ok := a.Store.(optimizationreport.Store)
 	if !ok {
@@ -1532,7 +1874,7 @@ func (a API) optimizationCampaignReport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
-	report, err := optimizationreport.Load(r.Context(), store, actor.TenantID, r.PathValue("id"))
+	report, err := optimizationreport.Load(r.Context(), store, actor.TenantID, r.PathValue("id"), a.reportOptions())
 	if errors.Is(err, domain.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "optimization run was not found")
 		return
@@ -1547,6 +1889,102 @@ func (a API) optimizationCampaignReport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, document)
+}
+
+// optimizationBandStudy reads the caller's finished campaigns, one per load,
+// as a verdict per load band. Every campaign is read inside the caller's
+// workspace; one that is not there is not found.
+func (a API) optimizationBandStudy(w http.ResponseWriter, r *http.Request) {
+	store, ok := a.Store.(optimizationreport.Store)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "capability_unavailable", "optimization run reports are not configured")
+		return
+	}
+	var ids []string
+	for _, id := range strings.Split(r.URL.Query().Get("campaigns"), ",") {
+		if id = strings.TrimSpace(id); id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	actor := r.Context().Value(identityKey{}).(domain.Principal)
+	study, err := optimizationreport.LoadBandStudy(r.Context(), store, actor.TenantID, ids, a.reportOptions())
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "an optimization run of the study was not found")
+	case errors.Is(err, optimizationreport.ErrStudyMismatch):
+		writeError(w, http.StatusUnprocessableEntity, "band_study_mismatch", err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal", "the band study could not be assembled")
+	default:
+		writeJSON(w, http.StatusOK, study)
+	}
+}
+
+// optimizationProofReport serves the Proof Report of the caller's finished
+// runs: before and after per workload and load, signed by content digest
+// once every run has finished. Every run is read inside the caller's
+// workspace; one that is not there is not found. format=markdown and
+// format=html return the same report rendered for print, as an attachment.
+func (a API) optimizationProofReport(w http.ResponseWriter, r *http.Request) {
+	store, ok := a.Store.(optimizationreport.Store)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "capability_unavailable", "optimization run reports are not configured")
+		return
+	}
+	query := r.URL.Query()
+	format := query.Get("format")
+	if format == "" {
+		format = "json"
+	}
+	if format != "json" && format != "markdown" && format != "html" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "format must be json, markdown, or html")
+		return
+	}
+	request := proofreport.Request{Title: query.Get("title"), PreparedFor: query.Get("prepared_for"), CampaignIDs: strings.Split(query.Get("campaigns"), ",")}
+	actor := r.Context().Value(identityKey{}).(domain.Principal)
+	report, err := proofreport.Load(r.Context(), store, actor.TenantID, request, a.reportOptions())
+	switch {
+	case errors.Is(err, proofreport.ErrInvalidRequest):
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	case errors.Is(err, domain.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "an optimization run of the report was not found")
+		return
+	case errors.Is(err, optimizationreport.ErrVerdictsUnread):
+		writeError(w, http.StatusServiceUnavailable, "migration_verdicts_unreadable", "a run's migration verdicts could not be read, so the proof report is not assembled; try again")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal", "the proof report could not be assembled")
+		return
+	}
+	document, err := proofreport.Sign(report, a.PassportPrivateKey)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "report_signing_failed", "the proof report could not be signed")
+		return
+	}
+	var body []byte
+	switch format {
+	case "json":
+		writeJSON(w, http.StatusOK, document)
+		return
+	case "markdown":
+		body = proofreport.Markdown(document)
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="proof-report.md"`)
+	default:
+		if body, err = proofreport.HTML(document); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "the proof report could not be rendered")
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="proof-report.html"`)
+		// The page is self-contained: nothing may load, run, or frame it.
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox")
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
 func (a API) acceleratorLabCapabilities(w http.ResponseWriter, _ *http.Request) {
@@ -1621,7 +2059,7 @@ func (a API) optimizationCampaigns(w http.ResponseWriter, r *http.Request) {
 	data := make([]map[string]any, 0, len(campaigns))
 	quality := a.campaignQualityInputs(r.Context(), actor.TenantID, campaigns...)
 	for _, campaign := range campaigns {
-		data = append(data, optimizationCampaignResponse(campaign, quality[campaign.ID]))
+		data = append(data, optimizationCampaignResponse(a.servedCampaign(campaign), quality[campaign.ID]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": data})
 }
@@ -1654,7 +2092,7 @@ func (a API) approveOptimizationCampaign(w http.ResponseWriter, r *http.Request)
 		writeError(w, failure.status, failure.code, failure.message)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(approved.campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, approved.campaign)[approved.campaign.ID]), "execution": "queued", "operation": operationResponse(approved.operation), "provider_mutation": false, "machine_replacements_covered": approved.replacementsCovered})
+	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(approved.campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, approved.campaign)[approved.campaign.ID]), "execution": "queued", "operation": operationResponse(approved.operation), "provider_mutation": false, "machine_replacements_covered": approved.replacementsCovered})
 }
 
 type campaignApproval struct {
@@ -1688,6 +2126,12 @@ func (a API) approveCampaign(ctx context.Context, store optimizationCampaignStor
 	// says how many lost machines per setup the cap covers.
 	replacementsCovered := optimizationcampaign.MaxMachineReplacements
 	for _, candidate := range pending.Candidates {
+		if optimizationcampaign.AgentRun(pending) {
+			// An agent measures each setup on the customer's own GPUs;
+			// InferCrane buys no machine, so there is no price to source.
+			// The approval still bounds how long the run may measure.
+			break
+		}
 		var draft optimizer.DeploymentDraft
 		if json.Unmarshal([]byte(candidate.DeploymentSpecJSON), &draft) != nil {
 			return campaignApproval{}, &campaignFailure{http.StatusUnprocessableEntity, "optimization_candidate_invalid", "a setup's deployment specification is invalid"}
@@ -1755,7 +2199,7 @@ func (a API) cancelOptimizationCampaign(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "optimization_campaign.cancel", ResourceType: "optimization_campaign", ResourceName: campaign.ID, Outcome: "succeeded"})
-	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "cleanup_operation": operationResponse(cleanup)})
+	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "cleanup_operation": operationResponse(cleanup)})
 }
 
 func (a API) activateOptimizationCampaign(w http.ResponseWriter, r *http.Request) {
@@ -1800,7 +2244,7 @@ func (a API) activateOptimizationCampaign(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if selected.State == optimizationcampaign.CandidatePromoted || selected.State == optimizationcampaign.CandidateObserved {
-		writeJSON(w, http.StatusOK, map[string]any{"campaign": optimizationCampaignResponse(campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "activation": "already_completed", "automatic_promotion": false})
+		writeJSON(w, http.StatusOK, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "activation": "already_completed", "automatic_promotion": false})
 		return
 	}
 	if campaign.ApprovalExpiresAt == nil || !campaign.ApprovalExpiresAt.After(time.Now().UTC()) {
@@ -1814,7 +2258,7 @@ func (a API) activateOptimizationCampaign(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "optimization_campaign.activate", ResourceType: "optimization_campaign", ResourceName: campaign.ID, Outcome: "succeeded"})
-	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(campaign, a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "activation_operation": operationResponse(operation), "automatic_promotion": false})
+	writeJSON(w, http.StatusAccepted, map[string]any{"campaign": optimizationCampaignResponse(a.servedCampaign(campaign), a.campaignQualityInputs(r.Context(), actor.TenantID, campaign)[campaign.ID]), "activation_operation": operationResponse(operation), "automatic_promotion": false})
 }
 
 func optimizationCampaignResponse(campaign domain.OptimizationCampaign, quality campaignQualityInputs) map[string]any {
@@ -1834,13 +2278,20 @@ func optimizationCampaignResponse(campaign domain.OptimizationCampaign, quality 
 		if reason := recorded.Reasons[candidate.ProposalCandidateID]; reason != nil {
 			view["reason"] = reason
 		}
+		var row *domain.QualityEvidence
+		if evidence, found := quality.evidence[candidate.QualityEvidenceID]; found {
+			row = &evidence
+		}
+		if made := optimizationreport.CandidateTechnique(campaign, candidate, row, quality.migrationReading(candidate)); made != nil {
+			view["technique"] = made
+		}
 		candidates = append(candidates, view)
 	}
 	proofBoundary := "modeled evidence cannot qualify; measured benchmark, quality, and cost evidence are required before human activation"
 	if campaign.Intent == optimizationcampaign.IntentEvolveEndpoint {
 		proofBoundary = "modeled evidence cannot qualify; measured benchmark, quality, cost, and Release Guard evidence are required before human promotion"
 	}
-	response := map[string]any{"progress": optimizationcampaign.Progress(campaign, time.Now()), "id": campaign.ID, "input_digest": campaign.InputDigest, "model_identity": campaign.ModelIdentity, "objective": campaign.Objective, "source": campaign.Source, "intent": campaign.Intent, "target_deployment": campaign.TargetDeployment, "state": campaign.State, "max_candidates": campaign.MaxCandidates, "approved_max_cost_usd": campaign.ApprovedMaxCostUSD, "approval_expires_at": campaign.ApprovalExpiresAt, "approved_by": campaign.ApprovedBy, "approved_at": campaign.ApprovedAt, "cancel_requested": campaign.CancelRequested, "failure_code": campaign.FailureCode, "created_at": campaign.CreatedAt, "updated_at": campaign.UpdatedAt, "candidates": candidates, "proof_boundary": proofBoundary}
+	response := map[string]any{"progress": optimizationcampaign.Progress(campaign, time.Now()), "id": campaign.ID, "input_digest": campaign.InputDigest, "model_identity": campaign.ModelIdentity, "objective": campaign.Objective, "source": campaign.Source, "intent": campaign.Intent, "target_deployment": campaign.TargetDeployment, "target_endpoint": nullableText(campaign.TargetEndpoint), "agent_id": nullableText(campaign.AgentID), "state": campaign.State, "max_candidates": campaign.MaxCandidates, "approved_max_cost_usd": campaign.ApprovedMaxCostUSD, "approval_expires_at": campaign.ApprovalExpiresAt, "approved_by": campaign.ApprovedBy, "approved_at": campaign.ApprovedAt, "cancel_requested": campaign.CancelRequested, "failure_code": campaign.FailureCode, "created_at": campaign.CreatedAt, "updated_at": campaign.UpdatedAt, "candidates": candidates, "proof_boundary": proofBoundary}
 	if origin, proposed := continualoptimizer.DecodeOrigin(campaign.OriginJSON); proposed {
 		response["origin"] = origin
 	}
@@ -1853,10 +2304,29 @@ func optimizationCampaignResponse(campaign domain.OptimizationCampaign, quality 
 			response["diagnosis"] = recorded.Diagnosis
 		}
 		if recorded.Migration != nil {
-			response["migration"] = recorded.Migration
+			response["migration"] = campaignMigrationView{MigrationBaseline: *recorded.Migration, BaselineKind: campaignBaselineKind(campaign)}
 		}
 	}
 	return response
+}
+
+// campaignMigrationView is a migration campaign's baseline as its proposal
+// recorded it, with the kind the campaign recorded when it was created.
+type campaignMigrationView struct {
+	optimizer.MigrationBaseline
+	BaselineKind string `json:"baseline_kind"`
+}
+
+// migrationBaselineUnknown is the baseline kind of a migration campaign
+// created before the kind was recorded. It is not read from the binding the
+// campaign names, which may have changed since.
+const migrationBaselineUnknown = "unknown"
+
+func campaignBaselineKind(campaign domain.OptimizationCampaign) string {
+	if campaign.MigrationBaselineKind == "" {
+		return migrationBaselineUnknown
+	}
+	return campaign.MigrationBaselineKind
 }
 
 // campaignDiagnosisView is the diagnosis plan recorded on a campaign's
@@ -1896,7 +2366,7 @@ type campaignProposalView struct {
 	Warnings  []string
 	Workload  *campaignWorkloadView
 	Diagnosis *campaignDiagnosisView
-	// Migration names the closed API a migration campaign would replace.
+	// Migration names the baseline a migration campaign would replace.
 	Migration *optimizer.MigrationBaseline
 	// Reasons maps a proposal candidate ID to why it was proposed.
 	Reasons map[string]*optimizer.CandidateReason
@@ -2432,7 +2902,7 @@ func (a API) requestInspection(w http.ResponseWriter, r *http.Request) {
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
 	item, err := store.RequestInspectionForTenant(r.Context(), actor.TenantID, r.PathValue("id"))
 	if errors.Is(err, domain.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "request was not found")
+		a.hostedRequestInspection(w, r, actor.TenantID)
 		return
 	}
 	if err != nil {
@@ -2490,6 +2960,43 @@ func (a API) diagnoseEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "endpoint.doctor", ResourceType: "endpoint", ResourceName: r.PathValue("name"), Outcome: "succeeded"})
 	writeJSON(w, http.StatusOK, map[string]any{"data": data, "deterministic": true})
+}
+
+type hostedRequestStore interface {
+	HostedModelAPIRequestForTenant(context.Context, string, string) (domain.HostedModelAPIRequest, error)
+}
+
+// hostedRequestInspection answers request inspection for a hosted Model API
+// call. Hosted calls have no request log row; their billing record is what
+// InferCrane keeps, and the response says what that record does not hold.
+func (a API) hostedRequestInspection(w http.ResponseWriter, r *http.Request, tenant string) {
+	hosted, ok := a.Store.(hostedRequestStore)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "request was not found")
+		return
+	}
+	item, err := hosted.HostedModelAPIRequestForTenant(r.Context(), tenant, r.PathValue("id"))
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "request was not found in the request log or among hosted Model API calls")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "request evidence could not be read")
+		return
+	}
+	writeJSON(w, http.StatusOK, hostedRequestInspectionResponse(item))
+}
+
+func hostedRequestInspectionResponse(item domain.HostedModelAPIRequest) map[string]any {
+	return map[string]any{
+		"request_id": item.RequestID, "kind": "hosted_model_api", "model": item.Model, "billing_state": item.State,
+		"reserved_at": item.ReservedAt, "sent_at": item.TransmittedAt, "response_started_at": item.ResponseStartedAt, "updated_at": item.UpdatedAt,
+		"input_tokens": item.InputTokens, "output_tokens": item.OutputTokens, "charged_microusd": item.ChargedMicrousd,
+		"request_log":      "not_recorded",
+		"not_recorded":     []string{"status_code", "latency", "ttft", "routing", "supplier"},
+		"note":             "Hosted Model API calls are recorded by their billing record only. Status code, latency, time to first token, and routing are not recorded for them.",
+		"content_recorded": false,
+	}
 }
 
 func requestInspectionResponse(item domain.RequestInspection) map[string]any {
@@ -2786,7 +3293,45 @@ func (a API) endpoint(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "endpoint could not be resolved")
 		return
 	}
-	writeJSON(w, http.StatusOK, resolvedEndpointResponse(resolved))
+	response := resolvedEndpointResponse(resolved)
+	a.withActivePlanPass(r.Context(), actor.TenantID, resolved.ActivePlan, response)
+	writeJSON(w, http.StatusOK, response)
+}
+
+// activePlanPassStore reads whether the PASS a serving plan cites still holds.
+type activePlanPassStore interface {
+	MigrationPassSupersededBy(ctx context.Context, tenant, verdictID string) (*domain.MigrationQualityVerdict, error)
+}
+
+// withActivePlanPass adds, when the endpoint's active plan cites a migration
+// PASS (a canary or primary step), whether that PASS still holds, by the rule
+// the switch applies (optimizationcampaign.SupersedingVerdict).
+// active_plan_pass_superseded_by names the verdict that superseded it, and is
+// absent while it holds. active_plan_pass_read is on every plan that cites a
+// PASS: false when the verdicts could not be read, which is logged, so "not
+// known" never reads as "holds". The read changes nothing: traffic stays where
+// it is, and the switch refuses every further step that rests on a superseded
+// PASS. A plan that cites no verdict (no migration, rollback, or finish) gets
+// neither field.
+func (a API) withActivePlanPass(ctx context.Context, tenant string, plan domain.ServingPlan, response map[string]any) {
+	if plan.MigrationVerdictID == "" {
+		return
+	}
+	store, ok := a.Store.(activePlanPassStore)
+	if !ok {
+		response["active_plan_pass_read"] = false
+		return
+	}
+	by, err := store.MigrationPassSupersededBy(ctx, tenant, plan.MigrationVerdictID)
+	if err != nil {
+		slog.Default().Warn("the PASS an endpoint's active plan cites could not be read", "tenant", tenant, "plan", plan.ID, "verdict", plan.MigrationVerdictID, "error", err)
+		response["active_plan_pass_read"] = false
+		return
+	}
+	response["active_plan_pass_read"] = true
+	if by != nil {
+		response["active_plan_pass_superseded_by"] = map[string]any{"verdict_id": by.ID, "verdict": by.Verdict, "code": by.Code}
+	}
 }
 
 func (a API) endpointMonitoring(w http.ResponseWriter, r *http.Request) {
@@ -2900,6 +3445,12 @@ func (a API) readinessAssessment(ctx context.Context, store monitoringStore, ten
 }
 
 var errDiagnosisUnsupported = errors.New("endpoint diagnosis is not supported by this store")
+
+// endpointSetupStore reads what an endpoint runs now, for a plan that starts
+// from it.
+type endpointSetupStore interface {
+	EndpointActiveSetup(context.Context, string, string) (string, int, domain.DeploymentRevisionSpec, error)
+}
 
 // diagnosisWindowSeconds is the monitoring window a proposal diagnoses, the
 // same default the readiness endpoint uses.
@@ -3555,7 +4106,10 @@ func writeEndpointMutationError(w http.ResponseWriter, err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, domain.ErrNotFound) {
+	if errors.Is(err, store.ErrMigrationRead) {
+		// A read that failed is a server error; its text stays in the log.
+		writeError(w, http.StatusInternalServerError, "internal", "the migration's state could not be read")
+	} else if errors.Is(err, domain.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	} else if errors.Is(err, domain.ErrConflict) {
 		writeError(w, http.StatusConflict, "conflict", err.Error())
@@ -3693,6 +4247,13 @@ func (a API) consoleAccess(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a API) diagnostics(w http.ResponseWriter, r *http.Request) {
+	// The report describes this server, not the caller's workspace: its
+	// database, binary paths, and the operator's provider credentials. A
+	// workspace on a shared control plane gets none of it.
+	if actor, _ := r.Context().Value(identityKey{}).(domain.Principal); !a.operatorWorkspace(actor) {
+		writeError(w, http.StatusForbidden, "diagnostics_operator_only", "control-plane diagnostics are for the operator of this control plane; your workspace, sign-in, and endpoints are checked by infercrane doctor on your machine and infercrane doctor ENDPOINT")
+		return
+	}
 	if a.Diagnostics == nil {
 		writeError(w, http.StatusServiceUnavailable, "diagnostics_unavailable", "control-plane diagnostics are not configured")
 		return
@@ -3728,6 +4289,21 @@ func (a API) diagnostics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a.Diagnostics(r.Context(), cloud, serverless, aws, gcp, kubernetes, gpu))
+}
+
+// operatorWorkspace reports whether a principal belongs to one of the
+// operator's own workspaces: the bootstrap key's, or one allowed to read the
+// control plane's environment (the Model API operator workspace,
+// INFERCRANE_ENV_SECRET_TENANTS, or every workspace when that is "*" on a
+// control plane that serves one customer).
+func (a API) operatorWorkspace(actor domain.Principal) bool {
+	if actor.ID == "bootstrap" || actor.TenantID == secrets.BootstrapTenant {
+		return true
+	}
+	if checker, ok := a.Secrets.(interface{ AllowsTenant(string) bool }); ok && actor.TenantID != "" {
+		return checker.AllowsTenant(actor.TenantID)
+	}
+	return false
 }
 
 func (a API) controlPlaneInstances(w http.ResponseWriter, r *http.Request) {
@@ -3943,7 +4519,9 @@ func (a API) createFinOpsReport(w http.ResponseWriter, r *http.Request) {
 				ObservedAt *time.Time `json:"observed_at"`
 				ExpiresAt  *time.Time `json:"expires_at"`
 			}
-			if json.Unmarshal([]byte(b.CostMetadataJSON), &cost) == nil && cost.Available && cost.Hourly != nil && cost.Source != "" && cost.Currency != "" && cost.ObservedAt != nil && !cost.ObservedAt.Before(start) && !cost.ObservedAt.After(end) {
+			// A benchmark priced at InferCrane's rate is not the customer's
+			// cost, so it is no FinOps evidence.
+			if json.Unmarshal([]byte(pricewithheld.CostMetadata(a.managedCompute(), b.CostMetadataJSON)), &cost) == nil && cost.Available && cost.Hourly != nil && cost.Source != "" && cost.Currency != "" && cost.ObservedAt != nil && !cost.ObservedAt.Before(start) && !cost.ObservedAt.After(end) {
 				evidence = append(evidence, finops.CostEvidence{ID: b.ID, Scope: "deployment_hourly_rate", Resource: name, Source: cost.Source, Currency: cost.Currency, BillingUnit: "gpu_hour", EvidenceClass: "provider_reported", Amount: *cost.Hourly, ObservedAt: *cost.ObservedAt, ValidUntil: cost.ExpiresAt})
 			}
 		}
@@ -4731,18 +5309,23 @@ func (a API) runBenchmark(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "internal", "selected revision replica lookup failed")
 			return
 		}
+		var selected domain.Replica
 		selectedOrdinal := int(^uint(0) >> 1)
 		for _, replica := range replicas {
 			if replica.RevisionID == selectedRevisionID && replica.Health == "healthy" && (replica.LifecycleState == "ready" || replica.LifecycleState == "active") && replica.Endpoint != "" && replica.Ordinal < selectedOrdinal {
-				endpoint, provider, selectedOrdinal = replica.Endpoint, replica.Provider, replica.Ordinal
+				selected, selectedOrdinal = replica, replica.Ordinal
 			}
 		}
+		endpoint, provider = selected.Endpoint, selected.Provider
 		if provider == "" {
 			writeError(w, 409, "candidate_not_ready", "selected revision has no healthy ready endpoint")
 			return
 		}
 		backend := a.Backends[provider]
-		credential = backend.APIKey
+		// The replica is sent the credential it was started with and no other:
+		// its address belongs to the workload, which may be the tenant's own
+		// image in the tenant's own account.
+		credential = backend.workerCredential(deployment, selected)
 		if credential == "" {
 			writeError(w, 503, "benchmark_unavailable", "candidate benchmark credential is not configured for provider "+provider)
 			return
@@ -4805,7 +5388,12 @@ func (a API) runBenchmark(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	workload, _ := json.Marshal(map[string]any{"endpoint_type": "chat", "streaming": streaming, "request_count": request.Requests, "request_count_per_run": request.Requests, "profile_runs": request.Runs, "warmup_requests": request.WarmupRequests, "run_cooldown_seconds": request.Cooldown, "arrival_pattern": request.ArrivalPattern, "request_rate": request.RequestRate, "concurrency": request.Concurrency, "random_seed": request.RandomSeed, "input_tokens": request.InputTokens, "output_tokens": request.OutputTokens, "profile": request.Profile, "profile_version": request.ProfileVersion, "ttft_slo_ms": request.TTFTSLOMS, "tpot_slo_ms": request.TPOTSLOMS, "latency_slo_ms": request.LatencySLOMS, "confidence_95": measured.Confidence, "server_token_count": true, "revision_selector": selector, "direct_revision_validation": selectedRevisionID != deployment.ActiveRevisionID, "replicas": benchmarkReplicaCount})
-	runtimeConfig, _ := json.Marshal(support.BenchmarkRuntimeConfig(revisionSpec.RuntimeArgs, revisionSpec.RuntimeEnv))
+	recordedRuntime := support.BenchmarkRuntimeConfig(revisionSpec.RuntimeArgs, revisionSpec.RuntimeEnv)
+	if revisionSpec.KernelConfigs != nil {
+		// A benchmark of a revision with tuned kernels names the set it served.
+		recordedRuntime["kernel_configs"] = revisionSpec.KernelConfigs.Digest
+	}
+	runtimeConfig, _ := json.Marshal(recordedRuntime)
 	var gpuCount *int
 	if revisionSpec.GPU != "" {
 		count := revisionSpec.GPUCount
@@ -4827,7 +5415,7 @@ func (a API) runBenchmark(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal", "benchmark result could not be persisted")
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"benchmark": benchmarkResponse(persisted)})
+	writeJSON(w, http.StatusCreated, map[string]any{"benchmark": a.benchmarkResponse(persisted)})
 }
 
 func benchmarkCostMetadata(ctx context.Context, candidate any, tenant, deploymentID, revisionID string, startedAt, endedAt time.Time) []byte {
@@ -4855,6 +5443,8 @@ func benchmarkCostMetadata(ctx context.Context, candidate any, tenant, deploymen
 			"billing_unit": row.BillingUnit, "source": row.Source, "resource": row.Resource,
 			"evidence_class": row.EvidenceClass, "observed_at": row.ObservedAt,
 			"valid_until": row.ValidUntil, "revision_id": row.RevisionID,
+			// Cost evidence is what the tenant recorded for its deployment.
+			pricewithheld.OriginKey: pricewithheld.OriginTenantRecorded,
 		})
 		return encoded
 	}
@@ -4905,12 +5495,42 @@ func (a API) benchmarks(w http.ResponseWriter, r *http.Request) {
 	}
 	data := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		data = append(data, benchmarkResponse(row))
+		data = append(data, a.benchmarkResponse(row))
 	}
 	writeJSON(w, 200, map[string]any{"data": data})
 }
 
-func benchmarkResponse(row domain.BenchmarkResult) map[string]any {
+// managedCompute says this control plane sells managed compute (InferCrane
+// Cloud): a price from the operator's catalog is then InferCrane's, and
+// nothing it serves states it (pricewithheld).
+func (a API) managedCompute() bool { return a.ManagedDeployments.Enabled }
+
+// withholdInferCraneRate is the benchmarks as a reader may see them: a price
+// at InferCrane's rate is replaced by the reason it is not shown.
+func (a API) withholdInferCraneRate(rows []domain.BenchmarkResult) []domain.BenchmarkResult {
+	out := make([]domain.BenchmarkResult, len(rows))
+	for index, row := range rows {
+		row.CostMetadataJSON = pricewithheld.CostMetadata(a.managedCompute(), row.CostMetadataJSON)
+		out[index] = row
+	}
+	return out
+}
+
+// servedCampaign is a campaign as a reader may see it: each candidate's
+// measured evidence carries a copy of its benchmark's cost metadata, which
+// passes through the same rule as the benchmark rows.
+func (a API) servedCampaign(campaign domain.OptimizationCampaign) domain.OptimizationCampaign {
+	candidates := make([]domain.OptimizationCandidateRun, len(campaign.Candidates))
+	for index, candidate := range campaign.Candidates {
+		candidate.ActualEvidenceJSON = pricewithheld.Evidence(a.managedCompute(), candidate.ActualEvidenceJSON)
+		candidates[index] = candidate
+	}
+	campaign.Candidates = candidates
+	return campaign
+}
+
+func (a API) benchmarkResponse(row domain.BenchmarkResult) map[string]any {
+	row = a.withholdInferCraneRate([]domain.BenchmarkResult{row})[0]
 	return map[string]any{"id": row.ID, "deployment": row.DeploymentName, "revision_id": row.RevisionID, "model_artifact_id": row.ModelArtifactID, "model_identity": row.ModelIdentity, "runtime": row.Runtime, "runtime_version": row.RuntimeVersion, "runtime_configuration": json.RawMessage(row.RuntimeConfigJSON), "provider": row.Provider, "region": row.Region, "gpu": row.GPU, "gpu_count": row.GPUCount, "compute_mode": row.ComputeMode, "tool": row.Tool, "tool_version": row.ToolVersion, "workload": json.RawMessage(row.WorkloadJSON), "reproduction_command": row.ReproductionCommand, "request_count": row.RequestCount, "succeeded": row.Succeeded, "failed": row.Failed, "duration_seconds": row.DurationSeconds, "request_throughput": row.RequestThroughput, "output_token_throughput": row.OutputTokenThroughput, "ttft_p50_ms": row.TTFTP50MS, "ttft_p95_ms": row.TTFTP95MS, "tpot_p50_ms": row.TPOTP50MS, "tpot_p95_ms": row.TPOTP95MS, "latency_p50_ms": row.LatencyP50MS, "latency_p95_ms": row.LatencyP95MS, "goodput": row.Goodput, "gpu_utilization": row.GPUUtilization, "cost_metadata": json.RawMessage(row.CostMetadataJSON), "created_at": row.CreatedAt}
 }
 
@@ -5088,6 +5708,9 @@ func (a API) evaluateLab(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal", "lab evidence lookup failed")
 		return
 	}
+	// A price at InferCrane's rate is not the customer's: their Lab neither
+	// states it nor ranks or limits on it.
+	evidence = a.withholdInferCraneRate(evidence)
 	value, err := lab.Evaluate(lab.Input{ModelIdentity: request.ModelIdentity, Objective: request.Objective, WorkloadProfile: request.WorkloadProfile, MaxTTFTP95MS: request.MaxTTFTP95MS, MaxTPOTP95MS: request.MaxTPOTP95MS, MaxErrorRate: request.MaxErrorRate, MinGoodput: request.MinGoodput, MinOutputTPS: request.MinOutputTPS, MaxHourlyCost: request.MaxHourlyCost, Region: request.Region, MaxGPUCount: request.MaxGPUCount, WorkloadDigest: request.WorkloadDigest}, evidence)
 	if err != nil {
 		writeError(w, 500, "internal", "lab evidence could not be canonicalized")
@@ -5128,6 +5751,15 @@ func (a API) createPassport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, 500, "internal", "passport evidence could not be assembled")
 		return
+	}
+	// The passport is signed as issued, so a price at InferCrane's rate is
+	// left out before its evidence is finalized.
+	for index := range payload.Benchmarks {
+		payload.Benchmarks[index].CostMetadata = json.RawMessage(pricewithheld.CostMetadata(a.managedCompute(), string(payload.Benchmarks[index].CostMetadata)))
+	}
+	if guard := payload.GuardEvaluation; guard != nil {
+		metrics, reasons := pricewithheld.GuardEvaluation(a.managedCompute(), string(guard.Metrics), string(guard.Reasons))
+		guard.Metrics, guard.Reasons = json.RawMessage(metrics), json.RawMessage(reasons)
 	}
 	payload.Qualification = passport.SelectQualification(a.Integrations, payload.RevisionSpec)
 	passport.FinalizeEvidence(&payload)
@@ -5315,14 +5947,11 @@ func (a API) recommendDeployment(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		for _, compatibility := range a.Integrations.Compatibility {
-			if compatibility.Runtime == row.Runtime && compatibility.Cloud == row.Provider && string(compatibility.Mode) == row.ComputeMode {
-				row.QualificationState = string(compatibility.State)
-				row.Qualified = runtimeVersionQualified && (compatibility.State == integration.QualificationReal || compatibility.State == integration.QualificationLocal)
-				if !runtimeVersionQualified {
-					row.QualificationState = "runtime-version-mismatch"
-				}
-				break
+		if compatibility, found := integration.SelectCompatibility(a.Integrations.Compatibility, row.Runtime, row.Provider, integration.ComputeMode(row.ComputeMode), row.GPU, row.RuntimeVersion); found {
+			row.QualificationState = string(compatibility.State)
+			row.Qualified = runtimeVersionQualified && (compatibility.State == integration.QualificationReal || compatibility.State == integration.QualificationLocal)
+			if !runtimeVersionQualified {
+				row.QualificationState = "runtime-version-mismatch"
 			}
 		}
 		if capacity, capacityErr := store.LatestCapacityEvidence(r.Context(), principal.TenantID, row.Provider, row.Runtime, row.ComputeMode, row.Region, row.GPU, row.GPUCount); capacityErr == nil {
@@ -5335,7 +5964,9 @@ func (a API) recommendDeployment(w http.ResponseWriter, r *http.Request) {
 			Source     string     `json:"source"`
 			ObservedAt *time.Time `json:"observed_at"`
 		}
-		if json.Unmarshal([]byte(benchmark.CostMetadataJSON), &cost) == nil && cost.Available && cost.Hourly != nil && cost.Source != "" && cost.ObservedAt != nil {
+		// A price at InferCrane's rate is not the customer's, so the
+		// recommendation neither states it nor checks their cost limit with it.
+		if json.Unmarshal([]byte(pricewithheld.CostMetadata(a.managedCompute(), benchmark.CostMetadataJSON)), &cost) == nil && cost.Available && cost.Hourly != nil && cost.Source != "" && cost.ObservedAt != nil {
 			row.HourlyCost, row.CostSource, row.CostObservedAt = cost.Hourly, cost.Source, cost.ObservedAt
 		}
 		evidence = append(evidence, row)
@@ -5399,14 +6030,30 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key is required and must not exceed 128 characters")
 		return
 	}
+	forgetUnreachable := false
+	if raw, present := r.URL.Query()["forget_unreachable"]; present {
+		if len(raw) != 1 || (raw[0] != "true" && raw[0] != "false") {
+			writeError(w, http.StatusBadRequest, "invalid_request", "forget_unreachable must be true or false")
+			return
+		}
+		forgetUnreachable = raw[0] == "true"
+	}
 	principal := r.Context().Value(identityKey{}).(domain.Principal)
 	resolved, err := a.Store.ResolveForTenant(r.Context(), principal.TenantID, r.PathValue("name"))
 	if errors.Is(err, domain.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		a.resubmitStalledDeploymentDelete(w, r, principal, key, forgetUnreachable)
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "deployment lookup failed")
+		return
+	}
+	if forgetUnreachable {
+		// Forgetting acts only on a deployment whose delete already stalled.
+		// A name that resolves is a live deployment, possibly a new one that
+		// reuses the name of the one the caller meant, and must get a normal
+		// delete that reaches its provider.
+		writeError(w, http.StatusConflict, "forget_requires_stalled_delete", fmt.Sprintf("Nothing was changed. %s is a live deployment, and forget_unreachable applies only to a deployment whose delete already failed. Delete it normally first (infercrane delete %s --yes). If that delete fails with provider_backend_unavailable, run it again with --forget-unreachable.", resolved.Deployment.Name, resolved.Deployment.Name))
 		return
 	}
 	request := workflows.DeleteRequest{DeploymentID: resolved.Deployment.ID, Name: resolved.Deployment.Name, Actor: principal.Name, TenantID: principal.TenantID}
@@ -5418,7 +6065,17 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	operation, created, err := a.Store.SubmitDeploymentDelete(r.Context(), principal.TenantID, resolved.Deployment.Name, resolved.Deployment.ID, domain.Operation{Kind: deleteKind, IdempotencyKey: key, RequestJSON: string(encoded)})
+	// A serverless deploy cancelled before its endpoint registered a target
+	// still needs the serverless cleanup.
+	if open, openErr := a.Store.ActiveOperationForResource(r.Context(), principal.TenantID, "deployment", resolved.Deployment.Name); openErr == nil && open.Kind == workflows.ServerlessConvergeKind {
+		deleteKind = workflows.ServerlessDeleteKind
+	}
+	deletion, err := a.Store.SubmitDeploymentDeleteCancelling(r.Context(), principal.TenantID, resolved.Deployment.Name, resolved.Deployment.ID, domain.Operation{Kind: deleteKind, IdempotencyKey: key, RequestJSON: string(encoded)}, workflows.DeleteCancelsKinds())
+	var open *store.OpenOperationError
+	if errors.As(err, &open) {
+		writeError(w, http.StatusConflict, "unresolved_operation", unresolvedOperationMessage(open))
+		return
+	}
 	if errors.Is(err, domain.ErrConflict) {
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 		return
@@ -5427,8 +6084,87 @@ func (a API) deleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "deletion could not be submitted")
 		return
 	}
-	w.Header().Set("Location", "/api/v1/operations/"+operation.ID)
-	writeJSON(w, http.StatusAccepted, map[string]any{"operation": operationResponse(operation), "created": created})
+	response := map[string]any{"operation": operationResponse(deletion.Operation), "created": deletion.Created}
+	if cancelled := deletion.Cancelled; cancelled != nil {
+		// Recorded as operation cancel records it.
+		_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: principal.TenantID, Actor: principal.Name, Action: "operation.cancel", ResourceType: "operation", ResourceName: cancelled.ID, Outcome: "accepted", Payload: `{"cancelled_by":"deployment.delete"}`})
+		response["cancelled_operation"] = operationResponse(*cancelled)
+	}
+	w.Header().Set("Location", "/api/v1/operations/"+deletion.Operation.ID)
+	writeJSON(w, http.StatusAccepted, response)
+}
+
+type stalledDeploymentDeleteStore interface {
+	StalledDeploymentDeleteForTenant(context.Context, string, string, []string) (store.StalledDeploymentDelete, error)
+	ResubmitDeploymentDelete(context.Context, string, string, string, domain.Operation) (store.DeploymentDeletion, error)
+}
+
+// resubmitStalledDeploymentDelete retries the delete of a deployment whose
+// earlier delete was accepted but failed or was cancelled. Routing was
+// withdrawn then, so the deployment no longer resolves by name; only its
+// cleanup is queued again, with the same operation kind.
+func (a API) resubmitStalledDeploymentDelete(w http.ResponseWriter, r *http.Request, principal domain.Principal, key string, forgetUnreachable bool) {
+	stalledStore, ok := a.Store.(stalledDeploymentDeleteStore)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		return
+	}
+	name := r.PathValue("name")
+	stalled, err := stalledStore.StalledDeploymentDeleteForTenant(r.Context(), principal.TenantID, name, []string{workflows.DeleteKind, workflows.ServerlessDeleteKind})
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "deployment lookup failed")
+		return
+	}
+	if forgetUnreachable && stalled.Kind == workflows.ServerlessDeleteKind {
+		writeForgetUnreachableServerless(w)
+		return
+	}
+	request := workflows.DeleteRequest{DeploymentID: stalled.DeploymentID, Name: name, Actor: principal.Name, TenantID: principal.TenantID, ForgetUnreachable: forgetUnreachable}
+	encoded, _ := json.Marshal(request)
+	deletion, err := stalledStore.ResubmitDeploymentDelete(r.Context(), principal.TenantID, name, stalled.DeploymentID, domain.Operation{Kind: stalled.Kind, IdempotencyKey: key, RequestJSON: string(encoded)})
+	if errors.Is(err, domain.ErrConflict) {
+		writeError(w, http.StatusConflict, "conflict", err.Error())
+		return
+	}
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "deployment was not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "deletion could not be submitted")
+		return
+	}
+	w.Header().Set("Location", "/api/v1/operations/"+deletion.Operation.ID)
+	response := map[string]any{"operation": operationResponse(deletion.Operation), "created": deletion.Created}
+	if deletion.Created {
+		// A replayed Idempotency-Key returns the operation it named, which
+		// may be the failed delete itself; only a new operation is a retry.
+		response["retried_stalled_delete"] = true
+	}
+	writeJSON(w, http.StatusAccepted, response)
+}
+
+// writeForgetUnreachableServerless refuses forget_unreachable for a
+// serverless delete: its cleanup runs through the serverless backend that
+// created the endpoint and never forgets anything.
+func writeForgetUnreachableServerless(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, "invalid_request", "forget_unreachable applies only to replica deployments; this deployment is deleted through its serverless backend, which forget_unreachable does not change")
+}
+
+// unresolvedOperationMessage says why a delete left the deployment's
+// unfinished operation alone, and what to do instead.
+func unresolvedOperationMessage(open *store.OpenOperationError) string {
+	switch {
+	case open.Running && open.Status == "cancelling":
+		return fmt.Sprintf("Operation %s (%s) is being cancelled, and a worker is running its cleanup now. Nothing was changed. Follow it with infercrane operation watch %s, and delete again if the deployment is still listed afterwards.", open.ID, open.Kind, open.ID)
+	case open.Running:
+		return fmt.Sprintf("Operation %s (%s) is running on a worker right now, so deleting now could race the provider calls it is making. Nothing was changed. Delete again when it waits between attempts, usually within a minute, or cancel it with infercrane operation cancel %s.", open.ID, open.Kind, open.ID)
+	}
+	return fmt.Sprintf("Operation %s (%s) is still %s. Delete cancels an unfinished deploy by itself, but not other changes to a deployment that may be serving traffic. Nothing was changed. Wait for it, or cancel it with infercrane operation cancel %s, then delete again.", open.ID, open.Kind, open.Status, open.ID)
 }
 
 func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
@@ -5459,7 +6195,8 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 	ownedCompute := request.BillingMode == "provider_account" && request.ComputeConnectionID == "" && a.workspaceOwnsProvider(principal, request.Cloud)
 	if request.BillingMode == "provider_account" && principal.ID != "bootstrap" && !ownedCompute {
 		if request.ComputeConnectionID == "" || a.ComputeConnections == nil {
-			writeError(w, http.StatusConflict, "compute_connection_required", "provider-account deployments require a verified tenant compute connection or an operator compute grant for this workspace")
+			message, remediation := computeConnectionRequired(request.Cloud, a.ComputeConnections != nil)
+			writeErrorWithRemediation(w, http.StatusConflict, "compute_connection_required", message, remediation)
 			return
 		}
 		connection, connectionErr := a.ComputeConnections.Get(r.Context(), principal.TenantID, request.ComputeConnectionID)
@@ -5479,10 +6216,16 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, "compute_connection_mismatch", "provider adapter does not match the selected compute connection")
 			return
 		}
+		if refuseUnopenedConnectionLaunch(w, connection) {
+			return
+		}
 		request.ProviderAdapter = connection.Adapter
 	} else if request.ProviderAdapter == "" {
 		request.ProviderAdapter = a.DefaultProviderAdapters[request.Cloud]
 	}
+	// Validation fills in a built-in runtime's own workload, so whether the
+	// request brought its own image is read before it.
+	builtInImage := request.Workload.Empty()
 	if err := request.Validate(); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", err.Error())
 		return
@@ -5494,9 +6237,17 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	if request.BillingMode != "provider_account" || principal.ID == "bootstrap" {
 		if !a.computeProviderSupports(request.Cloud, request.BillingMode) && (principal.ID != "bootstrap" || len(a.ComputeProviders) > 0) {
+			if request.BillingMode == "customer_wallet" {
+				writeErrorWithRemediation(w, http.StatusConflict, "compute_connection_required", "Prepaid GPUs (InferCrane Cloud) are not open on this control plane.", "Deploy on your own RunPod account instead: connect it in the dashboard under Settings → Connections, then deploy with --compute-connection NAME.")
+				return
+			}
 			writeError(w, http.StatusConflict, "compute_connection_required", "this control plane has no ready compute connection for "+request.Cloud)
 			return
 		}
+	}
+	if refused := a.prerequisiteRefusal(request.ProviderAdapter, request.Runtime); refused != "" {
+		writeError(w, http.StatusUnprocessableEntity, "prerequisite_not_configured", refused)
+		return
 	}
 	if failure := a.validateModelImports(r.Context(), principal.TenantID, request.Model, request.ModelRevision, request.ModelAdapters); failure != nil {
 		writeError(w, failure.Status, failure.Code, failure.Message)
@@ -5520,6 +6271,7 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	contextFit := a.fitContextLength(r.Context(), principal.TenantID, &request, builtInImage)
 	request.Actor, request.TenantID = principal.Name, principal.TenantID
 	if request.ComputeMode == "" {
 		request.ComputeMode = "elastic"
@@ -5580,6 +6332,9 @@ func (a API) createCloudDeployment(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 	response := map[string]any{"deployment": deploymentResponse(deployment), "operation": operationResponse(operation), "created": created}
+	if contextFit != nil {
+		response["context_length"] = contextFit
+	}
 	if managedReservation.ID != "" {
 		response["billing"] = map[string]any{"funding_mode": "prepaid", "reservation": managedReservation, "reservation_is_charge": false}
 	}
@@ -5636,6 +6391,10 @@ func (a API) createComputeConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must contain exactly one JSON object")
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(request.Provider), "aws") {
+		a.createAWSConnection(w, r, request)
 		return
 	}
 	actor := r.Context().Value(identityKey{}).(domain.Principal)
@@ -5749,6 +6508,9 @@ func (a API) validateOptimizationCompute(ctx context.Context, actor domain.Princ
 	}
 	if connection.Status != "verified" || connection.Provider != draft.Provider.Cloud || connection.Adapter != draft.Provider.Adapter {
 		return errors.New("optimization compute connection does not match the candidate provider")
+	}
+	if connection.Provider == "aws" {
+		return errors.New("InferCrane does not start GPU servers in a connected AWS account yet")
 	}
 	return nil
 }
@@ -6605,6 +7367,7 @@ func (a API) deployment(w http.ResponseWriter, r *http.Request) {
 	}
 	guardData := make([]map[string]any, 0, len(guardEvaluations))
 	for _, evaluation := range guardEvaluations {
+		evaluation.MetricsJSON, evaluation.ReasonCodesJSON = pricewithheld.GuardEvaluation(a.managedCompute(), evaluation.MetricsJSON, evaluation.ReasonCodesJSON)
 		guardData = append(guardData, releaseGuardResponse(evaluation))
 	}
 	deploymentData := deploymentResponse(resolved.Deployment)
@@ -7133,6 +7896,20 @@ func (a API) auth(action authz.Action, next http.HandlerFunc) http.HandlerFunc {
 			principal = domain.Principal{ID: "bootstrap", TenantID: "global", Name: "bootstrap", Role: string(authz.Admin), Kind: "bootstrap", Scopes: authz.DefaultScopeNames(authz.Admin)}
 		} else if a.Authenticator != nil && token != "" {
 			resolved, err := a.Authenticator.AuthenticatePrincipal(r.Context(), token)
+			if errors.Is(err, domain.ErrWorkspaceSuspended) {
+				writeError(w, http.StatusForbidden, "workspace_suspended", "this workspace is suspended; contact InferCrane to restore access")
+				return
+			}
+			if errors.Is(err, domain.ErrRateLimited) {
+				w.Header().Set("Retry-After", "60")
+				writeError(w, http.StatusTooManyRequests, "signup_rate_limited", "Many people are signing up right now, so your workspace could not be created yet. Your sign-in worked; reload the page in a minute.")
+				return
+			}
+			if errors.Is(err, domain.ErrIdentityUnavailable) {
+				w.Header().Set("Retry-After", "5")
+				writeError(w, http.StatusServiceUnavailable, "identity_unavailable", "Your sign-in could not be checked just now. Retry in a few seconds.")
+				return
+			}
 			if err == nil {
 				principal = resolved
 			}
@@ -7150,7 +7927,7 @@ func (a API) auth(action authz.Action, next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if principal.Kind == clilogin.PrincipalKind {
-			a.CLISessionUsage.Touch(r.Context(), principal.ID)
+			a.CLISessionUsage.Touch(r.Context(), principal.ID, r.Header.Get("User-Agent"))
 		}
 		if !authz.AllowedScoped(authz.Role(principal.Role), principal.Scopes, action) {
 			writeError(w, http.StatusForbidden, "forbidden", "principal is not allowed to perform this action")
@@ -7291,6 +8068,34 @@ func operationResponse(op domain.Operation) map[string]any {
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	category, retryable, remediation := classifyError(status, code)
 	writeJSON(w, status, map[string]any{"error": map[string]any{"code": code, "category": category, "message": message, "retryable": retryable, "remediation": remediation}})
+}
+
+// writeErrorWithRemediation is writeError for a refusal with one known fix,
+// which replaces the remediation its status class would get.
+func writeErrorWithRemediation(w http.ResponseWriter, status int, code, message, remediation string) {
+	category, retryable, _ := classifyError(status, code)
+	writeJSON(w, status, map[string]any{"error": map[string]any{"code": code, "category": category, "message": message, "retryable": retryable, "remediation": remediation}})
+}
+
+// computeConnectionRequired words the refusal of a deployment by a workspace
+// that has no compute of its own on the cloud: what is missing, and the one
+// place or command that fixes it. A workspace can connect only its own RunPod
+// account, and only where the control plane can store the key.
+func computeConnectionRequired(cloud string, connectionsStored bool) (message, remediation string) {
+	switch {
+	case !connectionsStored:
+		return "This workspace has no compute of its own on " + cloud + ", and this control plane cannot store compute connections.",
+			"Ask its operator to set INFERCRANE_CREDENTIAL_ENCRYPTION_KEY so workspaces can connect a RunPod account, or to open " + cloud + " to this workspace with INFERCRANE_OPERATOR_COMPUTE_TENANTS."
+	case cloud == "runpod":
+		return "No RunPod account is connected for this deployment. A deployment here runs on your own RunPod account.",
+			"Connect your RunPod account in the dashboard under Settings → Connections, then deploy again with --compute-connection NAME (compute_connection_id in the API)."
+	case cloud == "aws":
+		return "This workspace has no compute of its own on aws, and InferCrane does not start GPU servers in a connected AWS account yet.",
+			"Deploy on a RunPod account you connect in the dashboard under Settings → Connections (--cloud runpod --compute-connection NAME). You can connect your AWS account there now to check its role and GPU quota, or ask this control plane's operator to open aws to this workspace."
+	default:
+		return "This workspace has no compute of its own on " + cloud + ".",
+			"Deploy on a RunPod account you connect in the dashboard under Settings → Connections (--cloud runpod --compute-connection NAME), or ask this control plane's operator to open " + cloud + " to this workspace."
+	}
 }
 
 func classifyError(status int, code string) (category string, retryable bool, remediation string) {

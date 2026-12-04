@@ -11,14 +11,22 @@ import (
 
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/integration"
+	"github.com/infercrane/infercrane/internal/kerneltuning"
 	"github.com/infercrane/infercrane/internal/modelimport"
 	"github.com/infercrane/infercrane/internal/operations"
+	"github.com/infercrane/infercrane/internal/optimizationcapability"
 	"github.com/infercrane/infercrane/internal/provision"
 	"github.com/infercrane/infercrane/internal/router"
 	"github.com/infercrane/infercrane/internal/runtimecontract"
 	"github.com/infercrane/infercrane/internal/servingcontract"
 	"github.com/infercrane/infercrane/internal/support"
 )
+
+// DeleteCancelsKinds returns the unfinished operations a deployment delete
+// cancels by itself, when no worker holds them: a deploy, whose own
+// cancellation runs the same cleanup the delete does. Any other unfinished
+// operation refuses the delete.
+func DeleteCancelsKinds() []string { return []string{ConvergeKind, ServerlessConvergeKind} }
 
 const (
 	ConvergeKind           = "deployment.converge"
@@ -98,6 +106,7 @@ type CloudRequest struct {
 	RevisionID             string                   `json:"revision_id,omitempty"`
 	RuntimeArgs            []string                 `json:"runtime_args,omitempty"`
 	RuntimeEnv             map[string]string        `json:"runtime_env,omitempty"`
+	KernelConfigs          *domain.KernelConfigSet  `json:"kernel_configs,omitempty"`
 	Port                   int                      `json:"port,omitempty"`
 	MinReplicas            int                      `json:"min_replicas,omitempty"`
 	MaxReplicas            int                      `json:"max_replicas,omitempty"`
@@ -137,14 +146,18 @@ func (r *CloudRequest) Validate() error {
 	if r.Runtime == "" {
 		r.Runtime = support.DefaultRuntime
 	}
-	if r.RuntimeVersion == "" {
-		if r.Runtime == support.DefaultRuntime {
-			r.RuntimeVersion = support.DefaultRuntimeVersion
-		} else if r.Runtime == "sglang" {
-			r.RuntimeVersion = support.SGLangRuntimeVersion
+	// A built-in runtime's release reads as its image catalog writes it
+	// ("v0.34.0" is "0.34.0"); another runtime's version is kept as given.
+	if current := support.CurrentRuntimeVersion(r.Runtime); current != "" {
+		if r.RuntimeVersion = support.NormalizeRuntimeVersion(r.RuntimeVersion); r.RuntimeVersion == "" {
+			r.RuntimeVersion = current
 		}
 	}
-	r.Workload = support.NormalizeWorkload(r.Runtime, r.GPU, r.Workload)
+	pinnedImage := r.Workload.Empty()
+	r.Workload = support.NormalizeWorkload(r.Runtime, r.RuntimeVersion, r.GPU, r.Workload)
+	// An SGLang server takes the worker key through its configuration file;
+	// a stored revision gets it the next time it is provisioned.
+	r.Workload = support.WithEngineKey(r.Runtime, r.Workload)
 	if !r.Workload.Empty() {
 		if providedPort != 0 && providedPort != r.Workload.Port {
 			return errors.New("port conflicts with workload.port")
@@ -236,14 +249,48 @@ func (r *CloudRequest) Validate() error {
 	if err := support.ValidateRuntimeEnv(r.Runtime, r.RuntimeVersion, r.GPU, r.Workload, r.RuntimeEnv); err != nil {
 		return err
 	}
+	if err := kerneltuning.ValidateForDeployment(r.KernelConfigs, r.Runtime, r.RuntimeVersion, r.GPU, r.Workload.Empty()); err != nil {
+		return fmt.Errorf("kernel configs: %w", err)
+	}
 	if err := modelimport.ValidateDeployment(r.Model, r.ModelRevision, r.Runtime, r.ComputeMode, r.ModelAdapters, r.RuntimeArgs); err != nil {
+		return err
+	}
+	// Extra engine arguments are a reviewed set on a built-in runtime's own
+	// image; a few flags are refused whatever the runtime or image.
+	if pinnedImage {
+		if err := optimizationcapability.ValidateEngineArgs(r.Runtime, r.RuntimeArgs); err != nil {
+			return err
+		}
+	} else if err := optimizationcapability.RefuseUnsafeEngineArgs(r.RuntimeArgs); err != nil {
 		return err
 	}
 	// An operator-declared SkyPilot cloud is admitted only by its exact adapter identity.
 	if err := support.V1().ValidateProvider(r.Runtime, r.Cloud, r.ComputeMode, r.ProviderAdapter); err != nil {
 		return err
 	}
-	return support.V1().ValidateAccelerator(r.Runtime, r.Cloud, r.ComputeMode, r.ProviderAdapter, r.GPU)
+	if err := support.V1().ValidateAccelerator(r.Runtime, r.Cloud, r.ComputeMode, r.ProviderAdapter, r.GPU); err != nil {
+		return err
+	}
+	// A built-in runtime release must have its own pinned image: a revision on
+	// another release would otherwise run the current image while recording a
+	// version it does not run. A custom workload brings its own image, a
+	// serverless worker runs the operator's template image, and a Dynamo
+	// serving graph runs the operator's Dynamo image and version.
+	if pinnedImage && r.ComputeMode != "serverless" && r.Serving.Empty() {
+		return support.ValidateRuntimeVersion(r.Runtime, r.RuntimeVersion, r.GPU)
+	}
+	return nil
+}
+
+// imageRelease is the engine release whose pinned image provisioning fills
+// in. A serverless worker runs the operator's template image whatever the
+// revision records, so its filled workload only carries the contract's paths
+// and port, taken from the current release.
+func (r CloudRequest) imageRelease() string {
+	if r.ComputeMode == "serverless" {
+		return ""
+	}
+	return r.RuntimeVersion
 }
 
 type DeleteRequest struct {
@@ -251,6 +298,80 @@ type DeleteRequest struct {
 	Name         string `json:"name"`
 	Actor        string `json:"actor,omitempty"`
 	TenantID     string `json:"tenant_id,omitempty"`
+	// ForgetUnreachable removes replicas whose provider has no replica
+	// backend registered in this control plane from InferCrane's records
+	// without any provider call. Replicas on a registered provider are still
+	// deleted at the provider and verified absent.
+	ForgetUnreachable bool `json:"forget_unreachable,omitempty"`
+}
+
+// ForgottenReplica is a replica a delete removed from InferCrane's records
+// only. Nothing at its provider was touched, so the resource it names may
+// still exist there.
+type ForgottenReplica struct {
+	Ordinal            int    `json:"ordinal"`
+	Provider           string `json:"provider"`
+	ProviderResourceID string `json:"provider_resource_id,omitempty"`
+	ExternalKey        string `json:"external_key,omitempty"`
+}
+
+// unreachableProviderError is the permanent failure of a delete that met a
+// replica on a provider this control plane cannot reach. It says that
+// nothing at the provider was touched and how to remove the records only.
+func unreachableProviderError(name string, cause error) error {
+	return fmt.Errorf("%w. Nothing at the provider was touched. To remove %s from InferCrane's records only, delete it again with forget_unreachable (infercrane delete %s --forget-unreachable --yes), then delete any resource left at the provider yourself", cause, name, name)
+}
+
+// recordsOnlyDetailsKey marks, in a replica's provider details, that a
+// delete removed it from InferCrane's records only.
+const recordsOnlyDetailsKey = "records_only_delete"
+
+// withRecordsOnlyMark adds the records-only mark, with the replica's
+// endpoint (which deletion clears), to its provider details.
+func withRecordsOnlyMark(details, endpoint string) (string, error) {
+	fields := map[string]any{}
+	if strings.TrimSpace(details) != "" {
+		if err := json.Unmarshal([]byte(details), &fields); err != nil {
+			return "", fmt.Errorf("replica provider details are not a JSON object: %w", err)
+		}
+	}
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	fields[recordsOnlyDetailsKey] = map[string]any{"endpoint": endpoint, "provider_touched": false}
+	encoded, err := json.Marshal(fields)
+	return string(encoded), err
+}
+
+// recordsOnlyMark reports whether a replica was removed from the records
+// only, and the endpoint it had then.
+func recordsOnlyMark(details string) (string, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(details), &fields) != nil {
+		return "", false
+	}
+	raw, ok := fields[recordsOnlyDetailsKey]
+	if !ok {
+		return "", false
+	}
+	var mark struct {
+		Endpoint string `json:"endpoint"`
+	}
+	_ = json.Unmarshal(raw, &mark)
+	return mark.Endpoint, true
+}
+
+// forgottenResult is the delete result when some replicas were removed from
+// InferCrane's records only.
+func forgottenResult(replicas int, forgotten []ForgottenReplica) string {
+	if len(forgotten) == 0 {
+		return `{"deleted":true}`
+	}
+	encoded, _ := json.Marshal(map[string]any{
+		"deleted": true, "replicas": replicas, "records_only": forgotten,
+		"provider_untouched": "These replicas were removed from InferCrane's records only. No replica backend for their provider is registered in this control plane, so nothing at the provider was touched. Check the provider and delete any resource that still exists there.",
+	})
+	return string(encoded)
 }
 
 type CloudStore interface {
@@ -328,10 +449,18 @@ type ReplicaBackend struct {
 	Provider             ReplicaProvider
 	Capacity             CapacityAdvisor
 	ResolveProvider      func(context.Context, string, string, string) (ReplicaProvider, CapacityAdvisor, string, error)
+	// ResolveOperatorProvider returns the provider for one deployment on the
+	// operator's own account, with the worker credential that deployment's
+	// workers are started with. An adapter that starts every worker from one
+	// operator-provisioned secret leaves it nil and Provider is used.
+	ResolveOperatorProvider func(ctx context.Context, tenant, deploymentID string) (ReplicaProvider, CapacityAdvisor, string, error)
 }
 
 func (b ReplicaBackend) resolveProvider(ctx context.Context, tenant, connectionID, deploymentID string) (ReplicaProvider, CapacityAdvisor, string, error) {
 	if connectionID == "" {
+		if b.ResolveOperatorProvider != nil {
+			return b.ResolveOperatorProvider(ctx, tenant, deploymentID)
+		}
 		return b.Provider, b.Capacity, "", nil
 	}
 	if b.ResolveProvider == nil {
@@ -518,7 +647,7 @@ func CloudHandlersWithBackendsAndDrain(store CloudStore, backends ReplicaBackend
 			return "", operations.Permanent("runtime_backend_unavailable", err)
 		}
 		if request.Workload.Empty() && !runtimeBackend.Profile.DefaultWorkload.Empty() {
-			workload, workloadErr := runtimeBackend.Profile.WorkloadFor(request.GPU)
+			workload, workloadErr := runtimeBackend.Profile.WorkloadFor(request.GPU, request.imageRelease())
 			if workloadErr != nil {
 				return "", operations.Permanent("runtime_platform_unsupported", workloadErr)
 			}
@@ -675,13 +804,37 @@ func CloudHandlersWithBackendsAndDrain(store CloudStore, backends ReplicaBackend
 		if connectionErr != nil {
 			return "", operations.Retryable("compute_connection_lookup_failed", connectionErr)
 		}
+		// A replica removed from the records only keeps a mark in its
+		// provider details, so a later attempt of this delete (after a
+		// pending provider delete, a transient error, or a lost lease) still
+		// reports it and still removes its target.
+		forgottenNow := map[string]string{}
 		for _, replica := range replicas {
 			if replica.LifecycleState == "deleted" {
 				continue
 			}
 			replicaBackend, backendErr := backends.ForProvider(replica.Provider)
 			if backendErr != nil {
-				return "", operations.Permanent("provider_backend_unavailable", backendErr)
+				if !request.ForgetUnreachable {
+					return "", operations.Permanent("provider_backend_unavailable", unreachableProviderError(request.Name, backendErr))
+				}
+				if replica.Provider == "" {
+					// Without a recorded provider name the replica may be on a
+					// provider that is registered here; which one is ambiguous.
+					return "", operations.Permanent("provider_backend_ambiguous", fmt.Errorf("replica %d of %s has no recorded provider, so InferCrane cannot tell whether a replica backend registered here reaches it. It was not removed from InferCrane's records, and nothing at any provider was touched", replica.Ordinal, request.Name))
+				}
+				details, markErr := withRecordsOnlyMark(replica.ProviderDetails, replica.Endpoint)
+				if markErr != nil {
+					return "", operations.Permanent("replica_details_invalid", markErr)
+				}
+				if err = store.ObserveReplica(ctx, replica.ID, "deleting", replica.Endpoint, replica.Health, details, time.Now()); err != nil {
+					return "", classify("replica_delete_persist_failed", err)
+				}
+				if err = store.MarkReplicaDeleted(ctx, replica.ID); err != nil {
+					return "", classify("replica_delete_persist_failed", err)
+				}
+				forgottenNow[replica.ID] = replica.Endpoint
+				continue
 			}
 			provider, _, _, backendErr := replicaBackend.resolveProvider(ctx, request.TenantID, connectionID, request.DeploymentID)
 			if backendErr != nil {
@@ -709,19 +862,38 @@ func CloudHandlersWithBackendsAndDrain(store CloudStore, backends ReplicaBackend
 		if err = store.DeleteDeploymentForTenant(ctx, request.TenantID, request.Name); err != nil {
 			return "", classify("deployment_delete_failed", err)
 		}
+		var forgotten []ForgottenReplica
 		for _, replica := range replicas {
-			if replica.Endpoint != "" {
-				replicaBackend, backendErr := backends.ForProvider(replica.Provider)
-				if backendErr != nil {
-					return "", operations.Permanent("provider_backend_unavailable", backendErr)
-				}
-				if err = store.DeleteProvisionedTargetByURL(ctx, request.TenantID, replica.Endpoint, replicaBackend.Name); err != nil && !errors.Is(err, domain.ErrNotFound) {
-					return "", classify("target_delete_failed", err)
-				}
+			endpoint, wasForgotten := forgottenNow[replica.ID]
+			if !wasForgotten {
+				endpoint, wasForgotten = recordsOnlyMark(replica.ProviderDetails)
+			}
+			if wasForgotten {
+				forgotten = append(forgotten, ForgottenReplica{Ordinal: replica.Ordinal, Provider: replica.Provider, ProviderResourceID: replica.ProviderResourceID, ExternalKey: replica.ExternalKey})
+			} else {
+				endpoint = replica.Endpoint
+			}
+			if endpoint == "" {
+				continue
+			}
+			// A forgotten replica's target was registered under its recorded
+			// provider name; there is no backend to ask.
+			targetProvider := replica.Provider
+			if replicaBackend, backendErr := backends.ForProvider(replica.Provider); backendErr == nil {
+				targetProvider = replicaBackend.Name
+			} else if !wasForgotten {
+				return "", operations.Permanent("provider_backend_unavailable", unreachableProviderError(request.Name, backendErr))
+			}
+			if err = store.DeleteProvisionedTargetByURL(ctx, request.TenantID, endpoint, targetProvider); err != nil && !errors.Is(err, domain.ErrNotFound) {
+				return "", classify("target_delete_failed", err)
 			}
 		}
-		_ = checkpoint(ctx, store, operation, "deployment.delete", "succeeded", map[string]int{"replicas": len(replicas)}, 95, "Provider resources deleted")
-		return `{"deleted":true}`, nil
+		message := "Provider resources deleted"
+		if len(forgotten) > 0 {
+			message = fmt.Sprintf("Removed from InferCrane's records. Nothing at the provider was touched for %d replica(s) whose provider is not registered in this control plane", len(forgotten))
+		}
+		_ = checkpoint(ctx, store, operation, "deployment.delete", "succeeded", map[string]int{"replicas": len(replicas), "records_only": len(forgotten)}, 95, message)
+		return forgottenResult(len(replicas), forgotten), nil
 	}
 	cancelScale := func(ctx context.Context, operation domain.Operation) (string, error) {
 		request, err := decodeCloudRequest(operation)
@@ -765,7 +937,7 @@ func CloudHandlersWithBackendsAndDrain(store CloudStore, backends ReplicaBackend
 		if err != nil {
 			return "", operations.Permanent("deployment_missing", err)
 		}
-		request := CloudRequest{DeploymentID: resolved.Deployment.ID, Name: rollout.Name, Model: spec.Model, ModelRevision: spec.ModelRevision, ModelSecretReferenceID: spec.ModelSecretReferenceID, ModelAdapters: spec.ModelAdapters, RevisionID: revision.ID, Cloud: spec.Cloud, ProviderAdapter: spec.ProviderAdapter, ComputeConnectionID: spec.ComputeConnectionID, GPU: spec.GPU, GPUCount: spec.GPUCount, Region: spec.Region, Runtime: spec.Runtime, RuntimeVersion: spec.RuntimeVersion, RuntimeArgs: spec.RuntimeArgs, RuntimeEnv: spec.RuntimeEnv, Port: spec.Port, Workload: spec.Workload, Serving: spec.Serving, MinReplicas: spec.MinReplicas, MaxReplicas: spec.MaxReplicas, DesiredReplicas: spec.MinReplicas, TenantID: rollout.TenantID, Actor: rollout.Actor, Candidate: true}
+		request := CloudRequest{DeploymentID: resolved.Deployment.ID, Name: rollout.Name, Model: spec.Model, ModelRevision: spec.ModelRevision, ModelSecretReferenceID: spec.ModelSecretReferenceID, ModelAdapters: spec.ModelAdapters, RevisionID: revision.ID, Cloud: spec.Cloud, ProviderAdapter: spec.ProviderAdapter, ComputeConnectionID: spec.ComputeConnectionID, GPU: spec.GPU, GPUCount: spec.GPUCount, Region: spec.Region, Runtime: spec.Runtime, RuntimeVersion: spec.RuntimeVersion, RuntimeArgs: spec.RuntimeArgs, RuntimeEnv: spec.RuntimeEnv, KernelConfigs: spec.KernelConfigs, Port: spec.Port, Workload: spec.Workload, Serving: spec.Serving, MinReplicas: spec.MinReplicas, MaxReplicas: spec.MaxReplicas, DesiredReplicas: spec.MinReplicas, TenantID: rollout.TenantID, Actor: rollout.Actor, Candidate: true}
 		request.Runtime = spec.Runtime
 		if request.Runtime == "" {
 			request.Runtime = support.DefaultRuntime
@@ -782,7 +954,7 @@ func CloudHandlersWithBackendsAndDrain(store CloudStore, backends ReplicaBackend
 			return "", operations.Permanent("runtime_backend_unavailable", runtimeErr)
 		}
 		if request.Workload.Empty() && !runtimeBackend.Profile.DefaultWorkload.Empty() {
-			workload, workloadErr := runtimeBackend.Profile.WorkloadFor(request.GPU)
+			workload, workloadErr := runtimeBackend.Profile.WorkloadFor(request.GPU, request.imageRelease())
 			if workloadErr != nil {
 				return "", operations.Permanent("runtime_platform_unsupported", workloadErr)
 			}
@@ -1172,6 +1344,13 @@ func ensureCloudReplica(ctx context.Context, store CloudStore, backend ReplicaBa
 	if err := refuseUnpassedRuntimeEnv(backend.Name, backend.Profile, request.RuntimeEnv); err != nil {
 		return "", "", "", err
 	}
+	// InferCrane-managed capacity runs a workspace's own workload on the
+	// operator's account. Only an adapter that starts each deployment's workers
+	// with their own credential may serve it; one whose workers share the
+	// operator's credential would hand that credential to the workload.
+	if request.BillingMode == "customer_wallet" && request.ComputeConnectionID == "" && backend.ResolveOperatorProvider == nil {
+		return "", "", "", operations.Permanent("managed_worker_credential_unavailable", errors.New("managed capacity needs a provider adapter that scopes worker credentials to the deployment"))
+	}
 	started := time.Now().UTC()
 	stageDurationsJSON := "{}"
 	provider, capacity, workerAPIKey, err := backend.resolveProvider(ctx, request.TenantID, request.ComputeConnectionID, request.DeploymentID)
@@ -1210,7 +1389,7 @@ func ensureCloudReplica(ctx context.Context, store CloudStore, backend ReplicaBa
 		if request.ImmutableModelRevision != "" {
 			modelIdentity = request.Model + "@" + request.ImmutableModelRevision
 		}
-		_, _ = evidenceStore.RecordCapacityOperation(context.WithoutCancel(ctx), domain.CapacityOperation{TenantID: request.TenantID, Provider: backend.Name, Runtime: request.Runtime, RuntimeVersion: request.RuntimeVersion, RuntimeArgsDigest: support.RuntimeArgsDigest(request.RuntimeArgs, request.RuntimeEnv), ModelIdentity: modelIdentity, ComputeMode: request.ComputeMode, Region: request.Region, GPU: request.GPU, GPUCount: request.GPUCount, Operation: "replica.ensure", ResourceKey: externalKey, Outcome: outcome, ErrorCode: errorCode, StageDurationsJSON: stageDurationsJSON, StartedAt: started})
+		_, _ = evidenceStore.RecordCapacityOperation(context.WithoutCancel(ctx), domain.CapacityOperation{TenantID: request.TenantID, Provider: backend.Name, Runtime: request.Runtime, RuntimeVersion: request.RuntimeVersion, RuntimeArgsDigest: runtimeDigest(request), ModelIdentity: modelIdentity, ComputeMode: request.ComputeMode, Region: request.Region, GPU: request.GPU, GPUCount: request.GPUCount, Operation: "replica.ensure", ResourceKey: externalKey, Outcome: outcome, ErrorCode: errorCode, StageDurationsJSON: stageDurationsJSON, StartedAt: started})
 	}()
 	replica, _, err := store.EnsureReplicaIntent(ctx, domain.Replica{TenantID: request.TenantID, DeploymentID: request.DeploymentID, RevisionID: request.RevisionID, Ordinal: ordinal, ExternalKey: externalKey, Provider: backend.Name})
 	if err != nil {
@@ -1261,7 +1440,7 @@ func ensureCloudReplica(ctx context.Context, store CloudStore, backend ReplicaBa
 			}
 		}
 	}
-	ensured, err := provider.EnsureReplica(ctx, provision.ReplicaSpec{TenantID: request.TenantID, DeploymentID: request.DeploymentID, ComputeConnectionID: request.ComputeConnectionID, ExternalKey: externalKey, RequestID: replica.ProviderRequestID, Name: fmt.Sprintf("%s-r%d", request.Name, ordinal), Model: request.Model, ModelRevision: request.ImmutableModelRevision, Cloud: request.Cloud, GPU: request.GPU, GPUCount: request.GPUCount, Region: request.Region, Runtime: request.Runtime, RuntimeVersion: request.RuntimeVersion, RuntimeArgs: request.RuntimeArgs, RuntimeEnv: request.RuntimeEnv, Port: request.Port, Workload: request.Workload, Serving: request.Serving, ModelCredential: request.modelInputs.credential, ModelObjects: request.modelInputs.objects, Adapters: request.modelInputs.adapters})
+	ensured, err := provider.EnsureReplica(ctx, provision.ReplicaSpec{TenantID: request.TenantID, DeploymentID: request.DeploymentID, ComputeConnectionID: request.ComputeConnectionID, ExternalKey: externalKey, RequestID: replica.ProviderRequestID, Name: fmt.Sprintf("%s-r%d", request.Name, ordinal), Model: request.Model, ModelRevision: request.ImmutableModelRevision, Cloud: request.Cloud, GPU: request.GPU, GPUCount: request.GPUCount, Region: request.Region, Runtime: request.Runtime, RuntimeVersion: request.RuntimeVersion, RuntimeArgs: request.RuntimeArgs, RuntimeEnv: request.RuntimeEnv, KernelConfigs: request.KernelConfigs, Port: request.Port, Workload: request.Workload, Serving: request.Serving, ModelCredential: request.modelInputs.credential, ModelObjects: request.modelInputs.objects, Adapters: request.modelInputs.adapters})
 	if err != nil {
 		if errors.Is(err, provision.ErrProviderAuthorization) {
 			return "", "", "", operations.Permanent("provider_authorization_failed", err)
@@ -1467,7 +1646,7 @@ func removeLostReplica(ctx context.Context, store CloudStore, backends ReplicaBa
 		port = spec.Workload.Port
 	}
 	if port == 0 && spec.Workload.Empty() && !runtimeBackend.Profile.DefaultWorkload.Empty() {
-		if workload, workloadErr := runtimeBackend.Profile.WorkloadFor(spec.GPU); workloadErr == nil {
+		if workload, workloadErr := runtimeBackend.Profile.WorkloadFor(spec.GPU, spec.RuntimeVersion); workloadErr == nil {
 			port = workload.Port
 		}
 	}
@@ -1504,7 +1683,10 @@ func removeLostReplica(ctx context.Context, store CloudStore, backends ReplicaBa
 	if replica.LifecycleState != "failed" {
 		details := observation.Details
 		if request.Retire {
-			details = "retired so its revision is measured again on a fresh machine"
+			// Replica details are stored as JSON. A plain sentence here made
+			// PostgreSQL refuse the update, so a retirement never finished and
+			// no gain was measured again on a fresh machine.
+			details = `{"retired":"so its revision is measured again on a fresh machine"}`
 		}
 		if details == "" {
 			details = replica.ProviderDetails
@@ -1675,6 +1857,21 @@ func collectProviderFields(value any, fields map[string]string) {
 			collectProviderFields(item, fields)
 		}
 	}
+}
+
+// runtimeDigest identifies what a replica's engine runs for capacity
+// evidence: its arguments, its engine environment and, when it has one, its
+// tuned kernel set, so tuned and untuned replicas never share evidence.
+func runtimeDigest(request CloudRequest) string {
+	env := request.RuntimeEnv
+	if request.KernelConfigs != nil {
+		env = make(map[string]string, len(request.RuntimeEnv))
+		for name, value := range request.RuntimeEnv {
+			env[name] = value
+		}
+		env["kernel_configs"] = request.KernelConfigs.Digest
+	}
+	return support.RuntimeArgsDigest(request.RuntimeArgs, env)
 }
 
 // refuseUnpassedRuntimeEnv stops a revision that sets engine environment

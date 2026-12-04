@@ -90,7 +90,7 @@ type cliLoginExchangeResponse struct {
 
 func loginCommand(ctx context.Context, args []string) error {
 	fs := newFlagSet("login")
-	controlURL := fs.String("url", "", "control-plane URL (default: the context's URL, INFERCRANE_URL, or http://127.0.0.1:8080)")
+	controlURL := fs.String("url", "", "control-plane URL (default: INFERCRANE_CONTROL_URL, INFERCRANE_URL, the context's URL, or the hosted service https://api.infercrane.com)")
 	consoleURL := fs.String("console-url", "", "dashboard URL that approves the sign-in (default: INFERCRANE_CONSOLE_URL, the control plane's advertised dashboard, or the hosted dashboard)")
 	contextName := fs.String("context", contextFlagDefault(), "context to sign in")
 	noBrowser := fs.Bool("no-browser", false, "print the URL and code instead of opening a browser")
@@ -104,7 +104,7 @@ func loginCommand(ctx context.Context, args []string) error {
 	if err := validateOutput(*output); err != nil {
 		return err
 	}
-	target, err := config.LoadClientTarget(*contextName)
+	target, err := config.LoadLoginTarget(*contextName)
 	if err != nil {
 		return err
 	}
@@ -143,7 +143,7 @@ func loginCommand(ctx context.Context, args []string) error {
 		hostname = "unknown device"
 	}
 	var started cliLoginStartResponse
-	client := clilogin.Client{DeviceName: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Version: "infercrane " + version}
+	client := clilogin.Client{DeviceName: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Version: clilogin.ClientVersion(version)}
 	if err = controlJSON(ctx, target, http.MethodPost, "/api/v1/cli/logins", "", client, &started); err != nil {
 		return fmt.Errorf("start sign-in: %w", err)
 	}

@@ -243,3 +243,23 @@ func collapseSpace(text string) string {
 	text = strings.NewReplacer("│", " ", "╭", " ", "╮", " ", "╰", " ", "╯", " ", "─", " ", "└", " ").Replace(text)
 	return strings.Join(strings.Fields(text), "")
 }
+
+// With an open-model baseline the cards compare the new model's own setups;
+// the styled report says so under them, and its signals name the starting
+// setup, while a closed-API report prints neither.
+func TestOptimizeReportStyledSaysWhatADeploymentBaselineComparison(t *testing.T) {
+	_, report := loadReportFixture(t, reportFixtures[0])
+	view := optimizationreport.NewView(report)
+	view.ServedBaseline = true
+	view.ComparisonNote = "These rows compare setups of the new model with each other, not with the model you serve today; its cost is unknown because a deployment has no rate card."
+	view.Signals = []optimizationreport.ViewSignal{{Name: "vllm:kv_cache_usage_perc", Stat: "p95", Baseline: "0.40", Winner: "0.55"}}
+	text := collapseSpace(ansi.Strip(renderStyledReport(view, styledTheme(120, "light"))))
+	if !strings.Contains(text, collapseSpace(view.ComparisonNote)) || !strings.Contains(text, "STATSTARTINGWINNER") {
+		t.Fatalf("styled deployment-baseline report:\n%s", text)
+	}
+	closed := optimizationreport.NewView(report)
+	closed.Signals = view.Signals
+	if text = collapseSpace(ansi.Strip(renderStyledReport(closed, styledTheme(120, "light")))); strings.Contains(text, "newmodelwitheachother") || !strings.Contains(text, "STATCURRENTWINNER") {
+		t.Fatalf("a closed-API report changed:\n%s", text)
+	}
+}

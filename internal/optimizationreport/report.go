@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -21,13 +22,16 @@ import (
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
+	"github.com/infercrane/infercrane/internal/qualityevidence"
 	"github.com/infercrane/infercrane/internal/releaseguard"
 	"github.com/infercrane/infercrane/internal/replay"
 )
 
 const (
-	SchemaVersion    = "infercrane.optimization-report/v1"
-	AlgorithmVersion = "campaign-outcome-report-v2"
+	SchemaVersion = "infercrane.optimization-report/v1"
+	// AlgorithmVersion v3 compares the metric the objective ranked on for the
+	// campaign's workload profile and names it in objective_metric.
+	AlgorithmVersion = "campaign-outcome-report-v3"
 
 	// CPUBanner is shown on every report whose campaign ran on a simulated
 	// accelerator or a CPU. Its numbers are never GPU results.
@@ -41,6 +45,12 @@ const (
 	OutcomeNoWinner       = "no_winner"
 	OutcomeInProgress     = "in_progress"
 	OutcomeCancelled      = "cancelled"
+	// OutcomeUnknown is a finished migration run whose winner depends on
+	// verdicts that could not be read: no outcome is stated until a later
+	// read has them.
+	OutcomeUnknown = "unknown"
+	// verdictsUnreadWords is every reason under an unknown outcome.
+	verdictsUnreadWords = "not known: the verdicts could not be read"
 
 	DecisionImproved     = "improved"
 	DecisionRegressed    = "regressed"
@@ -62,11 +72,14 @@ const (
 	AcceleratorSimulated = "simulated_cpu"
 	AcceleratorUnknown   = "unknown"
 
-	MetricCostPerMillion  = "cost_per_million_output_tokens"
-	MetricTTFTP95         = "ttft_p95_ms"
-	MetricTokensPerUser   = "output_tokens_per_second_per_user"
-	MetricTokensPerAccel  = "output_tokens_per_second_per_accelerator"
-	MetricRequestsPerSec  = "requests_per_second"
+	MetricCostPerMillion = "cost_per_million_output_tokens"
+	MetricTTFTP95        = "ttft_p95_ms"
+	MetricTokensPerUser  = "output_tokens_per_second_per_user"
+	MetricTokensPerAccel = "output_tokens_per_second_per_accelerator"
+	MetricRequestsPerSec = "requests_per_second"
+	// MetricUsefulOutput is output tokens per second of requests that met
+	// every limit the campaign set. It is shown only when one was set.
+	MetricUsefulOutput    = "useful_output_tokens_per_second"
 	sourceOutputTPS       = "output_token_throughput"
 	sourceRequestTPS      = "request_throughput"
 	sourceTTFTP95         = "ttft_p95_ms"
@@ -79,12 +92,18 @@ const (
 // its input is missing or incomparable. Unknown lists those fields by path.
 // Warnings name every setup that failed more requests or answered shorter
 // than the baseline: a speed or cost gain may come from that.
+// ObjectiveMetric is the measured metric the objective ranked on, and
+// ObjectiveNote says why it is not the objective's usual metric: a latency
+// objective on buffered answers ranks on p95 request latency, because
+// buffered runs measure no first token.
 type Report struct {
 	SchemaVersion        string   `json:"schema_version"`
 	AlgorithmVersion     string   `json:"algorithm_version"`
 	CampaignID           string   `json:"campaign_id"`
 	ModelIdentity        string   `json:"model_identity"`
 	Objective            string   `json:"objective"`
+	ObjectiveMetric      string   `json:"objective_metric,omitempty"`
+	ObjectiveNote        string   `json:"objective_note,omitempty"`
 	Intent               string   `json:"intent"`
 	CampaignState        string   `json:"campaign_state"`
 	Finished             bool     `json:"finished"`
@@ -96,7 +115,7 @@ type Report struct {
 	Noise                Noise    `json:"noise"`
 	Monthly              Monthly  `json:"monthly"`
 	// CurrentAPI is set for a migration campaign: the closed API the setups
-	// would replace.
+	// would replace, or the open model the endpoint already serves.
 	CurrentAPI *CurrentAPI       `json:"current_api,omitempty"`
 	Workload   Workload          `json:"workload"`
 	Candidates []CandidateResult `json:"candidates"`
@@ -107,6 +126,9 @@ type Report struct {
 	// ReportDigest must stay the last field: Verify recomputes it from the
 	// report's JSON bytes, where it is the last member.
 	ReportDigest string `json:"report_digest"`
+	// verdictsUnread is set when a migration run's verdicts could not be read
+	// (VerdictsUnread).
+	verdictsUnread bool
 }
 
 // Outcome is the decision in plain words.
@@ -135,6 +157,9 @@ type Metric struct {
 	Decision          string   `json:"decision"`
 	Basis             string   `json:"basis"`
 	Reason            string   `json:"reason,omitempty"`
+	// Withheld is PriceWithheldInferCraneRate when a cost value is not shown
+	// because it is at InferCrane's rate; the decision still stands.
+	Withheld string `json:"withheld,omitempty"`
 }
 
 // Quality is the answer-quality verdict of the winner against the baseline.
@@ -206,6 +231,9 @@ type Monthly struct {
 	Decision             string   `json:"decision"`
 	Assumption           string   `json:"assumption,omitempty"`
 	Reason               string   `json:"reason,omitempty"`
+	// Withheld is PriceWithheldInferCraneRate when an amount is not shown
+	// because it is at InferCrane's rate; the decision still stands.
+	Withheld string `json:"withheld,omitempty"`
 }
 
 // Workload describes the load every setup received.
@@ -222,20 +250,31 @@ type Workload struct {
 // the share of its requests that failed, and the mean output tokens of a
 // successful request by the server's count. Each is null when not recorded.
 type CandidateResult struct {
-	ID                         string      `json:"id"`
-	Label                      string      `json:"label"`
-	Role                       string      `json:"role"`
-	State                      string      `json:"state"`
-	FailureCode                string      `json:"failure_code,omitempty"`
-	OutputTokensPerSecond      *float64    `json:"output_tokens_per_second"`
-	RequestsPerSecond          *float64    `json:"requests_per_second"`
-	TTFTP95MS                  *float64    `json:"ttft_p95_ms"`
-	TPOTP95MS                  *float64    `json:"tpot_p95_ms"`
-	LatencyP95MS               *float64    `json:"latency_p95_ms"`
-	CostPerMillionOutputTokens *float64    `json:"cost_per_million_output_tokens"`
-	ErrorRatePercent           *float64    `json:"error_rate_percent"`
-	OutputTokensPerRequest     *float64    `json:"output_tokens_per_request"`
-	VersusBaseline             *Comparison `json:"versus_baseline"`
+	ID                         string   `json:"id"`
+	Label                      string   `json:"label"`
+	Role                       string   `json:"role"`
+	State                      string   `json:"state"`
+	FailureCode                string   `json:"failure_code,omitempty"`
+	OutputTokensPerSecond      *float64 `json:"output_tokens_per_second"`
+	RequestsPerSecond          *float64 `json:"requests_per_second"`
+	TTFTP95MS                  *float64 `json:"ttft_p95_ms"`
+	TPOTP95MS                  *float64 `json:"tpot_p95_ms"`
+	LatencyP95MS               *float64 `json:"latency_p95_ms"`
+	CostPerMillionOutputTokens *float64 `json:"cost_per_million_output_tokens"`
+	// CostWithheld is PriceWithheldInferCraneRate when the cost is not shown
+	// because the setup ran on InferCrane's managed compute.
+	CostWithheld           string      `json:"cost_withheld,omitempty"`
+	ErrorRatePercent       *float64    `json:"error_rate_percent"`
+	OutputTokensPerRequest *float64    `json:"output_tokens_per_request"`
+	VersusBaseline         *Comparison `json:"versus_baseline"`
+	// Confirmation is the same comparison measured again on fresh servers,
+	// which a gain in VersusBaseline needs before it counts. It is absent when
+	// no second window was measured.
+	Confirmation *Comparison `json:"confirmation,omitempty"`
+	// AnswerCheck is this setup's own answer check, so a setup the run did
+	// not choose still says whether its answers held. It is absent while the
+	// setup's check has not been reached.
+	AnswerCheck *AnswerCheck `json:"answer_check,omitempty"`
 	// Regressions are the headline outcomes on which the setup measured worse
 	// than the baseline in its own window, so a rejection can name them.
 	Regressions []Comparison `json:"regressions,omitempty"`
@@ -243,6 +282,31 @@ type CandidateResult struct {
 	// more requests than the baseline, or answered shorter.
 	Guards []Guard `json:"guards,omitempty"`
 	Reason string  `json:"reason,omitempty"`
+	// Technique is set for a setup a technique-contract technique made: the
+	// technique, its measured result, and the claim the result supports.
+	Technique *TechniqueView `json:"technique,omitempty"`
+}
+
+// AnswerCheck is one setup's answer check. Verdict is PASS, WATCH, BLOCK, or
+// UNKNOWN. For the built-in check (source infercrane) it applies the check's
+// own watch and block thresholds to how far the setup's answers moved from
+// the reference's, and one broken tool call blocks. For signed customer
+// evidence it is the eval's pass or fail. The reference setup's own answers
+// are what the others are compared with, so it passes as the reference.
+type AnswerCheck struct {
+	Verdict               string   `json:"verdict"`
+	Source                string   `json:"source,omitempty"`
+	Suite                 string   `json:"suite,omitempty"`
+	Reference             bool     `json:"reference,omitempty"`
+	Score                 *float64 `json:"score"`
+	RegressionPercent     *float64 `json:"regression_percent"`
+	WatchThresholdPercent *float64 `json:"watch_threshold_percent"`
+	BlockThresholdPercent *float64 `json:"block_threshold_percent"`
+	Prompts               int      `json:"prompts,omitempty"`
+	ToolCallCases         int      `json:"tool_call_cases,omitempty"`
+	ToolCallsBroken       int      `json:"tool_calls_broken,omitempty"`
+	EvidenceID            string   `json:"evidence_id,omitempty"`
+	Reason                string   `json:"reason"`
 }
 
 // Guard is one result that keeps a setup from being chosen (see
@@ -319,6 +383,10 @@ type Setup struct {
 	RevisionID       string            `json:"revision_id,omitempty"`
 	HourlyUSD        *float64          `json:"hourly_usd_per_replica"`
 	PriceSource      string            `json:"price_source,omitempty"`
+	// PriceWithheld is PriceWithheldInferCraneRate when the setup ran on
+	// InferCrane's managed compute: its price is not shown, and HourlyUSD and
+	// PriceSource are empty.
+	PriceWithheld string `json:"price_withheld,omitempty"`
 }
 
 // EvidenceDigest names one persisted record the report rests on.
@@ -343,8 +411,15 @@ type Evidence struct {
 	// one and was found. ReplayReason says why it is absent.
 	Replay       *domain.ReplayTrace
 	ReplayReason string
-	// CurrentAPI is the closed API of a migration campaign; nil otherwise.
+	// CurrentAPI is the baseline of a migration campaign: a closed API, or an
+	// open model the endpoint already serves; nil otherwise.
 	CurrentAPI *CurrentAPIEvidence
+	// ManagedCompute says the control plane sells managed compute (InferCrane
+	// Cloud). A setup it measured without the tenant's own compute connection
+	// ran on InferCrane's compute, priced at InferCrane's rate, which the report
+	// withholds (withholdInferCraneRate). False on a self-hosted control plane,
+	// where the operator's prices are the customer's own.
+	ManagedCompute bool
 }
 
 // arm is one candidate with its decoded evidence.
@@ -359,6 +434,9 @@ type arm struct {
 	hourly   *float64
 	source   string
 	reason   string
+	// inferCranePriced is a price at InferCrane's rate: see
+	// Evidence.ManagedCompute.
+	inferCranePriced bool
 }
 
 // Assemble builds the report from persisted evidence. It does no I/O.
@@ -367,6 +445,14 @@ func Assemble(e Evidence) Report {
 	report := Report{SchemaVersion: SchemaVersion, AlgorithmVersion: AlgorithmVersion, CampaignID: campaign.ID, ModelIdentity: campaign.ModelIdentity, Objective: campaign.Objective, Intent: campaign.Intent, CampaignState: campaign.State, Finished: finished(campaign.State)}
 	var proposal optimizer.Proposal
 	proposalOK := json.Unmarshal([]byte(campaign.ProposalJSON), &proposal) == nil
+	objectiveMetric, _ := lab.ObjectiveMetric(campaign.Objective, proposal.Input.WorkloadProfile)
+	if ranked := rankedMetric(campaign, e); ranked != "" && ranked != objectiveMetric.Name {
+		// The stored ranking names the metric it actually compared. One made
+		// before buffered latency objectives ranked on request latency
+		// compared time to first token, and the report must not relabel it.
+		objectiveMetric = lab.Metric{Name: ranked}
+	}
+	report.ObjectiveMetric, report.ObjectiveNote = objectiveMetric.Name, objectiveMetric.Note
 
 	arms := map[string]*arm{}
 	labels := optimizationcampaign.CandidateLabels(campaign)
@@ -392,22 +478,66 @@ func Assemble(e Evidence) Report {
 		report.Banner = CPUBanner
 	}
 
-	report.Outcome = outcome(campaign, baseline, winner, report.Finished)
+	report.verdictsUnread = e.CurrentAPI != nil && e.CurrentAPI.VerdictsUnread
+	report.Outcome = outcome(campaign, baseline, winner, report.Finished, report.verdictsUnread && campaignJudged(campaign))
 	kind := report.Outcome.Kind
-	report.Metrics = metrics(kind, baseline, winner, report.SimulatedAccelerator)
+	report.Metrics = metrics(kind, baseline, winner, report.SimulatedAccelerator, usefulMeasured(objectiveMetric.Name, baseline, winner))
 	report.Quality = quality(campaign, kind, baseline, winner, e)
-	report.Noise = noise(campaign.Objective, kind, baseline, winner, arms)
+	report.Noise = noise(objectiveMetric.Name, kind, baseline, winner, arms)
 	report.Monthly = monthly(proposal, proposalOK, kind, report.Metrics, e)
 	report.CurrentAPI = currentAPI(e, report)
 	report.Workload = workload(baseline, winner)
-	report.Candidates = candidateResults(campaign, campaign.Objective, baseline, winner, arms)
+	report.Candidates = candidateResults(campaign, objectiveMetric.Name, baseline, winner, arms, e.Quality, e.CurrentAPI)
+	// A setup a technique made carries the technique and its result, the
+	// same view the campaign's candidate shows (CandidateTechnique).
+	for index := range report.Candidates {
+		for _, run := range campaign.Candidates {
+			if run.ID != report.Candidates[index].ID {
+				continue
+			}
+			var quality *domain.QualityEvidence
+			if row, found := e.Quality[run.QualityEvidenceID]; found {
+				quality = &row
+			}
+			report.Candidates[index].Technique = CandidateTechnique(campaign, run, quality, migrationReading(e.CurrentAPI, run, e.Quality))
+		}
+	}
 	report.Warnings = warnings(report.Candidates)
+	if warning := firstTokenWarning(objectiveMetric.Name, winner); warning != "" {
+		report.Warnings = append(report.Warnings, warning)
+	}
+	if winner != nil {
+		report.Warnings = append(report.Warnings, optimizationcampaign.MachineWarnings(winner.measured)...)
+	}
+	// Every setup's own servers, not only the winner's: a slow server can
+	// as well be why a setup lost, or why its window was invalid.
+	for _, run := range campaign.Candidates {
+		if current := arms[run.ID]; current != nil && current.measured != nil {
+			report.Warnings = append(report.Warnings, optimizationcampaign.ServerSpeedWarnings(current.label, current.measured)...)
+		}
+	}
 	report.Bottleneck = bottleneck(kind, baseline, winner)
 	report.Appendix = appendix(campaign, proposal, proposalOK, baseline, winner, e)
 	report.Outcome.Headline = headline(report, released(campaign, winner))
 	report.Unknown = unknownFields(report)
+	// Last before the digest: every decision above read the prices, and the
+	// signed report is the one served, without InferCrane's rate.
+	withholdInferCraneRate(&report, baseline, winner, arms)
 	report.ReportDigest = digest(report)
 	return report
+}
+
+// rankedMetric is the objective metric the campaign's persisted rankings
+// recorded, or "" when none did.
+func rankedMetric(campaign domain.OptimizationCampaign, e Evidence) string {
+	for _, run := range campaign.Candidates {
+		if ranking, found := e.Rankings[run.LabEvaluationID]; run.LabEvaluationID != "" && found {
+			if metric := optimizationcampaign.RankedMetric(ranking); metric != "" {
+				return metric
+			}
+		}
+	}
+	return ""
 }
 
 func finished(state string) bool {
@@ -458,6 +588,10 @@ func newArm(run domain.OptimizationCandidateRun, e Evidence) *arm {
 		// measured one replica directly.
 		perReplica := *cost.Hourly / float64(replicas)
 		current.hourly, current.source = &perReplica, cost.Source
+		// Only the tenant's own connection proves the price is the customer's;
+		// a setup without one, or whose setup cannot be read, ran on the
+		// operator's compute.
+		current.inferCranePriced = e.ManagedCompute && !(current.draftOK && strings.TrimSpace(current.draft.ComputeConnectionID) != "")
 	}
 	return current
 }
@@ -503,6 +637,10 @@ func decidedBeforeCleanup(campaign domain.OptimizationCampaign, arms map[string]
 // releasedWithoutFailure are the failure codes a qualified candidate gets when
 // it is let go without any gate failing it: none when the operator cancelled
 // the run, its approval ending before activation, or execution cancellation.
+// ErrVerdictsUnread means a migration run's verdicts could not be read, so a
+// document that must state a final outcome is not assembled.
+var ErrVerdictsUnread = errors.New("the run's migration verdicts could not be read")
+
 var releasedWithoutFailure = map[string]bool{"": true, "approval_expired_before_activation": true, "execution_cancelled": true}
 
 func qualifiedBeforeCleanup(campaign domain.OptimizationCampaign, run domain.OptimizationCandidateRun, current *arm, e Evidence) bool {
@@ -514,7 +652,13 @@ func qualifiedBeforeCleanup(campaign domain.OptimizationCampaign, run domain.Opt
 	if current == nil || current.bench == nil || run.QualityEvidenceID == "" || !releasedWithoutFailure[run.FailureCode] {
 		return false
 	}
-	if answers, found := e.Quality[run.QualityEvidenceID]; found && !answers.Passed {
+	// A migration setup qualified only on a recorded PASS; its row's flag also
+	// reads passed for an UNKNOWN.
+	if verdict := migrationReading(e.CurrentAPI, run, e.Quality); verdict != nil {
+		if !verdict.Passed() {
+			return false
+		}
+	} else if answers, found := e.Quality[run.QualityEvidenceID]; found && !answers.Passed {
 		return false
 	}
 	ranking, found := e.Rankings[run.LabEvaluationID]
@@ -556,7 +700,26 @@ func released(campaign domain.OptimizationCampaign, winner *arm) string {
 	}
 }
 
-func outcome(campaign domain.OptimizationCampaign, baseline, winner *arm, done bool) Outcome {
+// VerdictsUnread reports a migration run whose verdicts could not be read: its
+// quality and, for a finished run without a live winner, its outcome are not
+// known. Nothing should cache, store or send such a report as final; a later
+// read tries again.
+func (r Report) VerdictsUnread() bool { return r.verdictsUnread }
+
+// campaignJudged reports whether any candidate's check ended with evidence,
+// the only candidates a verdict can qualify.
+func campaignJudged(campaign domain.OptimizationCampaign) bool {
+	for _, run := range campaign.Candidates {
+		if run.QualityEvidenceID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// outcome states what the run decided. verdictsUnknown is set when a
+// finished run's winner would depend on verdicts that could not be read.
+func outcome(campaign domain.OptimizationCampaign, baseline, winner *arm, done, verdictsUnknown bool) Outcome {
 	result := Outcome{}
 	if baseline != nil {
 		result.BaselineCandidateID, result.BaselineLabel = baseline.run.ID, label(baseline)
@@ -566,6 +729,10 @@ func outcome(campaign domain.OptimizationCampaign, baseline, winner *arm, done b
 		result.Activated = winner.run.State == optimizationcampaign.CandidatePromoted || winner.run.State == optimizationcampaign.CandidateObserved
 	}
 	switch {
+	// Unread verdicts come first: a cancelled run could still have a setup
+	// that qualified on its verdict, as a read with the verdicts would show.
+	case winner == nil && done && verdictsUnknown:
+		result.Kind = OutcomeUnknown
 	case winner == nil && campaign.State == optimizationcampaign.CampaignCancelled:
 		result.Kind = OutcomeCancelled
 	case winner == nil && !done:
@@ -646,15 +813,75 @@ func specs(simulated bool) []metricSpec {
 
 func rowOutputTPS(row domain.BenchmarkResult) *float64 { return row.OutputTokenThroughput }
 
-func metrics(kind string, baseline, winner *arm, simulated bool) []Metric {
-	out := make([]Metric, 0, 5)
-	for _, spec := range specs(simulated) {
+// usefulSpec is output within the campaign's limits. A benchmark row does not
+// store it, so it is known only from the interleaved comparison.
+var usefulSpec = metricSpec{key: MetricUsefulOutput, label: "Output tokens/s within the limits", unit: "tokens_per_second", higherBetter: true, source: lab.MetricUsefulOutput,
+	fromRow: func(domain.BenchmarkResult) *float64 { return nil },
+	value:   func(value float64, _ *arm) (*float64, string) { return ptr(value), "" }}
+
+// usefulMeasured reports whether the campaign ranked on useful output or
+// measured it for the winner or the baseline.
+func usefulMeasured(objectiveMetric string, arms ...*arm) bool {
+	if objectiveMetric == lab.MetricUsefulOutput {
+		return true
+	}
+	for _, current := range arms {
+		if current != nil && current.measured != nil {
+			if _, ok := current.measured.Comparison[lab.MetricUsefulOutput]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// firstTokenWarning says when the chosen setup got slower to its first token
+// in either measurement window, unless the campaign ranked on first-token
+// time itself. A gain in output can hide that, and a customer with a
+// first-token limit loses requests to it.
+func firstTokenWarning(objectiveMetric string, winner *arm) string {
+	if winner == nil || winner.measured == nil || objectiveMetric == lab.MetricTTFTP95 {
+		return ""
+	}
+	var parts []string
+	slower := false
+	add := func(window string, comparisons map[string]optimizationcampaign.MetricComparison) {
+		comparison, ok := comparisons[sourceTTFTP95]
+		if !ok {
+			return
+		}
+		words := map[string]string{optimizationcampaign.DecisionRegressed: "judged slower", optimizationcampaign.DecisionImproved: "judged faster"}[comparison.Decision]
+		if words == "" {
+			words = "inside the noise"
+		}
+		parts = append(parts, fmt.Sprintf("%+.0f%% %s (%s, noise ±%.0f%%)", comparison.Delta*100, window, words, comparison.NoiseFloor*100))
+		slower = slower || comparison.Decision == optimizationcampaign.DecisionRegressed
+	}
+	add("in the first window", winner.measured.Comparison)
+	if confirmation := winner.measured.Confirmation; confirmation != nil {
+		add("on fresh servers", confirmation.Comparison)
+	}
+	if !slower {
+		return ""
+	}
+	return "“" + winner.label + "”, the chosen setup, got slower to its first token at p95: " + strings.Join(parts, "; ") + ". It was chosen on " + optimizationcampaign.MetricWords(objectiveMetric) + "; check it against your first-token limit."
+}
+
+func metrics(kind string, baseline, winner *arm, simulated, useful bool) []Metric {
+	out := make([]Metric, 0, 6)
+	all := specs(simulated)
+	if useful {
+		all = append(all, usefulSpec)
+	}
+	for _, spec := range all {
 		metric := Metric{Key: spec.key, Label: spec.label, Unit: spec.unit, HigherIsBetter: spec.higherBetter, Decision: DecisionUnknown, Basis: BasisUnknown}
 		switch kind {
 		case OutcomeInProgress:
 			metric.Reason = "the campaign is still running"
 		case OutcomeCancelled:
 			metric.Reason = "the campaign was cancelled before a setup qualified"
+		case OutcomeUnknown:
+			metric.Reason = verdictsUnreadWords
 		case OutcomeNoWinner:
 			metric.Reason = "no setup qualified"
 			metric.Baseline, _ = ownValue(spec, baseline)
@@ -780,10 +1007,16 @@ func quality(campaign domain.OptimizationCampaign, kind string, baseline, winner
 	result := Quality{Verdict: releaseguard.QualityUnknown, Basis: BasisUnknown, Evals: []QualityEval{}}
 	if winner == nil {
 		result.Reason = "no setup qualified"
-		if kind == OutcomeInProgress {
+		switch kind {
+		case OutcomeInProgress:
 			result.Reason = "the campaign is still running"
+		case OutcomeUnknown:
+			result.Reason = verdictsUnreadWords
 		}
 		return result
+	}
+	if verdict := migrationReading(e.CurrentAPI, winner.run, e.Quality); verdict != nil {
+		return migrationQuality(kind, winner, *verdict, e)
 	}
 	if winner.run.ReleaseGuardEvaluationID != "" {
 		if evaluation, found := e.ReleaseGuard[winner.run.ReleaseGuardEvaluationID]; found {
@@ -843,6 +1076,40 @@ func quality(campaign domain.OptimizationCampaign, kind string, baseline, winner
 	return result
 }
 
+// migrationQuality is a migration report's headline quality: the winner's
+// signed verdict against the baseline, by the shared reading, with the scores
+// the verdict compared. The agreement thresholds never apply. Without a known
+// verdict it is UNKNOWN and says why.
+func migrationQuality(kind string, winner *arm, verdict optimizationcampaign.MigrationVerdictReading, e Evidence) Quality {
+	result := Quality{Verdict: releaseguard.QualityUnknown, Basis: BasisUnknown, Evals: []QualityEval{}, Reason: verdict.Words}
+	if row, found := e.Quality[winner.run.QualityEvidenceID]; found {
+		result.Source = row.Source
+		if result.Source == "" {
+			result.Source = domain.QualityEvidenceSourceCustomer
+		}
+	}
+	if !verdict.Known {
+		return result
+	}
+	// The signed verdict is this campaign's quality gate.
+	result.Verdict, result.Basis = verdict.Verdict, BasisCampaignGate
+	var payload qualityevidence.MigrationVerdict
+	if json.Unmarshal([]byte(verdict.Row.PayloadJSON), &payload) == nil {
+		winnerScore := payload.CandidateScore
+		result.Eval, result.WinnerScore, result.BaselineScore = payload.Suite+"@"+payload.SuiteVersion, &winnerScore, payload.ReferenceScore
+		if payload.ReferenceScore != nil {
+			delta := winnerScore - *payload.ReferenceScore
+			result.Delta = &delta
+		}
+		result.Evals = append(result.Evals, QualityEval{Suite: payload.Suite + "@" + payload.SuiteVersion, Evaluator: payload.Evaluator + "@" + payload.EvaluatorVersion, Verdict: verdict.Verdict,
+			BaselineScore: payload.ReferenceScore, WinnerScore: winnerScore, Delta: result.Delta, Message: verdict.Words})
+	}
+	if kind == OutcomeBaselineKept {
+		result.Basis, result.Reason = BasisBaselineKept, "your current setup is kept, so answer quality is unchanged; "+verdict.Words
+	}
+	return result
+}
+
 func qualitySide(row domain.QualityEvidence) domain.QualityEvalSide {
 	return domain.QualityEvalSide{EvidenceID: row.ID, Score: row.Score, Passed: row.Passed, SampleCount: row.SampleCount}
 }
@@ -870,18 +1137,8 @@ func fromQualityReport(report releaseguard.QualityReport) Quality {
 	return result
 }
 
-func objectiveSource(objective string) string {
-	switch objective {
-	case lab.ObjectiveLatency, lab.ObjectiveInteractive:
-		return sourceTTFTP95
-	case lab.ObjectiveThroughput, lab.ObjectiveCostEfficiency:
-		return sourceOutputTPS
-	}
-	return ""
-}
-
-func noise(objective, kind string, baseline, winner *arm, arms map[string]*arm) Noise {
-	result := Noise{Basis: BasisUnknown, ObjectiveMetric: objectiveSource(objective), ObjectiveDecision: DecisionUnknown}
+func noise(objectiveMetric, kind string, baseline, winner *arm, arms map[string]*arm) Noise {
+	result := Noise{Basis: BasisUnknown, ObjectiveMetric: objectiveMetric, ObjectiveDecision: DecisionUnknown}
 	switch kind {
 	case OutcomeWinnerSelected:
 		if baseline == nil {
@@ -931,8 +1188,11 @@ func noise(objective, kind string, baseline, winner *arm, arms map[string]*arm) 
 		fillNoise(&result, closest)
 	default:
 		result.Reason = "no setup qualified"
-		if kind == OutcomeInProgress {
+		switch kind {
+		case OutcomeInProgress:
 			result.Reason = "the campaign is still running"
+		case OutcomeUnknown:
+			result.Reason = verdictsUnreadWords
 		}
 	}
 	return result
@@ -1059,10 +1319,9 @@ func workload(baseline, winner *arm) Workload {
 	return result
 }
 
-func candidateResults(campaign domain.OptimizationCampaign, objective string, baseline, winner *arm, arms map[string]*arm) []CandidateResult {
+func candidateResults(campaign domain.OptimizationCampaign, metric string, baseline, winner *arm, arms map[string]*arm, quality map[string]domain.QualityEvidence, currentAPI *CurrentAPIEvidence) []CandidateResult {
 	runs := append([]domain.OptimizationCandidateRun(nil), campaign.Candidates...)
 	sort.SliceStable(runs, func(i, j int) bool { return runs[i].Rank < runs[j].Rank })
-	metric := objectiveSource(objective)
 	out := make([]CandidateResult, 0, len(runs))
 	for _, run := range runs {
 		current := arms[run.ID]
@@ -1077,6 +1336,7 @@ func candidateResults(campaign domain.OptimizationCampaign, objective string, ba
 				result.Role = "winner"
 			}
 		}
+		result.AnswerCheck = answerCheck(run, quality, migrationReading(currentAPI, run, quality))
 		if current.bench == nil {
 			result.Reason = current.reason
 			out = append(out, result)
@@ -1110,15 +1370,46 @@ func candidateResults(campaign domain.OptimizationCampaign, objective string, ba
 		case interleavedWith(current, baseline):
 			if comparison, ok := current.measured.Comparison[metric]; ok {
 				result.VersusBaseline = &Comparison{Metric: metric, ChangePercent: comparison.Delta * 100, NoiseFloorPercent: comparison.NoiseFloor * 100, Decision: comparison.Decision}
+				result.Confirmation = confirmation(current.measured, metric)
 			} else {
 				result.Reason = metric + " was not comparable between the interleaved runs"
 			}
 		default:
 			result.Reason = "not measured alongside the baseline" + controlReason(current.measured)
 		}
+		if run.FailureCode == optimizationcampaign.FailureQualityAnswersNotShownHeld {
+			result.Reason = answersNotShownHeld(result.VersusBaseline, metric, quality[run.QualityEvidenceID])
+		}
 		out = append(out, result)
 	}
 	return out
+}
+
+// speedMetrics are objective metrics where better means faster.
+var speedMetrics = map[string]bool{sourceOutputTPS: true, sourceTTFTP95: true, lab.MetricLatencyP95: true, "useful_output_tokens_per_second": true}
+
+// answersNotShownHeld says why a setup that changes answers was held back:
+// what it gained, and that its answers were not shown to hold within a point
+// on how many servers. The gain alone never promotes it.
+func answersNotShownHeld(versus *Comparison, metric string, row domain.QualityEvidence) string {
+	servers := 1
+	var distribution qualityevidence.Distribution
+	if row.DistributionJSON != "" && json.Unmarshal([]byte(row.DistributionJSON), &distribution) == nil && distribution.TaskServers > 1 {
+		servers = distribution.TaskServers
+	}
+	where := "one server each"
+	if servers > 1 {
+		where = fmt.Sprintf("%d servers each", servers)
+	}
+	held := "its answers were not shown to hold within 1 point on " + where
+	if versus == nil || versus.Decision != DecisionImproved {
+		return held
+	}
+	verb := "better"
+	if speedMetrics[metric] {
+		verb = "faster"
+	}
+	return fmt.Sprintf("%s by %.0f%% (%s), but %s", verb, math.Abs(versus.ChangePercent), metricName(metric), held)
 }
 
 // reportGuard states a campaign guard in the report's units.
@@ -1136,6 +1427,9 @@ func reportGuard(guard optimizationcampaign.Guard, basis string) Guard {
 func warnings(candidates []CandidateResult) []string {
 	out := []string{}
 	for _, candidate := range candidates {
+		if candidate.FailureCode == optimizationcampaign.FailureQualityAnswersNotShownHeld {
+			out = append(out, "“"+candidate.Label+"” was held back: "+candidate.Reason+".")
+		}
 		if len(candidate.Guards) == 0 {
 			continue
 		}
@@ -1457,7 +1751,12 @@ func headline(report Report, released string) string {
 		return "Still measuring. The result appears when the campaign finishes."
 	case OutcomeNoWinner:
 		return "No setup qualified. Nothing changes in production."
+	case OutcomeUnknown:
+		return "Not known: the verdicts could not be read, so whether a setup qualified is not known. Reading the report again tries again."
 	case OutcomeBaselineKept:
+		if servedBaseline(report) {
+			return "No setup of the new model beat its starting setup by more than the measurement noise."
+		}
 		return "Keep your current setup: nothing beat it by more than the measurement noise."
 	}
 	improved, regressed := false, false
@@ -1468,6 +1767,11 @@ func headline(report Report, released string) string {
 	subject, previous := "Roll out “"+outcome.WinnerLabel+"”", "your current setup"
 	if outcome.Activated {
 		subject, previous = "“"+outcome.WinnerLabel+"” is live", "your previous setup"
+	}
+	if servedBaseline(report) {
+		// The comparison is between the new model's own setups, not with the
+		// model the endpoint serves today.
+		previous = "the new model's starting setup"
 	}
 	var claim string
 	switch {
@@ -1482,6 +1786,13 @@ func headline(report Report, released string) string {
 		return "“" + outcome.WinnerLabel + "” was the best setup found but was not rolled out: " + claim + "; " + released + "."
 	}
 	return subject + ": " + claim + "."
+}
+
+// servedBaseline reports whether the report is a migration from an open
+// model the endpoint already serves: its setups are compared with the new
+// model's starting setup, never with that model.
+func servedBaseline(report Report) bool {
+	return report.CurrentAPI != nil && report.CurrentAPI.BaselineKind == BaselineKindDeployment
 }
 
 func unknownFields(report Report) []string {
@@ -1558,3 +1869,17 @@ func finitePositive(value *float64) bool {
 }
 
 func ptr(value float64) *float64 { return &value }
+
+// DeclaredAccelerator is the accelerator a setup's spec declares and its
+// class: AcceleratorGPU, AcceleratorSimulated for a CPU or a simulated
+// accelerator, or AcceleratorUnknown when the spec names none or cannot be
+// read. Readers outside a run report use it to say what a setup's numbers
+// were measured on.
+func DeclaredAccelerator(run domain.OptimizationCandidateRun) (string, string) {
+	var draft optimizer.DeploymentDraft
+	if json.Unmarshal([]byte(run.DeploymentSpecJSON), &draft) != nil {
+		return "", AcceleratorUnknown
+	}
+	name := strings.TrimSpace(draft.Resources.GPU)
+	return name, acceleratorClass(name)
+}

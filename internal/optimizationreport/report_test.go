@@ -11,6 +11,7 @@ import (
 
 	"github.com/infercrane/infercrane/internal/benchmark"
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/lab"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
@@ -35,11 +36,14 @@ type armFixture struct {
 	measured                       *optimizationcampaign.MeasuredEvidence
 	quality                        *domain.QualityEvidence
 	labID, guardID                 string
+	// connection is the tenant's own compute connection the setup ran on;
+	// empty for the operator's compute.
+	connection string
 }
 
 type fixture struct {
 	intent, state, objective string
-	source                   string
+	source, profile          string
 	arms                     []armFixture
 	replay                   *domain.ReplayTrace
 	guard                    map[string]domain.ReleaseGuardEvaluation
@@ -55,6 +59,7 @@ func draftJSON(a armFixture) string {
 	draft.Resources.GPU, draft.Resources.GPUCount = a.gpu, a.gpus
 	draft.Provider.Cloud, draft.Provider.Region, draft.Compute.Mode = "aws", "eu-central-1", "elastic"
 	draft.Scaling.MinReplicas, draft.Scaling.MaxReplicas = 1, a.maxReplicas
+	draft.ComputeConnectionID = a.connection
 	encoded, _ := json.Marshal(draft)
 	return string(encoded)
 }
@@ -69,7 +74,7 @@ func workloadJSON(source string, measured *optimizationcampaign.MeasuredEvidence
 }
 
 func (f fixture) evidence() Evidence {
-	proposal := optimizer.Proposal{SchemaVersion: optimizer.SchemaVersion, AlgorithmVersion: "catalog-v1", Input: optimizer.Request{ModelIdentity: fixtureModel, Objective: f.objective, WorkloadSource: f.source}, StartingPoint: &optimizer.StartingPoint{CandidateID: "proposal-control"}}
+	proposal := optimizer.Proposal{SchemaVersion: optimizer.SchemaVersion, AlgorithmVersion: "catalog-v1", Input: optimizer.Request{ModelIdentity: fixtureModel, Objective: f.objective, WorkloadProfile: f.profile, WorkloadSource: f.source}, StartingPoint: &optimizer.StartingPoint{CandidateID: "proposal-control"}}
 	if f.source == optimizer.WorkloadSourceCustomerObserved {
 		proposal.Input.WorkloadFingerprint = "sha256:" + traceDigest
 	}
@@ -822,4 +827,137 @@ func TestCleanedCampaignWithoutAProvenWinnerStaysWithoutOne(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An interactive campaign on the buffered profile ranked on p95 request
+// latency. The report compares that metric and says why it is not the usual
+// one; a streaming campaign keeps time to first token and no note.
+func TestReportLabelsALatencyObjectiveRankedOnRequestLatency(t *testing.T) {
+	f := winnerFixture()
+	f.objective, f.profile = "interactive", "buffered"
+	f.arms[1].measured.Comparison[lab.MetricLatencyP95] = optimizationcampaign.MetricComparison{ControlMean: 1200, CandidateMean: 900, Delta: -0.25, NoiseFloor: 0.04, Decision: optimizationcampaign.DecisionImproved}
+	report := Assemble(f.evidence())
+	if report.ObjectiveMetric != lab.MetricLatencyP95 || report.ObjectiveNote != lab.BufferedLatencyNote {
+		t.Fatalf("objective metric=%q note=%q", report.ObjectiveMetric, report.ObjectiveNote)
+	}
+	if report.Noise.ObjectiveMetric != lab.MetricLatencyP95 || !near(report.Noise.ObjectiveChangePercent, -25) || report.Noise.ObjectiveDecision != DecisionImproved {
+		t.Fatalf("noise = %+v", report.Noise)
+	}
+	if winner := report.Candidates[1]; winner.Role != "winner" || winner.VersusBaseline == nil || winner.VersusBaseline.Metric != lab.MetricLatencyP95 {
+		t.Fatalf("winner = %+v", winner)
+	}
+	text := Text(Document{Report: report})
+	for _, want := range []string{"goal: interactive, ranked on p95 request latency · run campaign-1", "on p95 request latency"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("report lacks %q:\n%s", want, text)
+		}
+	}
+
+	f.profile = ""
+	report = Assemble(f.evidence())
+	if report.ObjectiveMetric != lab.MetricTTFTP95 || report.ObjectiveNote != "" || report.Noise.ObjectiveMetric != lab.MetricTTFTP95 {
+		t.Fatalf("streaming objective metric=%q note=%q noise=%+v", report.ObjectiveMetric, report.ObjectiveNote, report.Noise)
+	}
+	if !strings.Contains(Text(Document{Report: report}), "goal: interactive · run campaign-1") {
+		t.Fatalf("a usual metric needs no label:\n%s", Text(Document{Report: report}))
+	}
+}
+
+// A buffered interactive campaign ranked before Lab inference-lab-v5 compared
+// time to first token, which its runs never measured. Its report names the
+// metric that ranking used instead of relabelling it as request latency.
+func TestReportKeepsTheMetricAnEarlierRankingCompared(t *testing.T) {
+	f := winnerFixture()
+	f.objective, f.profile = "interactive", "buffered"
+	f.arms[1].measured.Comparison[lab.MetricLatencyP95] = optimizationcampaign.MetricComparison{ControlMean: 1200, CandidateMean: 900, Delta: -0.25, NoiseFloor: 0.04, Decision: optimizationcampaign.DecisionImproved}
+	rows, _ := json.Marshal([]map[string]any{
+		{"candidate_id": "control", "campaign_decision": optimizationcampaign.RankInconclusive, "objective_metric": lab.MetricTTFTP95},
+		{"candidate_id": "winner", "campaign_decision": optimizationcampaign.RankInconclusive, "objective_metric": lab.MetricTTFTP95},
+	})
+	f.rankings = map[string]domain.LabEvaluation{"optlab-" + strings.Repeat("e", 64): {ID: "optlab-" + strings.Repeat("e", 64), TenantID: "tenant-a", AlgorithmVersion: "inference-lab-v4+campaign-control-noise-floor-v3", ResultsJSON: string(rows)}}
+	report := Assemble(f.evidence())
+	if report.ObjectiveMetric != lab.MetricTTFTP95 || report.ObjectiveNote != "" || report.Noise.ObjectiveMetric != lab.MetricTTFTP95 {
+		t.Fatalf("objective metric=%q note=%q noise=%+v", report.ObjectiveMetric, report.ObjectiveNote, report.Noise)
+	}
+	if strings.Contains(Text(Document{Report: report}), "ranked on p95 request latency") {
+		t.Fatalf("an earlier ranking was relabelled:\n%s", Text(Document{Report: report}))
+	}
+}
+
+// Campaign 1 of 23 November (short chat at 32 on H100s): the chosen setup gained
+// 32% output, and its p95 first token rose 16% inside the noise in the first
+// window and 31% on fresh servers, which the judge called a regression. The
+// report showed only the first window and warned of nothing. These are that
+// campaign's stored comparisons.
+func TestReportWarnsWhenTheWinnerGotSlowerToItsFirstToken(t *testing.T) {
+	f := winnerFixture()
+	measured := interleaved()
+	measured.Comparison["ttft_p95_ms"] = optimizationcampaign.MetricComparison{ControlMean: 7176.09, CandidateMean: 8445.92, Delta: 0.1570, NoiseFloor: 0.4297, Decision: optimizationcampaign.DecisionNoMeasurableDifference, Method: optimizationcampaign.ComparisonPaired, Pairs: 4}
+	measured.Confirmation = &optimizationcampaign.ConfirmationEvidence{Comparison: map[string]optimizationcampaign.MetricComparison{
+		"output_token_throughput": {HigherIsBetter: true, Delta: 0.3311, NoiseFloor: 0.0266, Decision: optimizationcampaign.DecisionImproved},
+		"ttft_p95_ms":             {ControlMean: 6039.47, CandidateMean: 8064.40, Delta: 0.3144, NoiseFloor: 0.1221, Decision: optimizationcampaign.DecisionRegressed},
+	}, FreshCandidate: true, FreshControl: true}
+	f.arms[1].measured = measured
+	report := Assemble(f.evidence())
+	var warning string
+	for _, text := range report.Warnings {
+		if strings.Contains(text, "first token") {
+			warning = text
+		}
+	}
+	for _, want := range []string{"got slower to its first token", "+16% in the first window (inside the noise, noise ±43%)", "+31% on fresh servers (judged slower, noise ±12%)", "chosen on throughput"} {
+		if !strings.Contains(warning, want) {
+			t.Fatalf("warning %q lacks %q (all: %v)", warning, want, report.Warnings)
+		}
+	}
+	// Without a slower window there is nothing to warn about.
+	if report := Assemble(winnerFixture().evidence()); strings.Contains(strings.Join(report.Warnings, " "), "first token") {
+		t.Fatalf("warned without a slower first token: %v", report.Warnings)
+	}
+}
+
+// A campaign that ranked on useful output shows it beside the other outcomes,
+// from the interleaved comparison.
+func TestReportShowsUsefulOutputWhenALimitWasSet(t *testing.T) {
+	f := winnerFixture()
+	f.objective = "useful-output"
+	measured := interleaved()
+	measured.Comparison["useful_output_throughput"] = optimizationcampaign.MetricComparison{HigherIsBetter: true, ControlMean: 800, CandidateMean: 1100, Delta: 0.375, NoiseFloor: 0.05, Decision: optimizationcampaign.DecisionImproved}
+	f.arms[1].measured = measured
+	report := Assemble(f.evidence())
+	metric := metricByKey(t, report, MetricUsefulOutput)
+	if !near(metric.Baseline, 800) || !near(metric.Winner, 1100) || metric.Decision != optimizationcampaign.DecisionImproved || report.ObjectiveMetric != "useful_output_throughput" {
+		t.Fatalf("useful output=%+v objective=%s", metric, report.ObjectiveMetric)
+	}
+	for _, current := range Assemble(winnerFixture().evidence()).Metrics {
+		if current.Key == MetricUsefulOutput {
+			t.Fatal("useful output shown for a campaign that set no limit")
+		}
+	}
+}
+
+// A setup that lost is checked for a slow server too: its window on fresh
+// servers can be why it lost, and the report says so without GPU telemetry.
+func TestReportNamesASlowServerOfASetupThatLost(t *testing.T) {
+	f := gpuRunFixture()
+	run := func(arm string, tps, tpot, running float64) optimizationcampaign.RunSummary {
+		return optimizationcampaign.RunSummary{Arm: arm, Requests: 121, OutputTokenThroughput: &tps, TPOTP95MS: &tpot, ServerMetrics: serverMetricsRunning(running)}
+	}
+	measured := *f.arms[2].measured
+	measured.Runs = []optimizationcampaign.RunSummary{run("control", 246, 20, 30), run("candidate", 184, 26, 30), run("control", 246, 20, 30), run("candidate", 185, 26, 30), run("control", 247, 20, 30), run("candidate", 184, 26, 30), run("control", 246, 20, 30)}
+	measured.Confirmation = &optimizationcampaign.ConfirmationEvidence{Control: measured.Control, FreshCandidate: true, FreshControl: true,
+		Runs: []optimizationcampaign.RunSummary{run("control", 246, 20, 30), run("candidate", 160, 31, 30), run("control", 246, 20, 30), run("candidate", 161, 31, 30), run("control", 247, 20, 30), run("candidate", 160, 31, 30), run("control", 246, 20, 30)}}
+	f.arms[2].measured = &measured
+	report := Assemble(f.evidence())
+	found := false
+	for _, warning := range report.Warnings {
+		found = found || strings.Contains(warning, "took 19% longer per output token on its fresh server than on its other one")
+	}
+	if !found {
+		t.Fatalf("warnings = %q", report.Warnings)
+	}
+}
+
+func serverMetricsRunning(avg float64) *benchmark.ServerMetrics {
+	return &benchmark.ServerMetrics{Collected: true, Metrics: map[string]benchmark.ServerMetricSummary{"vllm:num_requests_running": {Type: "gauge", Stats: map[string]float64{"avg": avg}}}}
 }

@@ -94,7 +94,7 @@ OPTIONS = {
 }
 IMAGE_FOR = {"llama-cpp-q4-k-m-generated": "model_image_q4"}
 CANDIDATES = [CONTROL]  # filled by plan() from the diagnosis
-STATE_WORDS = {"proposed": "queued", "provisioning": "starting a server", "ready": "server ready", "measuring": "measuring against your current setup, taking turns",
+STATE_WORDS = {"proposed": "queued", "provisioning": "starting a server", "ready": "server ready", "measuring": "measuring, each setup on its own server in the same time window",
                "validating": "checking answer quality", "ranked": "measured and ranked", "qualified": "winner, ready to roll out", "rejected": "rejected",
                "inconclusive": "no clear result", "failed": "failed", "cancelled": "cancelled", "cleaned": "server removed", "guarding": "safety check", "guard_passed": "passed the safety check"}
 REASON_WORDS = {"measured_no_measurable_difference": "no real difference from your current setup", "release_guard_rejected": "failed the safety check",
@@ -160,10 +160,19 @@ def kind_binary() -> str:
 
 
 def cli_binary() -> str:
+    """The CLI built from this checkout. It is built again whenever the checkout's commit or its
+    uncommitted changes differ from the ones it was built from: a CLI from another commit
+    decodes the control plane's answers with other types (step 1 of the optimizer plan lost a
+    rehearsal to a CLI that predated a proposal field and refused every proposal's digest)."""
     target = STATE_DIR / "bin" / "infercrane"
+    stamp = target.with_name("infercrane.source")
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not target.exists() or os.environ.get("POC_REBUILD"):
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    changes = subprocess.run(["git", "status", "--porcelain", "--", "cmd", "internal", "go.mod", "go.sum"], cwd=ROOT, capture_output=True, text=True).stdout
+    source = head + "\n" + hashlib.sha256(changes.encode()).hexdigest()
+    if not target.exists() or os.environ.get("POC_REBUILD") or not stamp.exists() or stamp.read_text() != source or changes:
         run("go", "build", "-o", str(target), "./cmd/infercrane", env={"GOFLAGS": "-trimpath"}, quiet=True)
+        stamp.write_text(source)
     return str(target)
 
 
@@ -608,7 +617,10 @@ def capture_replay() -> str:
 
 
 def proposal(digest: str) -> dict:
-    base = json.loads(cli("optimize", "propose", MODEL_ID, "--model-revision", MODEL_REVISION, "--provider", "kubernetes", "--gpu", ACCELERATOR, "--objective", "interactive", "--profile", "buffered", "--workload-fingerprint", f"sha256:{digest}", "--include-simulated", "--max-candidates", str(len(CANDIDATES)), "--source", "catalog", "--output", "json"))
+    # Rank on what the result card reports: output throughput per the stated laptop rate.
+    # Throughput is also what the control-drift check watches, so it is the steadiest
+    # metric on a shared CPU. The buffered profile keeps 8 concurrent requests.
+    base = json.loads(cli("optimize", "propose", MODEL_ID, "--model-revision", MODEL_REVISION, "--provider", "kubernetes", "--gpu", ACCELERATOR, "--objective", "cost-efficiency", "--profile", "buffered", "--workload-fingerprint", f"sha256:{digest}", "--include-simulated", "--max-candidates", str(len(CANDIDATES)), "--source", "catalog", "--output", "json"))
     template = next((c for c in base.get("candidates", []) if c["deployment"]["provider"]["adapter"] == "kubernetes"), None)
     if template is None:
         fail("the planner returned no Kubernetes template candidate")

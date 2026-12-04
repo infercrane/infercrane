@@ -363,5 +363,72 @@ class ClientTest(unittest.TestCase):
             self.client.set_slo_policy("qwen", max_ttft_p95_ms=float("nan"))
 
 
+class ControlURLTest(unittest.TestCase):
+    def _client(self, env, **options):
+        clean = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("INFERCRANE_CONTROL_URL", "INFERCRANE_URL")
+        }
+        clean.update(env)
+        with patch.dict(os.environ, clean, clear=True):
+            return InferCrane(api_key="test-secret", **options)
+
+    def test_hosted_service_is_the_default(self):
+        client = self._client({})
+        self.assertEqual(
+            client._transport.base_url, "https://api.infercrane.com/api/v1"
+        )
+        self.assertEqual(client.gateway_url, "https://api.infercrane.com")
+
+    def test_cli_variable_names_a_self_hosted_control_plane(self):
+        client = self._client({"INFERCRANE_URL": "http://127.0.0.1:8080"})
+        self.assertEqual(client._transport.base_url, "http://127.0.0.1:8080/api/v1")
+        self.assertEqual(client.gateway_url, "http://127.0.0.1:8080")
+
+    def test_sdk_variable_wins_over_the_cli_variable(self):
+        client = self._client(
+            {
+                "INFERCRANE_CONTROL_URL": "https://control.example",
+                "INFERCRANE_URL": "http://127.0.0.1:8080",
+            }
+        )
+        self.assertEqual(client._transport.base_url, "https://control.example/api/v1")
+
+    def test_argument_wins_over_both_variables(self):
+        client = self._client(
+            {
+                "INFERCRANE_CONTROL_URL": "https://control.example",
+                "INFERCRANE_URL": "http://127.0.0.1:8080",
+            },
+            base_url="https://argument.example",
+            gateway_url="https://gateway.example",
+        )
+        self.assertEqual(client._transport.base_url, "https://argument.example/api/v1")
+        self.assertEqual(client.gateway_url, "https://gateway.example")
+
+    def test_environment_key_without_a_control_plane_is_refused(self):
+        clean = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("INFERCRANE_CONTROL_URL", "INFERCRANE_URL")
+        }
+        clean["INFERCRANE_API_KEY"] = "operator-key"
+        with patch.dict(os.environ, clean, clear=True):
+            with self.assertRaisesRegex(ValueError, "INFERCRANE_URL"):
+                InferCrane()
+            clean["INFERCRANE_URL"] = "http://127.0.0.1:8080"
+            with patch.dict(os.environ, clean, clear=True):
+                self.assertEqual(
+                    InferCrane()._transport.base_url, "http://127.0.0.1:8080/api/v1"
+                )
+
+    def test_empty_variables_fall_through_to_the_hosted_service(self):
+        client = self._client({"INFERCRANE_CONTROL_URL": "", "INFERCRANE_URL": ""})
+        self.assertEqual(
+            client._transport.base_url, "https://api.infercrane.com/api/v1"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -193,6 +193,16 @@ export class ControlApi {
     return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
   }
 
+  listModelAPIUsageHolds(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/admin/model-api/usage-reservations';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  resolveModelAPIUsageHold(id: string, body: JsonValue): Promise<Record<string, JsonValue>> {
+    const requestPath = `/admin/model-api/usage-reservations/${encodeURIComponent(id)}/resolution`;
+    return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
   recordModelAPIUsageReconciliationEvidence(id: string, body: JsonValue): Promise<Record<string, JsonValue>> {
     const requestPath = `/admin/model-api/usage-reservations/${encodeURIComponent(id)}/evidence`;
     return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
@@ -221,6 +231,16 @@ export class ControlApi {
   createComputeConnection(body: JsonValue): Promise<Record<string, JsonValue>> {
     const requestPath = '/compute/connections';
     return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
+  getAWSConnectionSetup(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/compute/connections/aws-setup';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  verifyComputeConnection(id: string): Promise<Record<string, JsonValue>> {
+    const requestPath = `/compute/connections/${encodeURIComponent(id)}/verify`;
+    return this.transport.request('POST', requestPath) as Promise<Record<string, JsonValue>>;
   }
 
   deleteComputeConnection(id: string): Promise<void> {
@@ -385,6 +405,11 @@ export class ControlApi {
 
   getEndpointMonitoring(name: string): Promise<Record<string, JsonValue>> {
     const requestPath = `/endpoints/${encodeURIComponent(name)}/monitoring`;
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  getWorkspaceResultMetrics(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/metrics';
     return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
   }
 
@@ -618,6 +643,26 @@ export class ControlApi {
     return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
   }
 
+  registerDataset(body: JsonValue): Promise<Record<string, JsonValue>> {
+    const requestPath = '/datasets';
+    return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
+  listDatasets(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/datasets';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  getDataset(digest: string): Promise<Record<string, JsonValue>> {
+    const requestPath = `/datasets/${encodeURIComponent(digest)}`;
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  deleteDataset(digest: string): Promise<void> {
+    const requestPath = `/datasets/${encodeURIComponent(digest)}`;
+    return this.transport.request('DELETE', requestPath) as Promise<void>;
+  }
+
   deleteQualityEvalSet(digest: string): Promise<void> {
     const requestPath = `/quality/eval-sets/${encodeURIComponent(digest)}`;
     return this.transport.request('DELETE', requestPath) as Promise<void>;
@@ -751,6 +796,41 @@ export class ControlApi {
   listMigrationVerdicts(id: string): Promise<ObjectList> {
     const requestPath = `/optimization/campaigns/${encodeURIComponent(id)}/migration-verdicts`;
     return this.transport.request('GET', requestPath) as Promise<ObjectList>;
+  }
+
+  getProofReport(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/optimization/proof-report';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  getChangeReport(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/changes';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  getOptimizationBandStudy(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/optimization/band-study';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  listResultRecords(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/optimization/results';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  importResultRecords(body: JsonValue): Promise<Record<string, JsonValue>> {
+    const requestPath = '/optimization/results';
+    return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
+  rankResultSetups(body: JsonValue): Promise<Record<string, JsonValue>> {
+    const requestPath = '/optimization/results/rank';
+    return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
+  getResultRecord(id: string): Promise<Record<string, JsonValue>> {
+    const requestPath = `/optimization/results/${encodeURIComponent(id)}`;
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
   }
 
   getOptimizationCampaignReport(id: string): Promise<Record<string, JsonValue>> {
@@ -1146,6 +1226,21 @@ export class ControlApi {
   processStripeBillingWebhook(body: JsonValue): Promise<Record<string, JsonValue>> {
     const requestPath = '/billing/webhooks/stripe';
     return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
+  listWorkspaceSuspensions(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/admin/workspaces/suspensions';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  suspendWorkspace(id: string, body: JsonValue): Promise<Record<string, JsonValue>> {
+    const requestPath = `/admin/workspaces/${encodeURIComponent(id)}/suspension`;
+    return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
+  }
+
+  liftWorkspaceSuspension(id: string, body: JsonValue): Promise<Record<string, JsonValue>> {
+    const requestPath = `/admin/workspaces/${encodeURIComponent(id)}/suspension`;
+    return this.transport.request('DELETE', requestPath, { body }) as Promise<Record<string, JsonValue>>;
   }
 
   creditManagedWallet(body: JsonValue, idempotencyKey: string): Promise<Record<string, JsonValue>> {

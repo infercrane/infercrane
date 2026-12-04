@@ -4,8 +4,16 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 project=${INFERCRANE_HA_PROJECT:-"infercrane-ha-$(date -u +%Y%m%d%H%M%S)-$$"}
 compose="docker compose --project-name $project --file $root/compose.yaml --file $root/compose.ha.yaml"
-cleanup() { $compose down --volumes --remove-orphans >/dev/null 2>&1 || true; }
-trap cleanup EXIT HUP INT TERM
+# One cleanup, on success, failure or a signal; a signal ends the script at once.
+cleanup() {
+  trap '' HUP INT TERM
+  "$root/scripts/record-docker-volumes.sh" "$project"
+  $compose down --rmi local --volumes --remove-orphans >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 $compose up --build -d postgres worker-a worker-b infercrane infercrane-2 >/dev/null
 

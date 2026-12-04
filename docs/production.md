@@ -56,22 +56,25 @@ fly secrets set -a YOUR_APP_NAME \
   INFERCRANE_STRIPE_SECRET_KEY='sk_test_...' \
   INFERCRANE_STRIPE_WEBHOOK_SECRET='whsec_...' \
   INFERCRANE_STRIPE_LIVEMODE='false' \
-  INFERCRANE_BILLING_RETURN_URL='https://console.infercrane.com/usage' \
+  INFERCRANE_BILLING_RETURN_URL='https://console.infercrane.com/usage?view=billing' \
   INFERCRANE_STRIPE_PRICE_IDS_JSON='{"25":"price_...","50":"price_...","100":"price_...","250":"price_...","500":"price_..."}'
 fly deploy -a YOUR_APP_NAME -c deploy/fly/control-plane.toml
 fly checks list -a YOUR_APP_NAME
 ```
 
 To enable the first self-serve InferCrane Cloud lane on Fly after its real-provider qualification,
-add `RUNPOD_API_KEY` and `INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED=true` as Fly secrets. The RunPod
-key is the platform's supply credential, not a tenant BYOC credential. Leave the flag absent or
+add `RUNPOD_API_KEY`, `INFERCRANE_WORKER_CREDENTIAL_KEY`, and
+`INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED=true` as Fly secrets. The RunPod
+key is the platform's supply credential, not a tenant BYOC credential. The worker credential key
+gives each managed Pod its own credential; the control plane refuses to start with the flag set and
+the key missing. Leave the flag absent or
 false until current price ingestion, Stripe funding, auto-stop, provider deletion, and settlement
 are all operational.
 
 To let the dashboard and CLI deploy and optimize open Hugging Face models outside the reviewed
 catalog, set `INFERCRANE_HUGGING_FACE_METADATA_ENABLED=true`. The control plane then needs outbound
 HTTPS to `huggingface.co` and reads model metadata only when someone plans, checks, or proposes such
-a model. Leave it unset to keep planning to reviewed models; see
+a model, or deploys a Hugging Face model whose engine arguments set no context length (to size it). Leave it unset to keep planning to reviewed models; see
 [Check any model automatically](/features/model-catalog#check-any-model-automatically).
 
 Give the control plane a stable signing key so built-in quality evidence keeps one key ID across
@@ -97,6 +100,16 @@ rotate them through an explicit credential migration and controlled worker repla
 operator `RUNPOD_API_KEY` separate. Customer deployments never receive the control plane's global
 API key.
 
+The same worker credential key scopes every Pod on the operator's own RunPod account, including
+InferCrane Cloud Pods and the bootstrap operator's own. Set it on any control plane that uses the
+RunPod supply key.
+
+Pods started before the key was set, or by a release that did not yet scope operator Pods, still
+hold the control-plane API key. They keep serving and are still reached with that credential. To
+finish the change, replace those deployments' Pods (redeploy, or delete and create), confirm no Pod
+on the RunPod account predates the change, and then rotate `INFERCRANE_API_KEY`. Rotating first
+makes the older Pods unreachable.
+
 The Fly Machine hostname is the default replica identity. Do not set `INFERCRANE_INSTANCE_ID` to
 one shared value: two live replicas with the same identity would violate lease ownership and route
 generation isolation. Set the variable only when the host supplies a different stable, unique
@@ -106,6 +119,10 @@ The provider-neutral runtime requirements, scale-out gates, and Fly-to-ECS/Kuber
 defined in [Control-plane hosting](/architecture/control-plane-hosting). The maintained Fly
 profile remains deliberately single-machine until those real failure and rolling-upgrade gates are
 recorded as passing.
+
+`INFERCRANE_BILLING_RETURN_URL` is the dashboard's billing page. Stripe Checkout returns there with
+the URL's own query kept and `checkout=success&session_id={CHECKOUT_SESSION_ID}` added, which Stripe
+replaces with the Checkout session ID, or with `checkout=cancelled` added.
 
 Use test-mode Stripe keys until the complete checkout, signed webhook, idempotent ledger-credit,
 refund, and replay journey passes. The hosted verifier accepts either
@@ -118,6 +135,60 @@ the session and active organization, InferCrane atomically creates a dedicated t
 organization, grants its first member administrator access, and maps later verified members without
 changing existing roles or restoring revoked access. Leave this setting disabled for invite-only
 or manually provisioned installations.
+
+### Abuse limits on the hosted control plane
+
+These limits are in memory on each control-plane process and read no database on the request path.
+Each variable is optional; `0` or unset means the default.
+
+| Variable | Default | What it bounds |
+| --- | --- | --- |
+| `INFERCRANE_HOSTED_MODEL_API_REQUESTS_PER_MINUTE` | `300` | Hosted Model API requests per workspace per minute. Bursts of a fifth of that pass at once |
+| `INFERCRANE_HOSTED_MODEL_API_CONCURRENT_REQUESTS` | `32` | Hosted Model API requests one workspace may have running. A caller that hangs up frees its slot at once |
+| `INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE` | `120` | New workspaces created by first sign-ins, across everyone |
+| `INFERCRANE_HOSTED_SIGNUP_BURST` | `300` | New workspaces that may be created at once before that rate applies. Unset with a configured rate: two and a half minutes' worth |
+| `INFERCRANE_HOSTED_SIGNUPS_PER_USER_PER_HOUR` | `5` | New workspaces one signed-in Clerk user can create per hour |
+
+A request over a workspace limit answers `429` with code `rate_limit_exceeded` and `Retry-After`. A
+sign-in over the sign-up limit answers `429 signup_rate_limited` with a message the person can read
+("Many people are signing up right now … reload the page in a minute"); existing workspaces are not
+affected. The sign-up limit is global and per user, not per IP, because the control plane sees only
+the dashboard server's address.
+
+A sign-in the control plane could not check, because PostgreSQL did not answer, answers
+`503 identity_unavailable` with `Retry-After: 5` instead of `401`. Look for the log line "hosted
+sign-in could not be checked" with its error; other refused hosted sign-ins log "hosted sign-in not
+accepted" with a reason, at most once a minute per reason.
+
+An operator suspends a workspace with the bootstrap key:
+
+```bash
+curl -sS -X POST "$INFERCRANE_URL/api/v1/admin/workspaces/$WORKSPACE_ID/suspension" \
+  -H "Authorization: Bearer $INFERCRANE_API_KEY" -H "Content-Type: application/json" \
+  -d '{"reason":"what happened, for the audit log"}'
+```
+
+Within a second, every API key and dashboard session of that workspace answers `403
+workspace_suspended`, so it can make no model calls. Requests already running finish. `DELETE` on
+the same path with a `reason` lifts the suspension; `GET /api/v1/admin/workspaces/suspensions` lists
+them. Both are written to the workspace's audit log, with the reason, so the workspace's admins can
+read it once access returns. The operator's own workspace cannot be suspended.
+
+Suspension blocks new calls only. It does not stop what the workspace already runs: delete its
+managed deployments and sandboxes separately if they keep spending. An InferCrane agent of the
+workspace exits when its key is refused and needs a restart after the suspension is lifted.
+
+Counters on `/metrics`, without workspace or model names:
+`infercrane_model_api_refusals_total{reason}` (`insufficient_balance`, `invalid_request`,
+`rate_limited`, `concurrency_limited`, `not_entitled`),
+`infercrane_model_api_supplier_errors_total{code}`,
+`infercrane_model_api_hold_evidence_total{outcome}`, and
+`infercrane_stripe_webhook_failures_total{reason}` (`invalid_signature`, `livemode_mismatch`,
+`invalid_event`, `conflict`, `processing_failed`, `unconfigured`, `invalid_body`). The log carries
+one `hosted model API request refused` line per workspace and reason per minute, with request ID,
+workspace, model and, for a refused field, the field name; one `Stripe webhook refused` line per
+failed verified delivery, with the Stripe event ID, and at most one a minute per reason for
+deliveries that fail verification; and at most one `hosted sign-in refused` line a minute. Neither ever includes prompts, answers or keys.
 
 Leave `INFERCRANE_OPERATOR_COMPUTE_TENANTS` unset on the hosted control plane. It lets workspaces use
 the control plane's own provider accounts, which only fits a control plane that serves one
@@ -153,8 +224,8 @@ credit, and the evidence boundary for capacity-derived pricing.
 For a single-host first installation, copy `.env.production.example` to a private path, replace
 every example secret and URL, then render and start the maintained production stack:
 
-The example pins the published `v1.0.0-rc.1` image. Hosted documentation follows `main`, which may
-describe work scheduled for the next prerelease. Do not combine a release image with a newer schema
+The example pins the published `v2.3.1` image. Hosted documentation follows `main`, which may
+describe work scheduled for the next release. Do not combine a release image with a newer schema
 or configuration contract without following [upgrade and compatibility](/upgrade).
 
 ```sh
@@ -272,10 +343,14 @@ Health and telemetry endpoints:
 - `/livez`: process liveness; it does not depend on downstream services.
 - `/readyz`: PostgreSQL connectivity with a bounded timeout.
 - `/metrics`: Prometheus-format gateway request, failure, active request, byte, duration histogram,
-  and operation claim, completion, failure, retry, and cancellation counters.
+  and operation claim, completion, failure, retry, and cancellation counters. It needs no
+  credential and names no deployment, endpoint, or workspace.
+- `/api/v1/metrics`: one workspace's Release Guard verdicts, rollbacks, canary traffic shares, and
+  optimization results, for an API key with read permission. See
+  [Grafana and Prometheus](/integrations/grafana).
 
 Import the baseline rules at `deploy/prometheus-rules.yaml` from the repository, then tune thresholds
-from real model latency and traffic. Follow the [compatibility policy](compatibility.md) and perform
+from real model latency and traffic. The dashboard is `deploy/grafana/infercrane-dashboard.json`. Follow the [compatibility policy](compatibility.md) and perform
 the [backup/restore drill](runbooks/backup-restore.md) for every release containing migrations.
 
 Use a disruption budget, topology spread constraints, anti-affinity across failure domains, and

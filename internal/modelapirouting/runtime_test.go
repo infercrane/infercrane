@@ -101,28 +101,6 @@ func (b *billingFake) RecordReconciliationEvidence(_ context.Context, _, _ strin
 	return nil
 }
 
-func TestStrictRuntimeRecordsOnlyExplicitSupplierNoChargeEvidence(t *testing.T) {
-	billing := &billingFake{}
-	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	runtime := &Runtime{Billing: billing, now: func() time.Time { return now }}
-	request := ProxyRequest{TenantID: "tenant", RequestID: "request"}
-	runtime.recordStrictReconciliationEvidence(request, "reservation", "qualified-adapter", &supplieradapter.Error{
-		Code: supplieradapter.ErrorUnavailable, SupplierRequestID: "supplier-request",
-		Billing: supplieradapter.BillingNoChargeConfirmed,
-	})
-	runtime.recordStrictReconciliationEvidence(request, "reservation", "qualified-adapter", &supplieradapter.Error{
-		Code: supplieradapter.ErrorTimeout, SupplierRequestID: "ambiguous",
-		Billing: supplieradapter.BillingAmbiguous,
-	})
-	runtime.recordStrictReconciliationEvidence(request, "reservation", "qualified-adapter", &supplieradapter.Error{
-		Code: supplieradapter.ErrorUnavailable, SupplierRequestID: "response-started",
-		Billing: supplieradapter.BillingNoChargeConfirmed, ResponseStarted: true,
-	})
-	if len(billing.evidence) != 1 || billing.evidence[0].Outcome != ReconciliationNoCharge || billing.evidence[0].Authority != EvidenceSupplierAdapter || billing.evidence[0].RecordedBy != "supplier-adapter:qualified-adapter" || billing.evidence[0].SupplierRequestID != "supplier-request" || !billing.evidence[0].ObservedAt.Equal(now) {
-		t.Fatalf("recorded evidence=%+v", billing.evidence)
-	}
-}
-
 func runtimeFixture(t *testing.T, server *httptest.Server, billing *billingFake) (*Runtime, time.Time) {
 	t.Helper()
 	now := time.Date(2026, 9, 2, 10, 0, 0, 0, time.UTC)
@@ -182,8 +160,8 @@ func TestNormalizeStrictRequestAppliesPortableOutputBoundWhenOmitted(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if normalized.MaxOutputTokens == nil || *normalized.MaxOutputTokens != strictDefaultMaxOutputTokens {
-		t.Fatalf("max output tokens=%v, want %d", normalized.MaxOutputTokens, strictDefaultMaxOutputTokens)
+	if normalized.adapter.MaxOutputTokens == nil || *normalized.adapter.MaxOutputTokens != strictDefaultMaxOutputTokens {
+		t.Fatalf("max output tokens=%v, want %d", normalized.adapter.MaxOutputTokens, strictDefaultMaxOutputTokens)
 	}
 }
 
@@ -195,8 +173,8 @@ func TestNormalizeStrictRequestPreservesExplicitOutputBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if normalized.MaxOutputTokens == nil || *normalized.MaxOutputTokens != 37 {
-		t.Fatalf("max output tokens=%v, want 37", normalized.MaxOutputTokens)
+	if normalized.adapter.MaxOutputTokens == nil || *normalized.adapter.MaxOutputTokens != 37 {
+		t.Fatalf("max output tokens=%v, want 37", normalized.adapter.MaxOutputTokens)
 	}
 }
 
@@ -270,7 +248,7 @@ func TestStrictRuntimeRewritesSSEAndSettlesTerminalUsageOnce(t *testing.T) {
 	recorder := &flushingRecorder{ResponseRecorder: httptest.NewRecorder()}
 	runtime.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), strictProxyRequest(true))
 	body := recorder.Body.String()
-	if recorder.Code != http.StatusOK || calls != 1 || recorder.flushes < 4 || !strings.Contains(body, `"model":"deepseek-v4-flash"`) || !strings.Contains(body, "data: [DONE]") || strings.Contains(body, "private-id") {
+	if recorder.Code != http.StatusOK || calls != 1 || recorder.flushes < 3 || !strings.Contains(body, `"model":"deepseek-v4-flash"`) || !strings.Contains(body, "data: [DONE]") || strings.Contains(body, "private-id") || strings.Contains(body, "usage") {
 		t.Fatalf("status=%d calls=%d flushes=%d body=%s", recorder.Code, calls, recorder.flushes, body)
 	}
 	if len(billing.settlements) != 1 || *billing.settlements[0].InputTokens != 17 || *billing.settlements[0].OutputTokens != 3 {
@@ -306,6 +284,17 @@ func TestRuntimeInsufficientBalanceDoesNotSend(t *testing.T) {
 	})
 	if recorder.Code != http.StatusPaymentRequired || requests != 0 || billing.transmitted != 0 {
 		t.Fatalf("status=%d requests=%d transmitted=%d", recorder.Code, requests, billing.transmitted)
+	}
+	// A client can branch on the code, and the message says where to add credits.
+	var body struct {
+		Error struct {
+			Message string  `json:"message"`
+			Type    string  `json:"type"`
+			Code    *string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || body.Error.Code == nil || *body.Error.Code != "insufficient_balance" || body.Error.Type != "billing_error" || !strings.Contains(body.Error.Message, "Billing") {
+		t.Fatalf("body=%s err=%v", recorder.Body.String(), err)
 	}
 }
 

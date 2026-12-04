@@ -96,7 +96,10 @@ InferCrane already has:
 - append-only, versioned retail rate contracts with validity windows;
 - deterministic supply planning with a hard minimum 15% supplier-token margin
   floor; a landed-COGS floor is still required before paid launch;
-- atomic in-memory route generations with last-known-good retention;
+- atomic in-memory route generations with last-known-good retention; a product
+  whose evidence, validity window, or readiness state has lapsed is withheld
+  from the generation while every other product still publishes, and only a
+  malformed or mismatched contract rejects the whole generation;
 - tenant-isolated prepaid reservation before supplier transmission;
 - explicit `reserved -> transmitted -> response_started -> settled` fencing;
 - `pending_reconciliation` for ambiguous usage instead of guessed charges;
@@ -323,15 +326,48 @@ Add a durable settlement outbox and sweep every aging state:
 
 - stale `reserved`: release only after proving transmission never occurred;
 - stale `transmitted` or `response_started`: resolve with supplier evidence;
-- `pending_reconciliation`: bounded retries and age escalation.
+- `pending_reconciliation`: bounded retries, then expiry.
 
-The current DeepSeek, RunPod, and Z.ai resolvers consume durable adapter or
-operator-verified evidence. None of those suppliers is yet qualified with a
-live post-request usage lookup API, so an attempt without adapter-confirmed
-no-charge evidence remains reserved until the operator attaches an invoice or
-supplier-ledger reference through
-`POST /api/v1/admin/model-api/usage-reservations/{id}/evidence`. Never use the
-repair endpoint to estimate tokens or infer non-billing from an HTTP status.
+The customer's charge follows what the customer received, not whether the
+supplier may have billed InferCrane. The hosted runtime records durable
+evidence the moment a strict request fails, and the reconciler applies it
+within seconds:
+
+| Failure | Customer outcome |
+| --- | --- |
+| No response: connection refused, reset, or timeout before the first byte | Released, no charge |
+| Supplier error status (400, 401, 403, 429, 5xx, 504) | Released, no charge |
+| A 200 answer that fails validation before any of it reaches the caller | Released, no charge |
+| Stream broken before any output | Released, no charge |
+| Caller disconnects before the answer ends | The supplier answer is read for up to 5 more minutes; its usage settles the request |
+| Stream broken after output, no supplier usage | Charged one output token per non-empty output chunk observed, no input tokens |
+| Supplier usage observed at any point | Settled at that usage, capped at the reservation |
+
+Supplier cost for a released request is InferCrane's, tracked as COGS
+variance against the supplier invoice. A hold with no evidence at all, left by
+a crash or a failed evidence write, is released without charge two hours after
+the request started (`infercrane_model_api_reconciliation_expired_total`). No
+hosted request runs that long. Expiry can let delivered output go uncharged
+when no evidence was written: a crash mid-stream, a failed settlement write,
+or a pass-through (non-adapter) stream that broke. Watch the expired counter;
+a steady rise means one of these is happening.
+
+The operator can end a hold sooner:
+
+- `GET /api/v1/admin/model-api/usage-reservations?older_than_minutes=N` lists
+  open holds, oldest first, with the customer workspace and request ID;
+- `POST /api/v1/admin/model-api/usage-reservations/{id}/resolution` with
+  `{"action":"release","reason":"..."}` releases one, or with
+  `{"action":"settle","reason":"...","input_tokens":N,"output_tokens":N}`
+  settles it at the pinned retail rate. Both need the operator workspace's
+  key, record immutable operator-verified evidence for a transmitted hold, and
+  write an audit event in the customer's workspace. Repeating a decision is a
+  no-op; the opposite decision on a resolved hold is refused with 409, and so
+  is a hold whose request started less than 30 minutes ago, because it may
+  still be running.
+
+`POST /api/v1/admin/model-api/usage-reservations/{id}/evidence` remains for
+evidence from a supplier ledger or invoice that the reconciler should apply.
 
 Persist gateway usage, supplier usage, cached/reasoning tokens, supplier request
 ID, supplier price revision, actual COGS, invoice reference, evidence digest,
@@ -339,8 +375,8 @@ and variance independently. Retail settlement stays pinned to the customer rate
 contract; later supplier cost changes become COGS variance, not a retroactive
 customer price change.
 
-Reconcile all calls, not only ambiguous calls. Never release a reservation on a
-timer because usage is missing.
+Reconcile all calls, not only ambiguous calls. A hold releases on a timer
+only when it has no evidence at all, after the two-hour expiry above.
 
 ## Phase 5 — Circuit breakers and canary
 

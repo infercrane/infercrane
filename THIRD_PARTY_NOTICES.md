@@ -30,3 +30,36 @@ must follow the terms that apply to the exact components and services they choos
 
 See [docs/dependencies.md](docs/dependencies.md) for the maintained dependency and
 integration ownership matrix.
+
+## Data in this repository
+
+| Data | Files | License | Source |
+| --- | --- | --- | --- |
+| GSM8K, 500 items of the test split | `tools/poc-modal/right-size-demo-2026-11-28/requests.jsonl` (questions) and `grades.jsonl` (final answers) | MIT | https://github.com/openai/grade-school-math |
+
+The GSM8K items are copied verbatim, with an instruction line appended to each question. Their
+license and copyright notice:
+
+```text
+MIT License
+
+Copyright (c) 2021 OpenAI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

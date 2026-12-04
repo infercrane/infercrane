@@ -1,24 +1,42 @@
 ---
 title: Model API quickstart
-description: Call InferCrane's workload qualified open weight models through one OpenAI compatible API.
+description: Call an open-weight model that InferCrane hosts through one OpenAI-compatible API, paid from a prepaid balance.
 sidebarTitle: Model APIs
 ---
 
 # Call an InferCrane model
 
-InferCrane Model APIs expose qualified open weight models through the OpenAI chat completions
-contract. Your application keeps one client while InferCrane operates the serving configuration,
-capacity, and release path behind it.
+InferCrane Model APIs serve open-weight models through the OpenAI chat completions API. You manage
+no GPU: your application keeps one client, and you pay per token from a prepaid balance.
 
 <Info>
-  The catalog is availability-authoritative. It lists a model only when an operator has installed a
-  current supplier, price, protocol, and capacity contract. If no qualified offer is available, use
-  BYOC or connect an existing endpoint; InferCrane does not route to an undisclosed fallback.
+  The catalog lists a model only while its supplier, price, and capacity checks are current, so
+  model IDs change with it. Read the ID from the model's page in the dashboard or from
+  [`GET /v1/models`](#discover-available-models). The examples below use `glm-5.3-flash`. When no
+  hosted model fits, [run one in your own cloud account](/first-model) or connect an endpoint you
+  already run; InferCrane never routes to a fallback it has not named.
 </Info>
 
-<Card title="Create an API key" icon="key" href="https://console.infercrane.com/model-apis">
-  Sign in to the InferCrane console, choose a model, and create a scoped API key.
-</Card>
+## Before your first request
+
+<Steps>
+  <Step title="Request access">
+    [Request access (private beta)](https://console.infercrane.com/request-access). You
+    can sign in once your request is approved.
+  </Step>
+  <Step title="Turn on API access for a model">
+    Open [the hosted models](https://console.infercrane.com/model-apis), pick one, and turn on API
+    access on its page. A key that calls a model without this is refused with `403` and
+    `API key is not entitled to this model`.
+  </Step>
+  <Step title="Add credits">
+    Choose **Add credits** in the sidebar and pay by card on Stripe's page. With no balance, every
+    request is refused with `402`; see [When the balance runs out](#when-the-balance-runs-out).
+  </Step>
+  <Step title="Create an API key">
+    Under **Settings → Keys**. The key is shown once.
+  </Step>
+</Steps>
 
 ## Send your first request
 
@@ -37,7 +55,7 @@ curl -fsS https://api.infercrane.com/v1/chat/completions \
   -H "Authorization: Bearer $INFERCRANE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen3.8-27b",
+    "model": "glm-5.3-flash",
     "messages": [
       {"role": "user", "content": "Write a safe retry helper in TypeScript."}
     ],
@@ -56,7 +74,7 @@ client = OpenAI(
 )
 
 response = client.chat.completions.create(
-    model="qwen3.8-27b",
+    model="glm-5.3-flash",
     messages=[
         {"role": "user", "content": "Write a safe retry helper in Python."}
     ],
@@ -74,7 +92,7 @@ const client = new OpenAI({
 });
 
 const response = await client.chat.completions.create({
-  model: "qwen3.8-27b",
+  model: "glm-5.3-flash",
   messages: [
     { role: "user", content: "Write a safe retry helper in TypeScript." },
   ],
@@ -85,7 +103,7 @@ console.log(response.choices[0].message.content);
 </CodeGroup>
 
 <Note>
-Install the official Python client with `python -m pip install openai`. For TypeScript, install it
+Install the official Python client into a virtual environment with `python3 -m venv .venv` and `.venv/bin/python -m pip install openai`. For TypeScript, install it
 with `npm install openai`.
 </Note>
 
@@ -94,10 +112,18 @@ with `npm install openai`.
 The same key and endpoint work in coding agents that accept an OpenAI-compatible provider. Keep the
 key in an environment variable instead of committing it to a project configuration file.
 
+<Warning>
+Hosted models refuse `tools` today; see [Request fields](#request-fields). An agent that sends tool
+definitions with its requests gets `400 Bad Request`, so use these settings for plain chat until
+tool calling is accepted.
+</Warning>
+
+The blocks below leave out context and output limits, because they differ per model.
+
 <Tabs>
   <Tab title="OpenCode">
     Add the provider to `opencode.json`, then run `/models` and select
-    `infercrane/qwen3.8-27b`.
+    `infercrane/glm-5.3-flash`.
 
     ```json
     {
@@ -111,13 +137,8 @@ key in an environment variable instead of committing it to a project configurati
             "baseURL": "https://api.infercrane.com/v1"
           },
           "models": {
-            "qwen3.8-27b": {
-              "name": "Qwen3.8 27B",
-              "reasoning": true,
-              "limit": {
-                "context": 32768,
-                "output": 2048
-              }
+            "glm-5.3-flash": {
+              "name": "GLM-5.3-Flash"
             }
           }
         }
@@ -128,12 +149,12 @@ key in an environment variable instead of committing it to a project configurati
 
   <Tab title="Kilo Code">
     Add this to `kilo.jsonc`, or enter the same values under **Providers → Custom provider**.
-    Select `infercrane/qwen3.8-27b` after saving.
+    Select `infercrane/glm-5.3-flash` after saving.
 
     ```json
     {
       "$schema": "https://app.kilo.ai/config.json",
-      "model": "infercrane/qwen3.8-27b",
+      "model": "infercrane/glm-5.3-flash",
       "provider": {
         "infercrane": {
           "name": "InferCrane",
@@ -142,14 +163,8 @@ key in an environment variable instead of committing it to a project configurati
             "baseURL": "https://api.infercrane.com/v1"
           },
           "models": {
-            "qwen3.8-27b": {
-              "name": "Qwen3.8 27B",
-              "tool_call": true,
-              "reasoning": true,
-              "limit": {
-                "context": 32768,
-                "output": 2048
-              }
+            "glm-5.3-flash": {
+              "name": "GLM-5.3-Flash"
             }
           }
         }
@@ -165,9 +180,7 @@ key in an environment variable instead of committing it to a project configurati
     | --- | --- |
     | Base URL | `https://api.infercrane.com/v1` |
     | API key | Your InferCrane API key |
-    | Model ID | `qwen3.8-27b` |
-    | Context window | `32768` |
-    | Maximum output | `2048` |
+    | Model ID | `glm-5.3-flash` |
 
     Use **Verify** before starting a task. InferCrane will also appear as a named provider after its
     upstream Cline catalog contribution is released.
@@ -179,50 +192,117 @@ is released there, new clients can discover these values without maintaining the
 
 ## Discover available models
 
-Availability and prices can change as capacity and qualification evidence change. Read the live
-catalog instead of copying a stale model list into your application.
+Availability and prices can change as capacity and qualification evidence change. Each model is
+callable only while its qualification evidence is current. When one model's evidence lapses, that
+model leaves the catalog and its requests are refused until it is qualified again; the other models
+stay callable. Read the live catalog instead of copying a stale model list into your application.
 
 ```bash
 curl -fsS https://api.infercrane.com/v1/models \
   -H "Authorization: Bearer $INFERCRANE_API_KEY"
 ```
 
-The first qualified product is `qwen3.8-27b` with:
-
-| Contract | Qualified boundary |
-| --- | --- |
-| Input and output | Text |
-| Context window | 32,768 tokens |
-| Maximum generated output | 2,048 tokens |
-| API | Chat completions, streaming |
-| Application behavior | Tool calling, structured output, reasoning |
-
-These are serving limits for the current InferCrane release, not the maximum capabilities stated by
-the base model publisher.
+Every hosted model serves text chat through chat completions, with streaming. Tools and structured
+output are refused; see [Request fields](#request-fields). Each model's page in the dashboard lists
+its model ID and its rates. Context and output limits differ per model and are serving limits for
+the current InferCrane release, not the maximum capabilities stated by the base model publisher.
 
 ## Stream tokens
 
-Set `stream: true` and consume standard server sent events. The final chunk includes normal OpenAI
-compatible completion metadata.
+Set `stream: true` and consume standard server sent events. Add
+`stream_options: {"include_usage": true}` to receive one last chunk, before `data: [DONE]`, with an
+empty `choices` array and the token usage of the request. That usage is the model supplier's own
+count, the same count your balance is charged for. Without `include_usage` the stream carries no
+usage, as in OpenAI's API. A stream that ends without `data: [DONE]` is incomplete; retry it.
 
 ```python
 stream = client.chat.completions.create(
-    model="qwen3.8-27b",
+    model="glm-5.3-flash",
     messages=[{"role": "user", "content": "Explain prefix caching."}],
     stream=True,
+    stream_options={"include_usage": True},
 )
 
 for chunk in stream:
-    text = chunk.choices[0].delta.content
-    if text:
-        print(text, end="", flush=True)
+    if chunk.choices and chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="", flush=True)
+    if chunk.usage:
+        print(f"\n{chunk.usage.prompt_tokens} in, {chunk.usage.completion_tokens} out")
+```
+
+The OpenAI SDKs, LangChain's `ChatOpenAI`, and the Vercel AI SDK's OpenAI and OpenAI-compatible
+providers work unchanged with these settings.
+
+## Request fields
+
+Hosted models accept the OpenAI chat completions fields below. A field that is `null` counts as
+omitted.
+
+| Field | Accepted values |
+| --- | --- |
+| `model`, `messages` | Required. `content` is a string or an array of `text` parts, which are joined with a newline. Roles are `system`, `developer` (treated as `system`), `user`, and `assistant`. |
+| `max_tokens` or `max_completion_tokens` | A positive integer up to the model's output limit, 512 when omitted. Set either one, or both with the same value. |
+| `temperature` | 0 to 2. GLM models accept at most 1. |
+| `top_p` | Greater than 0, at most 1. GLM models accept at least 0.01. |
+| `stop` | A string or an array of up to 4 strings. GLM models accept one. |
+| `presence_penalty`, `frequency_penalty` | -2 to 2. GLM models accept only 0. |
+| `seed` | An integer. Models that support it receive it. The others ignore it, which OpenAI's contract allows: a seed is best effort only. |
+| `n` | 1 |
+| `stream`, `stream_options.include_usage` | Booleans. See [Stream tokens](#stream-tokens). |
+| `user` | A string. Accepted and not sent to the model supplier. |
+
+Any other field is refused with `400 Bad Request`, before anything is reserved or sent to a
+supplier. That includes `tools`, `tool_choice`, `response_format`, `logprobs`, `logit_bias`, `n`
+greater than 1, image and audio content, and message `name` or `tool_calls`. The error names the
+field in `message` and in `param`:
+
+```json
+{"error": {"message": "Field 'tools' is not supported for glm-5.3-flash", "type": "invalid_request_error", "param": "tools", "code": null}}
 ```
 
 ## Handle capacity safely
 
+Each workspace can send 300 hosted requests a minute, with bursts of 60, and have 32 running at once.
+Over either limit, the request answers `429` with `error.code` `rate_limit_exceeded` and a
+`Retry-After` header, and nothing is reserved from your balance. A `429` without that code comes
+from the model provider.
+
 InferCrane returns `429 Too Many Requests` before an overloaded request enters an unbounded queue.
 Retry with exponential backoff and jitter. Respect `Retry-After` when it is present, and reuse your
 application request ID when retrying an operation that must be idempotent.
+
+## When the balance runs out
+
+Hosted models draw on your workspace's prepaid balance. Before a request reaches a supplier,
+InferCrane reserves a fixed per-request maximum from the balance and releases the unused part when
+the request ends. So requests are refused once the available balance falls below that maximum,
+which is before it reaches zero. A refused request reaches no supplier, costs nothing, and answers
+`402 Payment Required`:
+
+```json
+{"error": {"message": "Your prepaid balance is too low for this request. Add credits under Billing in the InferCrane dashboard, then send it again.", "type": "billing_error", "param": null, "code": "insufficient_balance"}}
+```
+
+Check `error.code == "insufficient_balance"` rather than the message. Add credits under Billing in
+the dashboard; retrying before that returns the same answer. `infercrane request` prints the message
+and that next step on one line each and exits non-zero.
+
+### What a failed request costs
+
+The hold for a request returns to your available balance when the request ends. If the request
+fails, you pay only for output you could have received:
+
+| What happened | What you pay |
+| --- | --- |
+| The model provider refused the request or failed before answering (`400`, `429`, `502`, `503`, `504`) | Nothing. The hold returns within seconds |
+| A buffered answer failed before any of it reached you | Nothing |
+| A stream broke before any text | Nothing |
+| You disconnected before the answer finished | The tokens the model provider reports. InferCrane keeps reading its answer for up to 5 minutes after you leave to learn the count |
+| A stream broke after some text, without a usage report | One output token per text chunk the model produced before the break, and no input tokens |
+
+A hold InferCrane cannot resolve, for example after a restart, is released without charge two
+hours after the request started. Five requests failing at once briefly hold the same amount as five
+running requests, so retry with backoff rather than in a tight loop.
 
 <Info>
 Inference prompts and responses are not retained for model training. See the

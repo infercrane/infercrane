@@ -7,20 +7,48 @@ The TypeScript SDK targets Node.js 20 or newer and uses the platform `fetch` imp
 no runtime dependency and calls only the InferCrane HTTP surfaces.
 
 ```bash
-npm install '@infercrane/sdk@1.0.0-rc.1'
+npm install '@infercrane/sdk@2.3.1'
 ```
 
-The npm `rc` tag resolves to the public beta. Use the SDK version from the same InferCrane release as
-the control plane; stable `1.0.0` remains reserved for the stable release.
+Use the SDK version from the same InferCrane release as the control plane.
+
+## Connect
+
+Name the control plane and the key in the environment. For the hosted service, create a key in the
+dashboard under Settings → Keys, or with `infercrane principal create`:
+
+```bash
+export INFERCRANE_URL=https://api.infercrane.com
+export INFERCRANE_API_KEY=YOUR_KEY
+```
 
 ```typescript
 import { InferCrane } from '@infercrane/sdk';
 
-const client = new InferCrane({
-  apiKey: process.env.INFERCRANE_API_KEY!,
-  baseUrl: 'https://infercrane.internal',
-});
+const client = new InferCrane();
+```
 
+For a self-hosted or local control plane, set `INFERCRANE_URL` to its address, or pass `baseUrl`.
+A key passed in code with no control plane named goes to the hosted service:
+
+```typescript
+const hosted = new InferCrane({ apiKey: 'YOUR_KEY' }); // no URL named: the hosted service
+```
+
+| Setting | Read from, first match wins | When none is set |
+|---|---|---|
+| Control URL | `baseUrl`, `INFERCRANE_CONTROL_URL`, `INFERCRANE_URL` | the hosted service for a `apiKey` passed in code; an error for a key from `INFERCRANE_API_KEY` |
+| Gateway URL | `gatewayUrl` | the control URL's host |
+| Key | `apiKey`, `INFERCRANE_API_KEY` | none; the constructor throws without one |
+
+The CLI reads `INFERCRANE_CONTROL_URL` and `INFERCRANE_URL` in the same order, so one setting points
+both at the same control plane. An empty variable counts as unset. A key from the environment is
+never sent to the hosted service unasked: a server's environment often holds its own operator key in
+`INFERCRANE_API_KEY`.
+
+## Submit durable work
+
+```typescript
 const operation = await client.deploy({
   name: 'qwen-prod',
   model: 'Qwen/Qwen3-8B',

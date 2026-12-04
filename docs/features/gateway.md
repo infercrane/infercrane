@@ -62,7 +62,11 @@ These are what a [migration Proof](./migration.mdx) prices and replays.
 
 ## Failure behavior
 
-- Unknown aliases return an OpenAI-compatible 404.
+- Unknown aliases return an OpenAI-compatible 404. So does a deployment whose route the
+  reconciler withdrew because no server passed its health probe. A server that was healthy keeps
+  its route through one missed probe (event `replica_probe_missed`) and loses it at the second in
+  a row, so one slow health answer under a burst does not turn every new request away. Such a
+  refusal happens before admission and is not in the request records.
 - Upstream connection failures return 503; timeouts return 504.
 - A buffered request on a `primary-fallback` endpoint whose binding gave no response byte
   (connection failure, `502`, `503` or `504`) moves to the next published binding it has not
@@ -70,8 +74,9 @@ These are what a [migration Proof](./migration.mdx) prices and replays.
   from the in-memory snapshot. Each further binding gets one attempt; only the first spends the
   admission retry budget. Streams, cancelled or timed-out requests, and paid external bindings
   never move. The request record names the binding that answered and sets `fallback_reason`
-  (`upstream_connection_failed` or `upstream_<status>`). See
-  [endpoints](./endpoints.mdx#when-the-primary-fails-mid-request).
+  (`upstream_connection_failed` or `upstream_<status>`), `fallback_from_binding_id` and
+  `fallback_from_revision_id` (the first binding left). Revision and binding metrics count it as
+  an error of what it left. See [endpoints](./endpoints.mdx#when-the-primary-fails-mid-request).
 - Weighted endpoints use smooth weighted round-robin (`routes.Directory.selectLocked`), so short
   windows see the configured share.
 - Client cancellation and upstream disconnects are recorded distinctly.

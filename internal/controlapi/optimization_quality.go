@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"strings"
 
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
+	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 	"github.com/infercrane/infercrane/internal/qualityevidence"
 	"github.com/infercrane/infercrane/internal/releaseguard"
@@ -25,6 +27,10 @@ type qualityEvalSetStore interface {
 
 type qualityEvidenceLookupStore interface {
 	QualityEvidenceByIDs(context.Context, string, []string) (map[string]domain.QualityEvidence, error)
+}
+
+type migrationVerdictLookupStore interface {
+	MigrationVerdictsForCampaign(context.Context, string, string) ([]domain.MigrationQualityVerdict, error)
 }
 
 // Quality step states for one candidate, as the run page and CLI show them.
@@ -48,10 +54,14 @@ type candidateQualityView struct {
 	// Check is builtin or customer_evidence, as the campaign asked.
 	Check string `json:"check"`
 	// Source names who produced the deciding evidence: infercrane or customer.
-	Source              string   `json:"source,omitempty"`
-	Role                string   `json:"role,omitempty"`
-	Suite               string   `json:"suite,omitempty"`
-	SuiteVersion        string   `json:"suite_version,omitempty"`
+	Source       string `json:"source,omitempty"`
+	Role         string `json:"role,omitempty"`
+	Suite        string `json:"suite,omitempty"`
+	SuiteVersion string `json:"suite_version,omitempty"`
+	// Evaluator names what scored the deciding evidence: infercrane-builtin
+	// (answer agreement with the reference), infercrane-task (a task score
+	// item by item), infercrane-graded, or the customer's evaluator.
+	Evaluator           string   `json:"evaluator,omitempty"`
 	EvalSet             string   `json:"eval_set,omitempty"`
 	PromptCount         int      `json:"prompt_count,omitempty"`
 	Score               *float64 `json:"score,omitempty"`
@@ -62,8 +72,11 @@ type candidateQualityView struct {
 	EvidenceID          string   `json:"evidence_id,omitempty"`
 	// ToolCalls is the built-in check's score over cases that declare tools.
 	ToolCalls *qualityevidence.ToolCallScores `json:"tool_calls,omitempty"`
-	Reason    string                          `json:"reason"`
-	Command   string                          `json:"command,omitempty"`
+	// Divergence is the built-in check's KL divergence of a precision change
+	// from the reference on forced decoding. Evidence only: it decides nothing.
+	Divergence *qualityevidence.Divergence `json:"divergence,omitempty"`
+	Reason     string                      `json:"reason"`
+	Command    string                      `json:"command,omitempty"`
 }
 
 // campaignQualityInputs is what candidateQuality needs beyond the campaign.
@@ -72,6 +85,22 @@ type candidateQualityView struct {
 type campaignQualityInputs struct {
 	evidence        map[string]domain.QualityEvidence
 	evalSetUploaded *bool
+	// migration is set for a migration campaign, whose signed verdicts alone
+	// decide a finished candidate's step. Unless verdicts.Read, they were not
+	// read, and the step reads as not known.
+	migration bool
+	verdicts  optimizationcampaign.MigrationVerdicts
+}
+
+// migrationReading is the shared reading of a finished candidate's verdict
+// when its campaign is a migration or its row is graded (a graded row comes
+// only from a migration); nil for every other candidate.
+func (inputs campaignQualityInputs) migrationReading(candidate domain.OptimizationCandidateRun) *optimizationcampaign.MigrationVerdictReading {
+	var row *domain.QualityEvidence
+	if loaded, found := inputs.evidence[candidate.QualityEvidenceID]; found {
+		row = &loaded
+	}
+	return optimizationcampaign.MigrationReadingFor(inputs.migration, candidate, row, inputs.verdicts)
 }
 
 // campaignQualityInputs reads, in one query, the evidence every listed
@@ -107,9 +136,32 @@ func (a API) campaignQualityInputs(ctx context.Context, tenant string, campaigns
 			}
 			inputs.evalSetUploaded = uploaded[digest]
 		}
+		if inputs.migration = optimizationcampaign.IsMigration(campaign); inputs.migration && campaignJudged(campaign) {
+			if store, ok := a.Store.(migrationVerdictLookupStore); ok {
+				rows, err := store.MigrationVerdictsForCampaign(ctx, tenant, campaign.ID)
+				if err == nil {
+					inputs.verdicts = optimizationcampaign.MigrationVerdicts{Rows: rows, Read: true}
+				} else {
+					// The response still goes out; its migration steps say the
+					// verdicts could not be read.
+					slog.Default().Warn("migration verdicts could not be read for a run's quality steps", "tenant", tenant, "campaign", campaign.ID, "error", err)
+				}
+			}
+		}
 		out[campaign.ID] = inputs
 	}
 	return out
+}
+
+// campaignJudged reports whether any candidate's check ended with evidence,
+// the only steps a verdict can decide.
+func campaignJudged(campaign domain.OptimizationCampaign) bool {
+	for _, candidate := range campaign.Candidates {
+		if candidate.QualityEvidenceID != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func campaignValidating(campaign domain.OptimizationCampaign) bool {
@@ -131,15 +183,21 @@ func candidateQuality(campaign domain.OptimizationCampaign, candidate domain.Opt
 		view.Suite, view.SuiteVersion, view.PromptCount = set.Name, set.SuiteVersion(), len(set.Prompts)
 	}
 	if candidate.QualityEvidenceID != "" {
+		if reading := inputs.migrationReading(candidate); reading != nil {
+			return migrationQuality(view, candidate, inputs.evidence, *reading)
+		}
 		if row, loaded := inputs.evidence[candidate.QualityEvidenceID]; loaded {
 			return evidenceQuality(view, candidate, row)
 		}
 		// The deciding evidence was not read for this response, so only the
 		// candidate's own record says how the step ended.
 		view.EvidenceID = candidate.QualityEvidenceID
-		if candidate.FailureCode == optimizationcampaign.FailureQualityRejected {
+		switch candidate.FailureCode {
+		case optimizationcampaign.FailureQualityRejected:
 			view.State, view.Reason = qualityStateBlocked, "The answer check blocked this setup."
-		} else {
+		case optimizationcampaign.FailureQualityAnswersNotShownHeld:
+			view.State, view.Reason = qualityStateInconclusive, "The answer check could not show this setup's answers held, so it is not promoted."
+		default:
 			view.State, view.Reason = qualityStatePassed, "The answer check passed."
 		}
 		return view
@@ -151,6 +209,15 @@ func candidateQuality(campaign domain.OptimizationCampaign, candidate domain.Opt
 	case candidate.FailureCode == optimizationcampaign.FailureQualityReferenceUnanswered:
 		view.State = qualityStateInconclusive
 		view.Reason = "The reference gave no answer text to some prompts within the token limit, so this setup's answers could not be checked. Reasoning does not count as an answer. Use an eval set with a larger max_tokens."
+	case candidate.FailureCode == optimizationcampaign.FailureQualityReferenceRateLimited:
+		view.State = qualityStateInconclusive
+		view.Reason = fmt.Sprintf("The closed API still answered HTTP 429 (rate limited) after each refused prompt was sent %d times, waiting its Retry-After or 5, 20 and 60 seconds between tries, so this setup's answers could not be checked. Raise the rate limit of the key you connected the endpoint with to allow %d requests at once, then start a new run.", qualitycheck.RateLimitTries, qualitycheck.ClosedAPIAtOnce)
+	case candidate.FailureCode == optimizationcampaign.FailureQualityReferenceRateLimitWait:
+		view.State = qualityStateInconclusive
+		view.Reason = "The closed API answered HTTP 429 (rate limited) asking for a wait longer than the 60 seconds the check waits, so that prompt was not sent again and this setup's answers could not be checked. Start a new run once the key's rate limit has reset."
+	case candidate.FailureCode == optimizationcampaign.FailureQualityReferenceCredentialRefused:
+		view.State = qualityStateInconclusive
+		view.Reason = "The closed API refused the stored key (HTTP 401 or 403), so this setup's answers could not be checked. Connect the endpoint again with a key it accepts (--token-env), then start a new run."
 	case candidate.State == optimizationcampaign.CandidateValidating && view.Check == "customer_evidence":
 		view.State = qualityStateWaitingEvidence
 		view.Reason = "Waiting for your signed evaluation of this setup."
@@ -176,7 +243,7 @@ func candidateQuality(campaign domain.OptimizationCampaign, candidate domain.Opt
 func evidenceQuality(view candidateQualityView, candidate domain.OptimizationCandidateRun, row domain.QualityEvidence) candidateQualityView {
 	score := row.Score
 	view.EvidenceID, view.Source, view.Score = row.ID, row.Source, &score
-	view.Suite, view.SuiteVersion, view.PromptCount = row.Suite, row.SuiteVersion, row.SampleCount
+	view.Suite, view.SuiteVersion, view.PromptCount, view.Evaluator = row.Suite, row.SuiteVersion, row.SampleCount, row.Evaluator
 	if view.Source == "" {
 		view.Source = domain.QualityEvidenceSourceCustomer
 	}
@@ -192,7 +259,7 @@ func evidenceQuality(view candidateQualityView, candidate domain.OptimizationCan
 	view.ReferenceRevisionID = row.ReferenceRevisionID
 	var distribution qualityevidence.Distribution
 	if json.Unmarshal([]byte(row.DistributionJSON), &distribution) == nil {
-		view.ToolCalls = distribution.ToolCalls
+		view.ToolCalls, view.Divergence = distribution.ToolCalls, distribution.Divergence
 	}
 	watch, block := qualitycheck.WatchRegressionPercent, qualitycheck.BlockRegressionPercent
 	view.WatchLimitPercent, view.BlockLimitPercent = &watch, &block
@@ -202,6 +269,32 @@ func evidenceQuality(view candidateQualityView, candidate domain.OptimizationCan
 		return view
 	}
 	view.Role = "candidate"
+	if row.Evaluator == qualitycheck.TaskEvaluator {
+		// A task set's score is the share of items right, judged against the
+		// reference's own share item by item; the check's verdict is Passed.
+		view.WatchLimitPercent, view.BlockLimitPercent = nil, nil
+		right := fmt.Sprintf("%.1f%% of %d task items right", row.Score*100, row.SampleCount)
+		servers := "one server each"
+		if distribution.TaskServers > 1 {
+			servers = fmt.Sprintf("%d servers each", distribution.TaskServers)
+		}
+		// A setup that changes answers is read by the stricter rule
+		// (qualitycheck.RequireHeld), and its row says which rule it was.
+		held := distribution.TaskRule == qualitycheck.RuleHeld
+		switch {
+		case row.Passed && held:
+			view.State, view.Reason = qualityStatePassed, right+", answers held within 1 point of the reference (the 95% interval of the paired difference starts above −1 point, or the setup did better), as a setup that changes answers must show."
+		case row.Passed:
+			view.State, view.Reason = qualityStatePassed, right+", not measurably worse than the reference (95% interval of the paired difference within 3 points, or better)."
+		case distribution.TaskVerdict == qualitycheck.CodeTaskNotShownHeld:
+			view.State, view.Reason = qualityStateInconclusive, right+": answers not shown to hold within 1 point of the reference on "+servers+". A setup that changes answers is not promoted until they are, whatever its speed."
+		case held:
+			view.State, view.Reason = qualityStateBlocked, right+": worse than the reference (the whole 95% interval of the paired difference is below zero)."
+		default:
+			view.State, view.Reason = qualityStateBlocked, right+": worse than the reference, or the 95% interval of the paired difference reaches past 3 points. Either blocks a setup that can change answers."
+		}
+		return view
+	}
 	eval := qualitycheck.VerdictForScore(row.Score)
 	if eval.RegressionPercent != nil {
 		drop := math.Round(*eval.RegressionPercent*10) / 10
@@ -223,6 +316,47 @@ func evidenceQuality(view candidateQualityView, candidate domain.OptimizationCan
 		view.State, view.Reason = qualityStatePassed, matched+"."
 	}
 	return view
+}
+
+// migrationQuality is a migration candidate's step once its check ended,
+// from the shared reading (optimizationcampaign.ReadMigrationVerdict): only
+// the recorded verdict says PASS, BLOCK or UNKNOWN, and without one the step
+// is not known. The row, when read, adds what was measured: a graded row's
+// share of graded prompts right (not agreement with a reference, so the
+// agreement limits do not apply), or your own evaluator's score.
+func migrationQuality(view candidateQualityView, candidate domain.OptimizationCandidateRun, evidence map[string]domain.QualityEvidence, reading optimizationcampaign.MigrationVerdictReading) candidateQualityView {
+	view.EvidenceID, view.Role = candidate.QualityEvidenceID, "candidate"
+	measured := ""
+	if row, loaded := evidence[candidate.QualityEvidenceID]; loaded {
+		score := row.Score
+		view.Source, view.Score, view.ReferenceRevisionID = row.Source, &score, row.ReferenceRevisionID
+		view.Suite, view.SuiteVersion, view.PromptCount, view.Evaluator = row.Suite, row.SuiteVersion, row.SampleCount, row.Evaluator
+		if view.Source == "" {
+			view.Source = domain.QualityEvidenceSourceCustomer
+		}
+		if row.Evaluator == qualitycheck.GradedEvaluator {
+			measured = fmt.Sprintf("%.1f%% of %d graded prompts right. ", row.Score*100, row.SampleCount)
+		} else {
+			measured = fmt.Sprintf("Your signed evaluation %s scored %.2f. ", row.Suite, row.Score)
+		}
+	}
+	view.State = qualityStateInconclusive
+	switch {
+	case reading.Passed():
+		view.State = qualityStatePassed
+	case reading.Known && reading.Verdict == releaseguard.QualityBlock:
+		view.State = qualityStateBlocked
+	}
+	view.Reason = measured + sentence(reading.Words)
+	return view
+}
+
+// sentence capitalizes words and ends them with a full stop.
+func sentence(words string) string {
+	if words == "" {
+		return ""
+	}
+	return strings.ToUpper(words[:1]) + words[1:] + "."
 }
 
 // toolCallFailureWords names the kinds of failed calls with their case
@@ -345,4 +479,34 @@ func (a API) deleteQualityEvalSet(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.Store.Audit(context.WithoutCancel(r.Context()), domain.AuditEvent{TenantID: actor.TenantID, Actor: actor.Name, Action: "quality_eval_set.delete", ResourceType: "quality_eval_set", ResourceName: digest, Outcome: "succeeded"})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// validModelChangeTaskSet checks that a model-change upgrade Proof names an
+// uploaded task set large enough to resolve its rule: the replacement model's
+// answers are judged on it, by the rule for a setup that changes answers.
+func (a API) validModelChangeTaskSet(w http.ResponseWriter, r *http.Request, tenant, digest string) bool {
+	store, ok := a.Store.(qualityEvalSetStore)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "capability_unavailable", "eval set storage is not configured")
+		return false
+	}
+	stored, err := store.QualityEvalSet(r.Context(), tenant, digest)
+	if errors.Is(err, domain.ErrNotFound) {
+		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_not_found", "upload the task set before proving a model change: infercrane evaluation set upload FILE")
+		return false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "quality eval set could not be read")
+		return false
+	}
+	set, decodeErr := qualitycheck.DecodeEvalSet([]byte(stored.Body))
+	if decodeErr != nil || !set.Task() {
+		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_not_task_set", "a model change is proved on a task set: an eval set with grading answer_line and one expected answer per item")
+		return false
+	}
+	if sizeErr := optimizer.ModelChangeTaskSetSize(len(set.Prompts)); sizeErr != nil {
+		writeError(w, http.StatusUnprocessableEntity, "quality_eval_set_too_small", sizeErr.Error())
+		return false
+	}
+	return true
 }

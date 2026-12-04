@@ -127,6 +127,70 @@ second. For a paid or real-cluster operation, independently inspect the provider
 Provider deletion is not proven solely by a missing database row. Never erase PostgreSQL or use
 `--keep-resources` while cleanup is unresolved unless you intentionally accept external ownership.
 
+### Delete a deploy that never finished
+
+A delete does not wait for an unfinished deploy, such as one whose server never becomes ready. It
+cancels the deploy operation in the same transaction that queues the deletion, and the deletion's
+cleanup removes what the deploy started. The cancellation is recorded as `operation cancel` records
+it: the operation ends `cancelled`, and the audit log has an `operation.cancel` entry. The delete
+response names it in `cancelled_operation`.
+
+A delete is still refused, with nothing changed, in two cases. The error (`unresolved_operation`,
+HTTP 409) names the operation:
+
+- A worker is running the deploy at that moment. Deleting then could race the provider calls it is
+  making. Delete again when it waits between attempts, usually within a minute.
+- The unfinished operation is not a deploy, for example a scale or a rollout. It changes a
+  deployment that may be serving traffic, so InferCrane leaves it to you: wait for it, or cancel it
+  with `infercrane operation cancel ID`, then delete.
+
+The cleanup of an InferCrane Cloud deployment at the end of its prepaid runtime follows the same rule:
+it cancels an unfinished deploy no worker holds and deletes the deployment, and otherwise tries again
+on its next pass. See [managed deployments](/architecture/managed-deployments).
+
+### Retry a delete that failed
+
+A delete withdraws the deployment from routing before its cleanup runs. If that cleanup then fails or
+is cancelled, the deployment no longer appears in `infercrane deployments`, but its records stay
+until a delete finishes. Run `infercrane delete NAME --yes` again: InferCrane queues the same cleanup
+again (`retried_stalled_delete: true` in the response) instead of answering `not_found`.
+
+### Delete a deployment on a provider this control plane cannot reach
+
+Each replica is deleted through the replica backend registered for its provider. A deployment
+created by another build or configuration of InferCrane can name a provider that has no backend
+here. Its delete then fails with `provider_backend_unavailable`, and the message says that nothing at
+the provider was touched.
+
+Delete first; forget only after that delete has failed. `--forget-unreachable` acts only on a
+deployment whose delete already failed or was cancelled. It never touches a live deployment: the
+name may by then belong to a new deployment that reuses it, and a normal delete would remove that
+deployment's compute. A live name is refused with `forget_requires_stalled_delete` (HTTP 409) and
+nothing is changed.
+
+```bash
+# 1. A normal delete. It fails with provider_backend_unavailable for such a deployment.
+infercrane delete mistral-7b-instruct-production --yes --wait
+
+# 2. Only then, remove it from InferCrane's records.
+infercrane delete mistral-7b-instruct-production --plan --forget-unreachable
+infercrane delete mistral-7b-instruct-production --yes --wait --forget-unreachable
+```
+
+For each replica whose provider has no backend here, InferCrane removes its record without any
+provider call. Nothing at that provider is touched, so a server or cluster it started may still be
+running and billing there. The command lists those replicas with their provider resource IDs, and
+the operation result lists them under `records_only`. Check the provider and delete what is left
+there yourself. Replicas on a provider that does have a backend here are still deleted at the
+provider and verified absent. The API form is `DELETE /api/v1/deployments/{name}?forget_unreachable=true`.
+
+The list survives retries: if the delete waits on another provider or its worker restarts, the
+finished operation still lists every replica it removed from the records only. Two cases are
+refused, with nothing changed: a replica with no recorded provider (created before InferCrane
+recorded provider identity), because it may be on a provider registered here
+(`provider_backend_ambiguous`); and a serverless deployment, whose cleanup always runs through its
+serverless backend (HTTP 400).
+
 ## Deploy a deleted name again
 
 Once a delete, or the cleanup after a cancelled first deploy, has finished, the same name can be

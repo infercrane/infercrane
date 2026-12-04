@@ -33,6 +33,7 @@ import (
 	"github.com/infercrane/infercrane/internal/acceleratorlab"
 	"github.com/infercrane/infercrane/internal/accounting"
 	"github.com/infercrane/infercrane/internal/admission"
+	"github.com/infercrane/infercrane/internal/agentprotocol"
 	"github.com/infercrane/infercrane/internal/agentrelay"
 	"github.com/infercrane/infercrane/internal/alert"
 	"github.com/infercrane/infercrane/internal/artifact"
@@ -44,12 +45,14 @@ import (
 	"github.com/infercrane/infercrane/internal/brezelexecutor"
 	"github.com/infercrane/infercrane/internal/brezelsandbox"
 	"github.com/infercrane/infercrane/internal/clilogin"
+	"github.com/infercrane/infercrane/internal/computeconnection"
 	"github.com/infercrane/infercrane/internal/config"
 	"github.com/infercrane/infercrane/internal/contextpassport"
 	"github.com/infercrane/infercrane/internal/controlapi"
 	"github.com/infercrane/infercrane/internal/curatedrecipe"
 	"github.com/infercrane/infercrane/internal/doctor"
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/engineingress"
 	"github.com/infercrane/infercrane/internal/enginetelemetry"
 	"github.com/infercrane/infercrane/internal/external"
 	"github.com/infercrane/infercrane/internal/gateway"
@@ -64,16 +67,20 @@ import (
 	"github.com/infercrane/infercrane/internal/openrouterprovider"
 	"github.com/infercrane/infercrane/internal/operations"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
+	"github.com/infercrane/infercrane/internal/optimizationcapability"
+	"github.com/infercrane/infercrane/internal/optimizationreport"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/performanceprofile"
 	"github.com/infercrane/infercrane/internal/planning"
 	"github.com/infercrane/infercrane/internal/priceingest"
+	"github.com/infercrane/infercrane/internal/pricewithheld"
 	"github.com/infercrane/infercrane/internal/pricing"
 	"github.com/infercrane/infercrane/internal/provideridentity"
 	"github.com/infercrane/infercrane/internal/provision"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
 	"github.com/infercrane/infercrane/internal/readiness"
 	"github.com/infercrane/infercrane/internal/reconcile"
+	"github.com/infercrane/infercrane/internal/replay"
 	"github.com/infercrane/infercrane/internal/requestquota"
 	"github.com/infercrane/infercrane/internal/router"
 	"github.com/infercrane/infercrane/internal/routes"
@@ -147,6 +154,39 @@ func registerSkyPilotPlanningCandidates(registry *integration.Registry, manifest
 	return nil
 }
 
+// dynamoRuntimes are the runtimes a Dynamo graph can run.
+var dynamoRuntimes = []string{"vllm", "sglang"}
+
+// configuredDynamoRuntimes are the runtimes this control plane runs Dynamo
+// graphs with: each one with a complete image digest and version pair.
+func configuredDynamoRuntimes(cfg config.Config) []string {
+	var runtimes []string
+	for _, runtimeName := range dynamoRuntimes {
+		if cfg.DynamoRuntimeEnabled(runtimeName) {
+			runtimes = append(runtimes, runtimeName)
+		}
+	}
+	return runtimes
+}
+
+// configureDynamoPlanning tells the planner and the control API which
+// runtimes this control plane runs Dynamo graphs with, the same ones it
+// registers Dynamo backends for, and the settings that configure each. A
+// proposal for provider kubernetes then offers a kubernetes-dynamo setup only
+// where one can run. It records them also when none is configured, so a
+// request that names kubernetes-dynamo for a runtime without an image is
+// warned in its proposal and refused before it deploys.
+func configureDynamoPlanning(registry *integration.Registry, cfg config.Config) error {
+	settings := make(map[string][]string, len(dynamoRuntimes))
+	for _, runtimeName := range dynamoRuntimes {
+		settings[runtimeName] = config.DynamoRuntimeSettings(runtimeName)
+	}
+	if err := registry.ConfigurePrerequisite("kubernetes-dynamo", settings, configuredDynamoRuntimes(cfg)...); err != nil {
+		return fmt.Errorf("configure Dynamo planning: %w", err)
+	}
+	return nil
+}
+
 func computeProviderInventory(cfg config.Config, configuredSkyPilotProviders []config.SkyPilotProvider) []controlapi.ComputeProvider {
 	providers := []controlapi.ComputeProvider{
 		{ID: "runpod", Label: "RunPod", Mode: "control-plane", State: readinessState(cfg.RunPodAPIKey != ""), Reason: readinessReason(cfg.RunPodAPIKey != "", "RUNPOD_API_KEY is not configured")},
@@ -194,7 +234,7 @@ func computeProviderInventory(cfg config.Config, configuredSkyPilotProviders []c
 	return providers
 }
 
-var version = "1.0.0"
+var version = "2.3.1"
 
 const controlPlaneProtocolMin, controlPlaneProtocolMax = 1, 2
 
@@ -261,12 +301,12 @@ func writeCLIError(w io.Writer, args []string, err error) {
 		renderHumanError(w, t, err)
 		return
 	}
-	detail := map[string]any{"code": "client_error", "category": "client", "message": err.Error(), "retryable": false, "remediation": "Correct the command or inspect current durable state before retrying."}
+	detail := map[string]any{"code": "client_error", "category": "client", "message": err.Error(), "retryable": false, "remediation": "Correct the command or check the current state before retrying."}
 	var watcherErr *WatcherStoppedError
 	if errors.As(err, &watcherErr) {
-		code, message := "operation_watch_interrupted", "Operation watch stopped; the durable operation continues safely in the control plane."
+		code, message := "operation_watch_interrupted", "Operation watch stopped; the operation keeps running in the control plane."
 		if errors.Is(watcherErr.Cause, context.DeadlineExceeded) {
-			code, message = "operation_watch_timeout", "Wait timeout reached; the durable operation continues safely in the control plane."
+			code, message = "operation_watch_timeout", "Wait timeout reached; the operation keeps running in the control plane."
 		}
 		detail = map[string]any{
 			"code": code, "category": "operation", "message": message, "retryable": true,
@@ -276,6 +316,9 @@ func writeCLIError(w io.Writer, args []string, err error) {
 	var controlErr *ControlError
 	if errors.As(err, &controlErr) {
 		detail = map[string]any{"code": controlErr.Code, "category": controlErr.Category, "message": controlErr.Message, "retryable": controlErr.Retryable, "remediation": controlErr.Remediation, "status": controlErr.StatusCode}
+		if controlErr.RequestID != "" {
+			detail["request_id"] = controlErr.RequestID
+		}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": detail})
 }
@@ -329,11 +372,25 @@ func runLegacy(ctx context.Context, args []string) error {
 	if args[0] == "optimize" {
 		return optimizeCommand(ctx, args[1:])
 	}
+	if args[0] == "results" {
+		return resultsCommand(ctx, args[1:])
+	}
+	if args[0] == "report" {
+		return reportCommand(ctx, args[1:])
+	}
+	if args[0] == "proof" {
+		// Runs on this machine against endpoints you run: no sign-in.
+		return proofCommand(ctx, args[1:])
+	}
 	if args[0] == "discover" {
 		return discoverCommand(ctx, args[1:])
 	}
 	if args[0] == "agent" {
 		return agentCommand(ctx, args[1:])
+	}
+	if args[0] == "models" && (len(args) == 1 || args[1] != "check" && args[1] != "import" && args[1] != "adapter-check") {
+		// The catalog is built into the CLI: browsing it needs no sign-in.
+		return modelsCommand(args[1:])
 	}
 	if args[0] == "profile" && profileIsLocal(args[1:]) {
 		// Analyzing without recording needs no control plane or sign-in.
@@ -353,6 +410,14 @@ func runLegacy(ctx context.Context, args []string) error {
 		}
 		defer s.Close()
 		return serve(ctx, cfg, s)
+	}
+	if args[0] == "doctor" && (len(args) == 1 || strings.HasPrefix(args[1], "-")) {
+		// doctor reports a missing sign-in as a check of its own.
+		cfg, err := loadDoctorConfig()
+		if err != nil {
+			return err
+		}
+		return doctorCommand(ctx, cfg, args[1:])
 	}
 	cfg, err := config.LoadClient()
 	if err != nil {
@@ -445,6 +510,8 @@ func runLegacy(ctx context.Context, args []string) error {
 		return benchmarkCommand(ctx, cfg, args[1:])
 	case "replay":
 		return replayCommand(ctx, cfg, args[1:])
+	case "data":
+		return dataCommand(ctx, cfg, args[1:])
 	case "migrate":
 		return migrateCommand(ctx, cfg, args[1:])
 	case "capacity":
@@ -467,6 +534,8 @@ func runLegacy(ctx context.Context, args []string) error {
 		return recipeCommand(ctx, cfg, args[1:])
 	case "recipes":
 		return recipesCommand(ctx, cfg, args[1:])
+	case "start":
+		return startCommand(ctx, cfg, args[1:])
 	case "models":
 		if len(args) > 1 && args[1] == "check" {
 			return modelsCheckCommand(ctx, cfg, args[2:])
@@ -477,7 +546,7 @@ func runLegacy(ctx context.Context, args []string) error {
 		if len(args) > 1 && args[1] == "adapter-check" {
 			return modelsAdapterCheckCommand(ctx, cfg, args[2:])
 		}
-		return modelsCommand(args[1:])
+		// Browsing the catalog returned before sign-in, above.
 	case "lab":
 		return labCommand(ctx, cfg, args[1:])
 	case "passport":
@@ -491,7 +560,7 @@ func runLegacy(ctx context.Context, args []string) error {
 }
 func initCommand(args []string) error {
 	fs := newFlagSet("init")
-	controlURL := fs.String("url", "http://127.0.0.1:8080", "control-plane URL")
+	controlURL := fs.String("url", "", "control-plane URL, such as https://api.infercrane.com for the hosted service (default: INFERCRANE_CONTROL_URL or INFERCRANE_URL)")
 	apiKey := fs.String("api-key", "", "existing control-plane credential (prefer INFERCRANE_API_KEY to avoid shell history)")
 	contextName := fs.String("context", "default", "context name")
 	skipCheck := fs.Bool("skip-check", false, "store configuration without validating the control plane")
@@ -501,6 +570,14 @@ func initCommand(args []string) error {
 	}
 	if *output != "human" && *output != "json" {
 		return errors.New("--output must be human or json")
+	}
+	if *controlURL == "" {
+		*controlURL, _ = config.ClientURLFromEnvironment()
+	}
+	if *controlURL == "" {
+		// init stores a key it did not get from a sign-in to this control
+		// plane, so it never sends one to the hosted service unasked.
+		return errors.New("init needs the control plane: pass --url (https://api.infercrane.com for the hosted service) or set INFERCRANE_URL")
 	}
 	credential := *apiKey
 	if credential == "" {
@@ -704,66 +781,6 @@ func planCommand(ctx context.Context, cfg config.Config, args []string) error {
 	return nil
 }
 
-func doctorCommand(ctx context.Context, cfg config.Config, args []string) error {
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		return endpointDoctorCommand(ctx, cfg, args)
-	}
-	fs := newFlagSet("doctor")
-	output := fs.String("output", "human", "human or json")
-	cloud := fs.Bool("cloud", false, "also validate SkyPilot cloud credentials")
-	gpu := fs.String("gpu", "", "GPU type used by the optional cloud capacity probe")
-	serverless := fs.Bool("serverless", false, "also validate RunPod Serverless credentials and template")
-	aws := fs.Bool("aws", false, "also validate the configured AWS BYOC role")
-	gcp := fs.Bool("gcp", false, "also validate the configured GCP BYOC identity")
-	kubernetes := fs.Bool("kubernetes", false, "also validate the configured Kubernetes provider")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if err := validateOutput(*output); err != nil {
-		return err
-	}
-	if *gpu != "" && !*cloud {
-		return errors.New("--gpu requires --cloud")
-	}
-	query := url.Values{}
-	query.Set("cloud", fmt.Sprint(*cloud))
-	query.Set("serverless", fmt.Sprint(*serverless))
-	query.Set("aws", fmt.Sprint(*aws))
-	query.Set("gcp", fmt.Sprint(*gcp))
-	query.Set("kubernetes", fmt.Sprint(*kubernetes))
-	if *gpu != "" {
-		query.Set("gpu", *gpu)
-	}
-	var report doctor.Report
-	if err := controlJSON(ctx, cfg, http.MethodGet, "/api/v1/doctor?"+query.Encode(), "", nil, &report); err != nil {
-		return err
-	}
-	switch *output {
-	case "json":
-		encoded, err := json.MarshalIndent(report, "", "  ")
-		if err != nil {
-			return err
-		}
-		fmt.Println(string(encoded))
-	case "human":
-		for _, check := range report.Checks {
-			fmt.Printf("%-5s %-20s %s\n", strings.ToUpper(string(check.Status)), check.Name, check.Message)
-			if check.Remediation != "" {
-				fmt.Printf("      Fix: %s\n", check.Remediation)
-			}
-		}
-		if len(report.Capabilities) > 0 {
-			fmt.Println("\nProvider capabilities")
-			for _, capability := range report.Capabilities {
-				fmt.Printf("%-10s %-24s %-11s %s\n", capability.Adapter, capability.Name, strings.ToUpper(capability.State), capability.Detail)
-			}
-		}
-	default:
-		return errors.New("--output must be human or json")
-	}
-	return report.Err()
-}
-
 func endpointDoctorCommand(ctx context.Context, cfg config.Config, args []string) error {
 	name := args[0]
 	fs := newFlagSet("doctor endpoint")
@@ -903,7 +920,7 @@ func benchmarkCommand(ctx context.Context, cfg config.Config, args []string) err
 	if *output != "human" {
 		return errors.New("--output must be human or json")
 	}
-	fmt.Printf("Benchmark     %s\nRevision      %s\nModel         %s\nRuntime       %s %s\nRuntime args  %s\nGPU           %s x %s\nProvider      %s\nRegion        %s\nCompute mode  %s\nWorkload      %s\nTTFT p50      %s ms\nTTFT p95      %s ms\nTPOT p95      %s ms\nOutput tok/s  %s\nGoodput       %s\nGPU util      %s\nErrors        %s\nCost          %s\n\nReproduce:\n  %s\n", benchmarkValue(response.Benchmark["id"]), benchmarkValue(response.Benchmark["revision_id"]), benchmarkValue(response.Benchmark["model_identity"]), benchmarkValue(response.Benchmark["runtime"]), benchmarkValue(response.Benchmark["runtime_version"]), benchmarkValue(response.Benchmark["runtime_configuration"]), benchmarkValue(response.Benchmark["gpu"]), benchmarkValue(response.Benchmark["gpu_count"]), benchmarkValue(response.Benchmark["provider"]), benchmarkValue(response.Benchmark["region"]), benchmarkValue(response.Benchmark["compute_mode"]), benchmarkValue(response.Benchmark["workload"]), benchmarkValue(response.Benchmark["ttft_p50_ms"]), benchmarkValue(response.Benchmark["ttft_p95_ms"]), benchmarkValue(response.Benchmark["tpot_p95_ms"]), benchmarkValue(response.Benchmark["output_token_throughput"]), benchmarkValue(response.Benchmark["goodput"]), benchmarkValue(response.Benchmark["gpu_utilization"]), benchmarkValue(response.Benchmark["failed"]), benchmarkValue(response.Benchmark["cost_metadata"]), benchmarkValue(response.Benchmark["reproduction_command"]))
+	fmt.Printf("Benchmark     %s\nRevision      %s\nModel         %s\nRuntime       %s %s\nRuntime args  %s\nGPU           %s x %s\nProvider      %s\nRegion        %s\nCompute mode  %s\nWorkload      %s\nTTFT p50      %s ms\nTTFT p95      %s ms\nTPOT p95      %s ms\nOutput tok/s  %s\nGoodput       %s\nGPU util      %s\nErrors        %s\nCost          %s\n\nReproduce:\n  %s\n", benchmarkValue(response.Benchmark["id"]), benchmarkValue(response.Benchmark["revision_id"]), benchmarkValue(response.Benchmark["model_identity"]), benchmarkValue(response.Benchmark["runtime"]), benchmarkValue(response.Benchmark["runtime_version"]), benchmarkValue(response.Benchmark["runtime_configuration"]), benchmarkValue(response.Benchmark["gpu"]), benchmarkValue(response.Benchmark["gpu_count"]), benchmarkValue(response.Benchmark["provider"]), benchmarkValue(response.Benchmark["region"]), benchmarkValue(response.Benchmark["compute_mode"]), benchmarkValue(response.Benchmark["workload"]), benchmarkValue(response.Benchmark["ttft_p50_ms"]), benchmarkValue(response.Benchmark["ttft_p95_ms"]), benchmarkValue(response.Benchmark["tpot_p95_ms"]), benchmarkValue(response.Benchmark["output_token_throughput"]), benchmarkValue(response.Benchmark["goodput"]), benchmarkValue(response.Benchmark["gpu_utilization"]), benchmarkValue(response.Benchmark["failed"]), costWords(response.Benchmark["cost_metadata"]), benchmarkValue(response.Benchmark["reproduction_command"]))
 	return nil
 }
 
@@ -1022,7 +1039,7 @@ func capacityCommand(ctx context.Context, cfg config.Config, args []string) erro
 	if *output == "json" {
 		return printJSON(response)
 	}
-	fmt.Printf("Capacity intelligence · observed tenant evidence · window %s\n\n", window)
+	fmt.Printf("GPU capacity · last %s\n\n", humanWindow(window))
 	if len(response.Capacity) == 0 {
 		fmt.Println("No capacity operations observed in this window.")
 		return nil
@@ -1067,7 +1084,11 @@ func finOpsCommand(ctx context.Context, cfg config.Config, args []string) error 
 	if *output == "json" {
 		return printJSON(response.Report)
 	}
-	fmt.Printf("FinOps report  %s\nDeployment     %s\nStatus         %s\nKnown cost     %s %s\nAvoidable      %s (unavailable unless directly evidenced)\nEvidence digest %s\n", benchmarkValue(response.Report["id"]), name, benchmarkValue(response.Report["status"]), benchmarkValue(response.Report["known_cost"]), benchmarkValue(response.Report["currency"]), benchmarkValue(response.Report["estimated_avoidable_cost"]), benchmarkValue(response.Report["input_digest"]))
+	knownCost := benchmarkValue(response.Report["known_cost"])
+	if currency := benchmarkValue(response.Report["currency"]); knownCost != "unavailable" && currency != "unavailable" {
+		knownCost += " " + currency
+	}
+	fmt.Printf("Cost report  %s\nDeployment   %s\nStatus       %s\nKnown cost   %s\nAvoidable    %s (shown only when measured)\n", benchmarkValue(response.Report["id"]), name, benchmarkValue(response.Report["status"]), knownCost, benchmarkValue(response.Report["estimated_avoidable_cost"]))
 	return nil
 }
 
@@ -1526,7 +1547,21 @@ func nestedValue(row map[string]any, object, key string) string {
 	if !ok {
 		return "unavailable"
 	}
+	if withheld, _ := nested["withheld"].(string); withheld != "" {
+		return "not shown"
+	}
 	return benchmarkValue(nested[key])
+}
+
+// costWords is a benchmark's cost metadata for a person: the reason when the
+// control plane withholds InferCrane's rate, otherwise the record itself.
+func costWords(value any) string {
+	if cost, ok := value.(map[string]any); ok {
+		if withheld, _ := cost["withheld"].(string); withheld != "" {
+			return pricewithheld.Text
+		}
+	}
+	return benchmarkValue(value)
 }
 
 const passportUsage = "usage: infercrane passport keygen [--file PATH] | passport issue|list DEPLOYMENT [flags] | passport verify FILE"
@@ -1944,19 +1979,20 @@ func deployAPICommand(ctx context.Context, cfg config.Config, operationKind stri
 	backend := fs.String("backend", "", "serving backend; use dynamo for a managed Dynamo graph")
 	gpu := fs.String("gpu", "", "GPU")
 	gpuCount := fs.Int("gpu-count", 1, "GPUs allocated to each runtime replica")
+	maxModelLen := fs.Int("max-model-len", 0, "context length in tokens; by default InferCrane bounds it when the model's own maximum does not fit the GPU")
 	region := fs.String("region", "", "region")
 	runtimeFlag := fs.String("runtime", "vllm", "runtime engine: vllm or sglang")
 	computeMode := fs.String("compute", "elastic", "compute mode: elastic or serverless")
 	minReplicas := fs.Int("min", 1, "minimum replicas")
 	maxReplicas := fs.Int("max", 1, "maximum replicas")
 	wait := fs.Bool("wait", false, "wait for the operation to finish")
-	waitTimeout := fs.Duration("wait-timeout", 0, "stop waiting after this duration; the durable operation continues")
+	waitTimeout := fs.Duration("wait-timeout", 0, "stop waiting after this long; the operation keeps running")
 	idempotencyKey := fs.String("idempotency-key", "", "safe retry key")
 	computeConnection := fs.String("compute-connection", "", "deploy on your own RunPod account: a verified compute connection name or ID")
 	modelSecret := fs.String("model-secret", "", "saved secret ID with the Hugging Face token for a private or gated model; your provider receives it natively")
 	modelRevisionFlag := fs.String("model-revision", "", "commit of a Hugging Face model, or the sha256 manifest digest of imported s3:// or gs:// weights")
 	adapterFlag := fs.String("adapter", "", "serve a LoRA adapter: NAME=OWNER/REPO@COMMIT or NAME=s3://BUCKET/PREFIX@sha256:DIGEST")
-	infercraneCloud := fs.Bool("infercrane-cloud", false, "deploy on InferCrane Cloud, paid from prepaid credits")
+	infercraneCloud := fs.Bool("infercrane-cloud", false, "deploy on InferCrane's prepaid GPUs, paid from prepaid credits; not open on the hosted service yet, where a deployment needs --compute-connection")
 	stopAfter := fs.Duration("stop-after", time.Hour, "with --infercrane-cloud: stop the deployment after this long (15m to 24h)")
 	output := fs.String("output", "human", "human or json")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -1992,18 +2028,21 @@ func deployAPICommand(ctx context.Context, cfg config.Config, operationKind stri
 	if *waitTimeout < 0 || (*waitTimeout > 0 && !*wait) {
 		return errors.New("--wait-timeout must be non-negative and requires --wait")
 	}
-	minExplicit, gpuCountExplicit := false, false
+	minExplicit, gpuCountExplicit, maxModelLenExplicit := false, false, false
 	fs.Visit(func(item *flag.Flag) {
 		switch item.Name {
 		case "min":
 			minExplicit = true
 		case "gpu-count":
 			gpuCountExplicit = true
+		case "max-model-len":
+			maxModelLenExplicit = true
 		}
 	})
 	strategy := "round-robin"
 	runtimeArgs := []string{}
 	var runtimeEnv map[string]string
+	var kernelConfigs *domain.KernelConfigSet
 	var runtimeWorkload runtimecontract.Workload
 	var servingTopology servingcontract.Topology
 	runtimeEngine := *runtimeFlag
@@ -2023,7 +2062,7 @@ func deployAPICommand(ctx context.Context, cfg config.Config, operationKind stri
 		if err != nil {
 			return err
 		}
-		if *name != "" || *endpointName != "" || *targets != "" || *cloud != "" || *backend != "" || *providerAdapter != "" || *gpu != "" || gpuCountExplicit || *region != "" || *runtimeFlag != "vllm" || *modelSecret != "" || *modelRevisionFlag != "" || *adapterFlag != "" {
+		if *name != "" || *endpointName != "" || *targets != "" || *cloud != "" || *backend != "" || *providerAdapter != "" || *gpu != "" || gpuCountExplicit || maxModelLenExplicit || *region != "" || *runtimeFlag != "vllm" || *modelSecret != "" || *modelRevisionFlag != "" || *adapterFlag != "" {
 			return errors.New("deployment YAML cannot be combined with deployment flags")
 		}
 		*name = file.Name
@@ -2043,6 +2082,7 @@ func deployAPICommand(ctx context.Context, cfg config.Config, operationKind stri
 		strategy = file.Routing.Strategy
 		runtimeArgs = file.Runtime.Args
 		runtimeEnv = file.Runtime.Env
+		kernelConfigs = file.Runtime.KernelConfigs
 		runtimeWorkload = file.Runtime.Workload
 		servingTopology = file.Serving
 		*minReplicas, *maxReplicas = file.Scaling.MinReplicas, file.Scaling.MaxReplicas
@@ -2059,6 +2099,18 @@ func deployAPICommand(ctx context.Context, cfg config.Config, operationKind stri
 		}
 		*cloud, *providerAdapter, *minReplicas, *maxReplicas = "kubernetes", "kubernetes-dynamo", 1, 1
 		servingTopology = servingcontract.Topology{Backend: servingcontract.BackendDynamo, Profile: "baseline", Mode: servingcontract.ModeAggregated, Routing: servingcontract.RoutingDirect, Worker: servingcontract.Pool{Replicas: 1, TensorParallelism: 1}}
+	}
+	if maxModelLenExplicit {
+		contextFlag := optimizationcapability.ContextLengthFlag(runtimeEngine)
+		switch {
+		case *targets != "":
+			return errors.New("--max-model-len applies to provisioned capacity and cannot be combined with --targets")
+		case contextFlag == "":
+			return errors.New("--max-model-len applies to the vllm and sglang runtimes")
+		case *maxModelLen < modelcheck.MinContextTokens || *maxModelLen > modelcheck.MaxContextTokens:
+			return fmt.Errorf("--max-model-len must be between %d and %d tokens", modelcheck.MinContextTokens, modelcheck.MaxContextTokens)
+		}
+		runtimeArgs = append(runtimeArgs, contextFlag, strconv.Itoa(*maxModelLen))
 	}
 	if *name == "" {
 		*name = planning.DefaultName(model)
@@ -2104,13 +2156,14 @@ func deployAPICommand(ctx context.Context, cfg config.Config, operationKind stri
 		path = "/api/v1/deployments/apply"
 		request = workflows.ApplyExistingRequest{Name: *name, EndpointName: *endpointName, Model: model, Targets: splitTargets(*targets), RoutingStrategy: strategy, MinReplicas: *minReplicas, MaxReplicas: *maxReplicas, AutoscalingEnabled: *maxReplicas > *minReplicas}
 	} else if *cloud != "" && *gpu != "" {
-		request = workflows.CloudRequest{Name: *name, EndpointName: *endpointName, Model: model, ModelRevision: modelRevision, ModelSecretReferenceID: modelSecretReferenceID, ModelAdapters: modelAdapters, Runtime: runtimeEngine, RuntimeVersion: runtimeVersion, ComputeMode: *computeMode, Cloud: *cloud, ProviderAdapter: *providerAdapter, GPU: *gpu, GPUCount: *gpuCount, Region: *region, RuntimeArgs: runtimeArgs, RuntimeEnv: runtimeEnv, Workload: runtimeWorkload, Serving: servingTopology, MinReplicas: *minReplicas, MaxReplicas: *maxReplicas,
+		request = workflows.CloudRequest{Name: *name, EndpointName: *endpointName, Model: model, ModelRevision: modelRevision, ModelSecretReferenceID: modelSecretReferenceID, ModelAdapters: modelAdapters, Runtime: runtimeEngine, RuntimeVersion: runtimeVersion, ComputeMode: *computeMode, Cloud: *cloud, ProviderAdapter: *providerAdapter, GPU: *gpu, GPUCount: *gpuCount, Region: *region, RuntimeArgs: runtimeArgs, RuntimeEnv: runtimeEnv, KernelConfigs: kernelConfigs, Workload: runtimeWorkload, Serving: servingTopology, MinReplicas: *minReplicas, MaxReplicas: *maxReplicas,
 			ComputeConnectionID: selfServe.connectionID, BillingMode: selfServe.billingMode, ManagedRuntimeSeconds: selfServe.runtimeSeconds}
 	} else {
 		return errors.New("provide --targets or both --cloud and --gpu")
 	}
 	var response struct {
-		Operation domain.Operation `json:"operation"`
+		Operation     domain.Operation     `json:"operation"`
+		ContextLength *deployContextLength `json:"context_length"`
 	}
 	if err := controlJSON(ctx, cfg, http.MethodPost, path, *idempotencyKey, request, &response); err != nil {
 		return fmt.Errorf("%w; safe retry key: %s", err, *idempotencyKey)
@@ -2127,10 +2180,21 @@ func deployAPICommand(ctx context.Context, cfg config.Config, operationKind stri
 	}
 	logicalEndpoint := strings.TrimRight(cfg.ControlURL, "/") + "/v1"
 	if *output == "json" {
-		encoded, _ := json.MarshalIndent(map[string]any{"deployment": *name, "endpoint": *endpointName, "base_url": logicalEndpoint, "model": model, "runtime": runtimeEngine, "provider": *cloud, "compute_mode": *computeMode, "idempotency_key": *idempotencyKey, "operation": response.Operation}, "", "  ")
+		document := map[string]any{"deployment": *name, "endpoint": *endpointName, "base_url": logicalEndpoint, "model": model, "runtime": runtimeEngine, "provider": *cloud, "compute_mode": *computeMode, "idempotency_key": *idempotencyKey, "operation": response.Operation}
+		if response.ContextLength != nil {
+			document["context_length"] = response.ContextLength
+		}
+		encoded, _ := json.MarshalIndent(document, "", "  ")
 		fmt.Println(string(encoded))
 	} else if *output == "human" {
-		fmt.Printf("Deployment       %s\nStable endpoint  %s\nBase URL         %s\nModel            %s\nRuntime          %s\nProvider         %s\nCompute          %s\nOperation        %s\nStatus           %s\nRetry key        %s\n", *name, *endpointName, logicalEndpoint, model, runtimeEngine, displayValue(*cloud, "existing targets"), *computeMode, response.Operation.ID, outputTheme(*output).badge(response.Operation.Status), *idempotencyKey)
+		fmt.Printf("Deployment       %s\nStable endpoint  %s\nBase URL         %s\nModel            %s\nRuntime          %s\nProvider         %s\nCompute          %s\n", *name, *endpointName, logicalEndpoint, model, runtimeEngine, displayValue(*cloud, "existing targets"), *computeMode)
+		if response.ContextLength != nil {
+			fmt.Printf("Context          %s\n", response.ContextLength.label())
+		}
+		fmt.Printf("Operation        %s\nStatus           %s\nRetry key        %s\n", response.Operation.ID, outputTheme(*output).badge(response.Operation.Status), *idempotencyKey)
+		if response.ContextLength != nil && response.ContextLength.SetBy != "request" && response.ContextLength.Reason != "" {
+			fmt.Printf("\n%s\n", response.ContextLength.Reason)
+		}
 		if response.Operation.Status == "succeeded" {
 			fmt.Printf("\nNext\n  infercrane request %s --message \"Hello\"\n  infercrane status %s\n", *endpointName, *name)
 		} else {
@@ -2140,6 +2204,27 @@ func deployAPICommand(ctx context.Context, cfg config.Config, operationKind stri
 	}
 	_ = operationKind // deploy/apply share API semantics; retained for command UX.
 	return nil
+}
+
+// deployContextLength is the context length the control plane reports for a
+// new deployment: the bound in its engine arguments and who set it.
+type deployContextLength struct {
+	Tokens      *int   `json:"tokens"`
+	ModelTokens *int   `json:"model_tokens"`
+	SetBy       string `json:"set_by"`
+	Reason      string `json:"reason"`
+}
+
+func (c deployContextLength) label() string {
+	switch {
+	case c.Tokens != nil && c.SetBy == "infercrane":
+		return fmt.Sprintf("%d tokens, set by InferCrane", *c.Tokens)
+	case c.Tokens != nil:
+		return fmt.Sprintf("%d tokens", *c.Tokens)
+	case c.ModelTokens != nil:
+		return fmt.Sprintf("model maximum, %d tokens", *c.ModelTokens)
+	}
+	return "model maximum"
 }
 
 func displayValue(value, fallback string) string {
@@ -2247,11 +2332,32 @@ type releaseGuardView struct {
 	CreatedAt           time.Time       `json:"created_at"`
 }
 
+// noDeploymentsLine and noEndpointsLine replace an empty table with what to
+// run next.
+const (
+	noDeploymentsLine = "No deployments yet. Run infercrane start to pick a setup, or infercrane deploy MODEL."
+	noEndpointsLine   = "No endpoints yet. Run infercrane deploy MODEL, or infercrane connect URL --as NAME for one you already run."
+)
+
 func listDeployments(ctx context.Context, cfg config.Config, args []string) error {
+	// "deployments list" reads like "endpoints list", so it means the same,
+	// before or after the flags.
+	isList := func(arg string) bool { return arg == "list" || arg == "ls" }
+	if len(args) > 0 && isList(args[0]) {
+		args = args[1:]
+	}
 	fs := newFlagSet("deployments")
 	output := fs.String("output", "human", "human or json")
-	if err := parseFlagsOnly(fs, args, "usage: infercrane deployments [--output human|json]"); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 && isList(fs.Arg(0)) {
+		if err := fs.Parse(fs.Args()[1:]); err != nil {
+			return err
+		}
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("infercrane deployments lists every deployment and takes no %q. Run `infercrane deployments`, or `infercrane status %s` for one deployment.\nusage: infercrane deployments [list] [--output human|json]", fs.Arg(0), fs.Arg(0))
 	}
 	if err := validateOutput(*output); err != nil {
 		return err
@@ -2272,6 +2378,10 @@ func listDeployments(ctx context.Context, cfg config.Config, args []string) erro
 	}
 	if t := outputTheme(*output); t.styled {
 		fmt.Print(renderDeploymentList(t, response.Data, time.Now()))
+		return nil
+	}
+	if len(response.Data) == 0 {
+		fmt.Println(noDeploymentsLine)
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
@@ -2430,8 +2540,9 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 	wait := fs.Bool("wait", false, "wait for provider cleanup")
 	waitTimeout := fs.Duration("wait-timeout", 0, "stop waiting after this duration; provider cleanup continues")
 	idempotencyKey := fs.String("idempotency-key", "", "safe retry key")
+	forgetUnreachable := fs.Bool("forget-unreachable", false, "after a delete failed with provider_backend_unavailable, remove replicas on a provider this control plane cannot reach from InferCrane's records only")
 	output := fs.String("output", "human", "human or json")
-	name, err := parseSubjectFlags(fs, args, 0, "usage: infercrane delete DEPLOYMENT [--plan | --yes] [--wait] [--output human|json]")
+	name, err := parseSubjectFlags(fs, args, 0, "usage: infercrane delete DEPLOYMENT [--plan | --yes] [--wait] [--forget-unreachable] [--output human|json]")
 	if err != nil {
 		return err
 	}
@@ -2442,6 +2553,9 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 		return errors.New("--wait-timeout must be non-negative and requires --wait")
 	}
 	actions := []string{"withdraw deployment from new routing", "delete every provider resource and verify inventory absence", "delete the endpoint InferCrane created for the deployment unless another backend is bound to it", "release the deployment name so it can be deployed again"}
+	if *forgetUnreachable {
+		actions = []string{"act only if an earlier delete of this deployment failed; a live deployment is refused with nothing changed, so delete it normally first", "retry that delete: delete every provider resource on a provider this control plane can reach, and verify inventory absence", "remove replicas on a provider this control plane cannot reach from InferCrane's records only; nothing at that provider is touched, so delete what is left there yourself", "delete the endpoint InferCrane created for the deployment unless another backend is bound to it", "release the deployment name so it can be deployed again"}
+	}
 	if *planOnly {
 		if *output == "json" {
 			encoded, _ := json.MarshalIndent(map[string]any{"deployment": name, "actions": actions}, "", "  ")
@@ -2466,10 +2580,18 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 		*idempotencyKey = fmt.Sprintf("cli-delete-%s-%d", name, time.Now().UnixNano())
 	}
 	var response struct {
-		Operation domain.Operation `json:"operation"`
+		Operation          domain.Operation  `json:"operation"`
+		CancelledOperation *domain.Operation `json:"cancelled_operation"`
 	}
-	if err := controlJSON(ctx, cfg, http.MethodDelete, "/api/v1/deployments/"+url.PathEscape(name), *idempotencyKey, nil, &response); err != nil {
+	deletePath := "/api/v1/deployments/" + url.PathEscape(name)
+	if *forgetUnreachable {
+		deletePath += "?forget_unreachable=true"
+	}
+	if err := controlJSON(ctx, cfg, http.MethodDelete, deletePath, *idempotencyKey, nil, &response); err != nil {
 		return fmt.Errorf("%w; safe retry key: %s", err, *idempotencyKey)
+	}
+	if response.CancelledOperation != nil && *output == "human" {
+		fmt.Printf("Cancelled the unfinished deploy operation %s first; the deletion removes what it created.\n\n", response.CancelledOperation.ID)
 	}
 	if *wait {
 		if *output == "human" {
@@ -2482,12 +2604,49 @@ func deleteAPICommand(ctx context.Context, cfg config.Config, args []string) err
 		response.Operation = operation
 	}
 	if *output == "json" {
-		encoded, _ := json.MarshalIndent(map[string]any{"deployment": name, "idempotency_key": *idempotencyKey, "operation": response.Operation}, "", "  ")
+		document := map[string]any{"deployment": name, "idempotency_key": *idempotencyKey, "operation": response.Operation}
+		if response.CancelledOperation != nil {
+			document["cancelled_operation"] = response.CancelledOperation
+		}
+		encoded, _ := json.MarshalIndent(document, "", "  ")
 		fmt.Println(string(encoded))
 	} else if *output == "human" {
 		fmt.Printf("Deployment  %s\nOperation   %s\nStatus      %s\nRetry key   %s\n", name, response.Operation.ID, outputTheme(*output).badge(response.Operation.Status), *idempotencyKey)
+		if *forgetUnreachable && response.Operation.Status == "succeeded" {
+			var finished struct {
+				Result json.RawMessage `json:"result"`
+			}
+			if err := controlJSON(ctx, cfg, http.MethodGet, "/api/v1/operations/"+url.PathEscape(response.Operation.ID), "", nil, &finished); err == nil {
+				fmt.Print(forgottenReplicasText(finished.Result))
+			}
+		}
 	}
 	return nil
+}
+
+// forgottenReplicasText says which replicas a delete removed from
+// InferCrane's records only, and that nothing at their provider was touched.
+// It is empty when the delete touched every provider it needed.
+func forgottenReplicasText(resultJSON []byte) string {
+	var result struct {
+		RecordsOnly []struct {
+			Ordinal            int    `json:"ordinal"`
+			Provider           string `json:"provider"`
+			ProviderResourceID string `json:"provider_resource_id"`
+			ExternalKey        string `json:"external_key"`
+		} `json:"records_only"`
+	}
+	if json.Unmarshal(resultJSON, &result) != nil || len(result.RecordsOnly) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\nRemoved from InferCrane's records only. Nothing at the provider was touched for:\n")
+	for _, replica := range result.RecordsOnly {
+		resource := emptyAs(replica.ProviderResourceID, emptyAs(replica.ExternalKey, "unknown resource"))
+		fmt.Fprintf(&b, "  replica %d on %s: %s\n", replica.Ordinal, emptyAs(replica.Provider, "an unrecorded provider"), resource)
+	}
+	b.WriteString("Check that provider and delete anything still running there yourself.\n")
+	return b.String()
 }
 
 func controlJSON(ctx context.Context, cfg config.Config, method, path, idempotencyKey string, requestBody, responseBody any) error {
@@ -2566,6 +2725,54 @@ type ControlError struct {
 	Message     string
 	Retryable   bool
 	Remediation string
+	// RequestID is the gateway's X-Request-ID for an inference call.
+	RequestID string
+}
+
+// gatewayError turns an inference gateway refusal into one plain line and
+// what to do next. The gateway answers in OpenAI's shape,
+// {"error":{"message","type","code"}}; the raw body is never printed.
+func gatewayError(cfg config.Config, endpoint string, status int, data []byte, requestID string) error {
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+			Code    any    `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(data, &envelope)
+	code, _ := envelope.Error.Code.(string)
+	if code == "" {
+		code = envelope.Error.Type
+	}
+	if code == "" {
+		code = fmt.Sprintf("http_%d", status)
+	}
+	message := strings.TrimSpace(envelope.Error.Message)
+	if message == "" {
+		message = fmt.Sprintf("the gateway refused the request (HTTP %d)", status)
+	}
+	apiErr := &ControlError{StatusCode: status, Code: code, Category: "inference", Message: message, RequestID: requestID}
+	switch {
+	case status == http.StatusPaymentRequired || code == "insufficient_balance":
+		apiErr.Remediation = "Add credits under Billing in the dashboard, then send the request again."
+		if link := dashboardURL(cfg, ""); link != "" {
+			apiErr.Remediation = "Add credits under Billing in the dashboard (" + link + "), then send the request again."
+		}
+	case status == http.StatusUnauthorized:
+		apiErr.Remediation = "Run infercrane login, or check INFERCRANE_API_KEY."
+	case status == http.StatusForbidden:
+		apiErr.Remediation = "This key may not call " + endpoint + ". Check its role and scopes with infercrane whoami."
+	case status == http.StatusNotFound:
+		apiErr.Remediation = "Check the name with infercrane endpoints."
+	case status == http.StatusTooManyRequests:
+		apiErr.Remediation, apiErr.Retryable = "Wait a moment and send the request again.", true
+	case status >= 500:
+		apiErr.Remediation, apiErr.Retryable = "Send the request again. If it keeps failing, run infercrane doctor "+endpoint+".", true
+	default:
+		apiErr.Remediation = "Change the request as the message says, then send it again."
+	}
+	return apiErr
 }
 
 func (e *ControlError) Error() string {
@@ -2765,7 +2972,7 @@ func operationListCommand(ctx context.Context, cfg config.Config, args []string)
 		return printJSON(response)
 	}
 	if len(response.Data) == 0 {
-		fmt.Println("No durable operations found.")
+		fmt.Println("No operations yet.")
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
@@ -2798,7 +3005,7 @@ func contextCommand(args []string) error {
 			return err
 		}
 		if len(settings.Contexts) == 0 {
-			return errors.New("no contexts configured; run infercrane init")
+			return errors.New("no contexts saved yet; run infercrane login")
 		}
 		names := make([]string, 0, len(settings.Contexts))
 		for name := range settings.Contexts {
@@ -3027,11 +3234,72 @@ func tenantAPICommand(ctx context.Context, cfg config.Config, args []string) err
 	return nil
 }
 
+const principalUsage = "usage: infercrane principal list [--output human|json] | principal create NAME --role ROLE | principal rotate ID | principal revoke ID"
+
+// principalSummary is one API key or service account as `principal list`
+// shows it. The list API never returns a credential, so none is printed.
+type principalSummary struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	Role          string     `json:"role"`
+	Kind          string     `json:"kind"`
+	Scopes        []string   `json:"scopes"`
+	EndpointNames []string   `json:"endpoint_names,omitempty"`
+	Disabled      bool       `json:"disabled"`
+	CreatedAt     time.Time  `json:"created_at"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+}
+
+func principalListCommand(ctx context.Context, cfg config.Config, args []string) error {
+	fs := newFlagSet("principal list")
+	output := fs.String("output", "human", "human or json")
+	if err := parseFlagsOnly(fs, args, "usage: infercrane principal list [--output human|json]"); err != nil {
+		return err
+	}
+	if err := validateOutput(*output); err != nil {
+		return err
+	}
+	var response struct {
+		Data []principalSummary `json:"data"`
+	}
+	if err := controlJSON(ctx, cfg, http.MethodGet, "/api/v1/principals", "", nil, &response); err != nil {
+		return err
+	}
+	if *output == "json" {
+		if response.Data == nil {
+			response.Data = []principalSummary{}
+		}
+		return printJSON(response)
+	}
+	if len(response.Data) == 0 {
+		fmt.Println("No API keys or service accounts yet. Create one with infercrane principal create NAME --role viewer.")
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tNAME\tKIND\tROLE\tSTATE\tCREATED\tEXPIRES")
+	for _, item := range response.Data {
+		state, expires := "active", "never"
+		if item.Disabled {
+			state = "revoked"
+		}
+		if item.ExpiresAt != nil {
+			expires = item.ExpiresAt.UTC().Format("2006-01-02")
+			if !item.Disabled && item.ExpiresAt.Before(time.Now()) {
+				state = "expired"
+			}
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", item.ID, item.Name, emptyAs(item.Kind, "unknown"), item.Role, state, item.CreatedAt.UTC().Format("2006-01-02"), expires)
+	}
+	return w.Flush()
+}
+
 func principalAPICommand(ctx context.Context, cfg config.Config, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: infercrane principal create NAME --role ROLE | principal rotate ID | principal revoke ID")
+		return errors.New(principalUsage)
 	}
 	switch args[0] {
+	case "list", "ls":
+		return principalListCommand(ctx, cfg, args[1:])
 	case "create":
 		if len(args) < 2 {
 			return errors.New("usage: infercrane principal create NAME --role ROLE")
@@ -3087,7 +3355,7 @@ func principalAPICommand(ctx context.Context, cfg config.Config, args []string) 
 		fmt.Printf("principal %s revoked\n", args[1])
 		return nil
 	default:
-		return errors.New("usage: infercrane principal create NAME --role ROLE | principal rotate ID | principal revoke ID")
+		return errors.New(principalUsage)
 	}
 }
 
@@ -3611,14 +3879,22 @@ func requestCommand(ctx context.Context, cfg config.Config, args []string) error
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		data, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-		return fmt.Errorf("inference request returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(data)))
+		return gatewayError(cfg, name, response.StatusCode, data, strings.TrimSpace(response.Header.Get("X-Request-ID")))
 	}
 	responseBody, err := decodedInferenceBody(response.Body)
 	if err != nil {
 		return fmt.Errorf("decode inference response body: %w", err)
 	}
+	// The gateway's own request ID finds this call again with
+	// infercrane request inspect. It goes to stderr in human output so the
+	// answer on stdout stays clean for pipes.
+	requestID := strings.TrimSpace(response.Header.Get("X-Request-ID"))
 	if *stream {
-		return printStream(responseBody)
+		if err = printStream(responseBody); err != nil {
+			return err
+		}
+		printRequestID(requestID)
+		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(responseBody, 8<<20))
 	if err != nil {
@@ -3640,6 +3916,11 @@ func requestCommand(ctx context.Context, cfg config.Config, args []string) error
 		if err = json.Unmarshal(data, &complete); err != nil {
 			return fmt.Errorf("decode inference JSON: %w", err)
 		}
+		if object, isObject := complete.(map[string]any); isObject && requestID != "" {
+			// The upstream "id" belongs to the model server; this is
+			// InferCrane's, the one request inspect and Activity find.
+			object["infercrane_request_id"] = requestID
+		}
 		out, _ := json.MarshalIndent(complete, "", "  ")
 		fmt.Println(string(out))
 		return nil
@@ -3651,13 +3932,24 @@ func requestCommand(ctx context.Context, cfg config.Config, args []string) error
 		}
 		out, _ := json.MarshalIndent(complete, "", "  ")
 		fmt.Println(string(out))
+		printRequestID(requestID)
 		return nil
 	}
 	if len(result.Choices) == 0 {
 		return errors.New("inference response contained no choices")
 	}
 	fmt.Println(result.Choices[0].Message.Content)
+	printRequestID(requestID)
 	return nil
+}
+
+// printRequestID names the gateway request ID on stderr, with the command
+// that finds the call again.
+func printRequestID(requestID string) {
+	if requestID == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\nRequest ID  %s  (infercrane request inspect %s)\n", requestID, requestID)
 }
 
 func decodedInferenceBody(body io.Reader) (io.Reader, error) {
@@ -3690,8 +3982,28 @@ func requestInspectCommand(ctx context.Context, cfg config.Config, args []string
 	if *output == "json" {
 		return printJSON(response)
 	}
+	if response["kind"] == "hosted_model_api" {
+		fmt.Print(hostedRequestInspectionText(response))
+		return nil
+	}
 	fmt.Printf("Request        %s\n\nResolution\n  Logical model  %v\n  Endpoint       %v\n  Environment    %v\n  Binding        %v\n  Deployment     %s\n  Revision       %s\n  Target         %s\n  Provider       %v\n  Runtime        %v\n\nTiming\n  Queue          %s\n  TTFT           %s\n  Generation     %s\n  Total          %s\n\nUsage\n  Input          %s\n  Output         %s\n  Streaming      %v\n\nOutcome\n  Status         %v\n  Retries        %v\n  Fallback       %s\n  Error          %s\n\nPrivacy\n  Content        not recorded\n", response["request_id"], response["logical_model"], response["endpoint"], response["environment"], response["binding"], inspectionValue(response["deployment"]), inspectionValue(response["revision"]), inspectionValue(response["target"]), response["provider"], response["runtime"], inspectionMetric(response["queue_ms"], "ms"), inspectionMetric(response["ttft_ms"], "ms"), inspectionMetric(response["generation_ms"], "ms"), inspectionMetric(response["latency_ms"], "ms"), inspectionMetric(response["input_tokens"], "tokens"), inspectionMetric(response["output_tokens"], "tokens"), response["streaming"], response["status_code"], response["retry_count"], inspectionValue(response["fallback_reason"]), inspectionValue(response["error_type"]))
 	return nil
+}
+
+// hostedRequestInspectionText is the human view of a hosted Model API call.
+// The request log has no row for it, so it shows the billing record and says
+// what is not recorded.
+func hostedRequestInspectionText(response map[string]any) string {
+	charged := "not charged yet"
+	if value, ok := response["charged_microusd"].(float64); ok {
+		charged = fmt.Sprintf("%.6f USD", value/1_000_000)
+	} else if response["billing_state"] == "released" {
+		charged = "not charged"
+	}
+	return fmt.Sprintf("Request        %s\nKind           hosted Model API call\nModel          %s\n\nBilling\n  State          %s\n  Charged        %s\n  Input          %s\n  Output         %s\n\nTiming\n  Reserved       %s\n  Sent           %s\n  First byte     %s\n\nNot recorded\n  The request log has no entry for hosted Model API calls. Status code,\n  latency, time to first token, and routing are not recorded for them.\n\nPrivacy\n  Content        not recorded\n",
+		inspectionValue(response["request_id"]), inspectionValue(response["model"]), inspectionValue(response["billing_state"]), charged,
+		inspectionMetric(response["input_tokens"], "tokens"), inspectionMetric(response["output_tokens"], "tokens"),
+		inspectionValue(response["reserved_at"]), inspectionValue(response["sent_at"]), inspectionValue(response["response_started_at"]))
 }
 
 func inspectionValue(value any) string {
@@ -4127,7 +4439,7 @@ func rolloutCommand(ctx context.Context, cfg config.Config, args []string) error
 	fs := newFlagSet("rollout " + action)
 	output := fs.String("output", "human", "human or json")
 	wait := fs.Bool("wait", false, "wait for the operation to finish")
-	waitTimeout := fs.Duration("wait-timeout", 0, "stop waiting after this duration; the durable operation continues")
+	waitTimeout := fs.Duration("wait-timeout", 0, "stop waiting after this long; the operation keeps running")
 	key := fs.String("idempotency-key", "", "safe retry key")
 	reason := fs.String("reason", "", "persisted reason for the transition")
 	model := fs.String("model", "", "candidate model")
@@ -4247,7 +4559,7 @@ func rolloutCommand(ctx context.Context, cfg config.Config, args []string) error
 			revisionSpec = domain.DeploymentRevisionSpec{
 				Model: candidate.Model.ID, ModelRevision: candidate.Model.Revision,
 				Runtime: candidate.Runtime.Engine, RuntimeVersion: candidate.Runtime.Version, RuntimeArgs: candidate.Runtime.Args, RuntimeEnv: candidate.Runtime.Env,
-				RoutingStrategy: candidate.Routing.Strategy, MinReplicas: candidate.Scaling.MinReplicas, MaxReplicas: candidate.Scaling.MaxReplicas,
+				KernelConfigs: candidate.Runtime.KernelConfigs, RoutingStrategy: candidate.Routing.Strategy, MinReplicas: candidate.Scaling.MinReplicas, MaxReplicas: candidate.Scaling.MaxReplicas,
 				AutoscalingEnabled: candidate.Scaling.MaxReplicas > candidate.Scaling.MinReplicas, ComputeMode: candidate.Compute.Mode,
 				Cloud: candidate.Provider.Cloud, ProviderAdapter: candidate.Provider.Adapter, GPU: candidate.Resources.GPU, GPUCount: candidate.Resources.GPUCount, Region: candidate.Provider.Region,
 				Workload: candidate.Runtime.Workload, Serving: candidate.Serving,
@@ -4390,6 +4702,9 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	if err = registerSkyPilotPlanningCandidates(integrationRegistry, cfg.SkyPilotProviders); err != nil {
 		return err
 	}
+	if err = configureDynamoPlanning(integrationRegistry, cfg); err != nil {
+		return err
+	}
 	directory := routes.New()
 	contextPassports := contextpassport.New()
 	if err := refreshContextPassports(ctx, s, contextPassports); err != nil {
@@ -4412,12 +4727,22 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		defer cancel()
 		_ = recorder.Close(closeCtx)
 	}()
+	// Anything that calls a worker directly presents the credential that worker
+	// was started with; the control-plane API key reaches only workers on
+	// operator compute that share it. A development control plane with no
+	// credential at all keeps scraping its local workers without one.
+	var engineCredential func(string, autoscale.Target) string
+	if cfg.APIKey != "" || cfg.WorkerCredentialKey != "" {
+		engineCredential = func(deploymentID string, target autoscale.Target) string {
+			return workercredential.Source{Master: cfg.WorkerCredentialKey, Shared: cfg.APIKey}.Credential(target.TenantID, deploymentID, target.ComputeConnectionID, target.ProviderDetails)
+		}
+	}
 	rec := &reconcile.Reconciler{Store: s, Routes: directory, Router: backend, RouterAPIKey: cfg.APIKey, WorkerCredential: func(tenant, deploymentID, version string) string {
 		if version != workercredential.Version {
 			return ""
 		}
 		return workercredential.Derive(cfg.WorkerCredentialKey, tenant, deploymentID)
-	}, Runtimes: runtimeBackends, Interval: cfg.HealthInterval, RouterStartPort: cfg.RouterStartPort, InstanceID: cfg.InstanceID, Logger: logger, DirectTargets: map[string]reconcile.DirectTargetBackend{"runpod-serverless": {Provider: "runpod", APIKey: cfg.RunPodAPIKey, Status: serverless}}, ExternalFallback: externalCoordinator, QueueSignals: autoscale.VLLMSignals{Targets: s, APIKey: cfg.APIKey}}
+	}, Runtimes: runtimeBackends, Interval: cfg.HealthInterval, RouterStartPort: cfg.RouterStartPort, InstanceID: cfg.InstanceID, Logger: logger, DirectTargets: map[string]reconcile.DirectTargetBackend{"runpod-serverless": {Provider: "runpod", APIKey: cfg.RunPodAPIKey, Status: serverless}}, ExternalFallback: externalCoordinator, QueueSignals: autoscale.VLLMSignals{Targets: s, Credential: engineCredential}}
 	go purgeRequests(ctx, s, cfg.RequestRetention, logger)
 	go func() {
 		_ = rec.Run(ctx)
@@ -4476,6 +4801,11 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		return fmt.Errorf("load credential snapshot: %w", err)
 	}
 	go func() { _ = credentialCache.Run(ctx) }()
+	workspaceSuspensions := &authn.Suspensions{Source: s, Interval: 5 * time.Second}
+	if err := workspaceSuspensions.Refresh(ctx); err != nil {
+		return fmt.Errorf("load workspace suspensions: %w", err)
+	}
+	go workspaceSuspensions.Run(ctx)
 	controlAuthenticator := authn.Chain{Authenticators: []authn.PrincipalAuthenticator{credentialCache}}
 	if cfg.HostedAuthEnabled() {
 		jwtKey := cfg.HostedAuthJWTKey
@@ -4490,6 +4820,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		if hostedErr != nil {
 			return fmt.Errorf("configure hosted authentication: %w", hostedErr)
 		}
+		hosted.ProvisionLimiter = &authn.ProvisionLimiter{PerMinute: cfg.HostedSignupsPerMinute, Burst: cfg.HostedSignupBurst, PerUserPerHour: cfg.HostedSignupsPerUserPerHour}
 		controlAuthenticator.Authenticators = append(controlAuthenticator.Authenticators, hosted)
 	}
 	requestQuotas := requestquota.New(s)
@@ -4711,10 +5042,17 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 				"runpod": func(credential string) optimizationcampaign.CostAuthority {
 					catalog := pricing.NewDynamicCatalog(nil)
 					feed := priceingest.RunPodFeed{APIKey: credential, ValidFor: 2 * time.Minute}
+					// RunPod keys can be limited to some APIs: a key that deploys
+					// may be refused on the price query. RunPod's secure-cloud
+					// list price is public and the same for every account, so a
+					// refused key reads the public list, and each price says so.
+					// The launch itself still proves the key.
+					public := priceingest.RunPodFeed{ValidFor: 2 * time.Minute, SourceNote: "public-list-price;account-key-refused-for-price-reads"}
 					return optimizationcampaign.RefreshingPricingAuthority{
-						Refresh: func(refreshCtx context.Context) error {
-							return feed.Refresh(refreshCtx, catalog)
-						},
+						Refresh: optimizationcampaign.PublicPriceFallback(
+							func(refreshCtx context.Context) error { return feed.Refresh(refreshCtx, catalog) },
+							func(refreshCtx context.Context) error { return public.Refresh(refreshCtx, catalog) },
+						),
 						Delegate: optimizationcampaign.PricingAuthority{Provider: pricing.ReplicaScalingProvider{Delegate: catalog}},
 					}
 				},
@@ -4739,6 +5077,15 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 			return provision.RunPodAvailability{APIKey: credential}
 		},
 	}
+	if cfg.AWSConnectionPrincipalARN != "" {
+		credentialLaunchProbers["aws"] = func(credential string) provision.LaunchProber {
+			access, decodeErr := computeconnection.DecodeAWSAccess(credential)
+			if decodeErr != nil {
+				return nil
+			}
+			return provision.AWSLaunchProbe{Access: access}
+		}
+	}
 	if cfg.GCPEnabled() {
 		launchProbers["gcp"] = gcpProvider
 	}
@@ -4754,6 +5101,8 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		}
 	}
 	var hostedModels *modelapirouting.Runtime
+	hostedModelTelemetry := &modelapirouting.Telemetry{}
+	reconcileModelAPIUsageNow := make(chan struct{}, 1)
 	if len(cfg.HostedModelAPIEndpoints) > 0 {
 		hostedRoutes := modelapirouting.NewDirectory()
 		targetResolver, resolverErr := modelapirouting.NewRegistryTargetResolver(cfg.HostedModelAPIEndpoints, s, secretResolvers)
@@ -4789,6 +5138,14 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 			Adapters:    supplierAdapters,
 			Credentials: targetResolver,
 			Circuit:     modelapirouting.NewCircuitBreaker(3, 30*time.Second),
+			Limiter:     &modelapirouting.WorkspaceLimiter{RequestsPerMinute: cfg.HostedModelAPIRequestsPerMinute, MaxConcurrent: cfg.HostedModelAPIConcurrentRequests},
+			Telemetry:   hostedModelTelemetry,
+			ReconcileNow: func() {
+				select {
+				case reconcileModelAPIUsageNow <- struct{}{}:
+				default:
+				}
+			},
 		}
 	}
 	modelAPIUsageResolvers, resolverRegistryErr := reconcile.NewSupplierUsageResolverRegistry(
@@ -4802,9 +5159,10 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	modelAPIUsageTelemetry := &reconcile.ModelAPIUsageTelemetry{}
 	go runModelAPIUsageReconciliation(ctx, reconcile.ModelAPIUsageReconciler{
 		Store: s, Resolver: modelAPIUsageResolvers, Logger: logger, Telemetry: modelAPIUsageTelemetry,
-		Limit: 100, InFlightGrace: 10 * time.Minute,
-	}, 30*time.Second, logger)
-	controlAPI := controlapi.API{Store: s, APIKey: cfg.APIKey, Authenticator: controlAuthenticator, BenchmarkRunner: benchmark.Runner{}, Diagnostics: diagnostics, Backends: benchmarkBackends, Integrations: integrationRegistry.Snapshot(), GatewayURL: cfg.ControlURL, AIPerfBinary: cfg.AIPerfBinary, PassportPrivateKey: passportKey, EndpointRefresh: rec.RefreshEndpoints, CredentialRefresh: credentialCache.Refresh, DiscoveryClient: nil, Secrets: secretResolvers, SealedSecrets: secretResolvers.Sealed, AlertDeliverer: alert.Deliverer{Store: s, Secrets: secretResolvers}, ContextPassports: contextPassports, ArtifactCacheAdapters: artifactCacheAdapters, ProductVersion: version, GatewayInstanceID: cfg.InstanceID, AdmissionState: admissionPool, OptimizationCosts: optimizationCosts, AcceleratorLabEnabled: acceleratorEngine != nil, AcceleratorLabCatalog: acceleratorCatalog, ModelAPICatalog: modelAPICatalog, ModelAPIProducts: s, SandboxProvider: nativeSandboxProvider, SandboxBilling: cfg.ManagedSandboxPolicy(), SandboxProjectID: cfg.BrezelSandboxProjectID, SandboxPreviews: controlapi.NewSandboxPreviewBroker(), SandboxDefaultTemplate: cfg.BrezelSandboxDefaultTemplate, SandboxModelConnectors: cfg.BrezelSandboxModelConnectors, ModelAPIOperatorTenantID: cfg.ModelAPIOperatorTenantID, ComputeProviders: computeProviders, GPUPriceCatalog: priceCatalog, LaunchProbers: launchProbers, CredentialLaunchProbers: credentialLaunchProbers, DefaultProviderAdapters: defaultProviderAdapters, ManagedDeployments: managedbilling.DeploymentPolicy{Enabled: cfg.ManagedDeploymentsEnabled, Provider: "runpod"}, ConsoleURL: cfg.ConsoleURL, CLISessionUsage: &controlapi.CLISessionUsage{Store: s}, OperatorComputeTenants: cfg.OperatorComputeTenants}
+		Limit: 100, InFlightGrace: 10 * time.Minute, HoldExpiry: reconcile.DefaultModelAPIUsageHoldExpiry,
+	}, 30*time.Second, reconcileModelAPIUsageNow, logger)
+	controlAPI := controlapi.API{AWSConnectionPrincipalARN: cfg.AWSConnectionPrincipalARN, AWSConnectionTemplateURL: cfg.AWSConnectionTemplateURL, Store: s, APIKey: cfg.APIKey, Authenticator: authn.SuspensionGuard{Next: controlAuthenticator, Suspensions: workspaceSuspensions}, SuspensionRefresh: workspaceSuspensions.Refresh, BenchmarkRunner: benchmark.Runner{}, Diagnostics: diagnostics, Backends: benchmarkBackends, Integrations: integrationRegistry.Snapshot(), GatewayURL: cfg.ControlURL, AIPerfBinary: cfg.AIPerfBinary, PassportPrivateKey: passportKey, EndpointRefresh: rec.RefreshEndpoints, CredentialRefresh: credentialCache.Refresh, DiscoveryClient: nil, Secrets: secretResolvers, SealedSecrets: secretResolvers.Sealed, AlertDeliverer: alert.Deliverer{Store: s, Secrets: secretResolvers}, ContextPassports: contextPassports, ArtifactCacheAdapters: artifactCacheAdapters, ProductVersion: version, GatewayInstanceID: cfg.InstanceID, AdmissionState: admissionPool, OptimizationCosts: optimizationCosts, AcceleratorLabEnabled: acceleratorEngine != nil, AcceleratorLabCatalog: acceleratorCatalog, ModelAPICatalog: modelAPICatalog, ModelAPIProducts: s, SandboxProvider: nativeSandboxProvider, SandboxBilling: cfg.ManagedSandboxPolicy(), SandboxProjectID: cfg.BrezelSandboxProjectID, SandboxPreviews: controlapi.NewSandboxPreviewBroker(), SandboxDefaultTemplate: cfg.BrezelSandboxDefaultTemplate, SandboxModelConnectors: cfg.BrezelSandboxModelConnectors, ModelAPIOperatorTenantID: cfg.ModelAPIOperatorTenantID, ComputeProviders: computeProviders, GPUPriceCatalog: priceCatalog, LaunchProbers: launchProbers, CredentialLaunchProbers: credentialLaunchProbers, DefaultProviderAdapters: defaultProviderAdapters, ManagedDeployments: managedbilling.DeploymentPolicy{Enabled: cfg.ManagedDeploymentsEnabled, Provider: "runpod"}, ConsoleURL: cfg.ConsoleURL, CLISessionUsage: &controlapi.CLISessionUsage{Store: s}, OperatorComputeTenants: cfg.OperatorComputeTenants}
+	controlAPI.ResultReports = &controlapi.ResultReports{}
 	huggingFaceSearch, huggingFaceSearchErr := huggingfacesearch.New(huggingfacesearch.Options{})
 	if huggingFaceSearchErr != nil {
 		return fmt.Errorf("configure Hugging Face model search: %w", huggingFaceSearchErr)
@@ -4832,13 +5190,18 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	bindUpstreamCredentials(&controlAPI, rec, upstreamCredentials)
 	// The agent protocol is part of the open-source core: any control plane
 	// can accept agents. Agents only ever dial in; nothing here dials them.
-	controlAPI.Agents = &agentrelay.Service{Store: s, RecommendedAgentVersion: version, RefreshEndpoints: rec.RefreshEndpoints, Capabilities: func(runtime string) runtimecontract.ProtocolCapabilities {
+	dataPlaneValidity, err := agentDataPlaneValidity()
+	if err != nil {
+		return err
+	}
+	agentService := &agentrelay.Service{Store: s, RecommendedAgentVersion: version, DataPlaneValidity: dataPlaneValidity, RefreshEndpoints: rec.RefreshEndpoints, Capabilities: func(runtime string) runtimecontract.ProtocolCapabilities {
 		backend, err := runtimeBackends.ForRuntime(runtime)
 		if err != nil {
 			return runtimecontract.ProtocolCapabilities{}
 		}
 		return backend.Profile.ProtocolCapabilities()
 	}}
+	controlAPI.Agents = agentService
 	operationTelemetry := &operations.Telemetry{}
 	handlers := workflows.DeploymentHandlers(s)
 	if acceleratorEngine != nil {
@@ -4849,7 +5212,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	for kind, handler := range workflows.RolloutHandlers(s) {
 		handlers[kind] = handler
 	}
-	for kind, handler := range workflows.ReleaseGuardHandlers(s) {
+	for kind, handler := range workflows.ReleaseGuardHandlers(s, cfg.ManagedDeploymentsEnabled) {
 		handlers[kind] = handler
 	}
 	capacity := provision.RunPodAvailability{APIKey: cfg.RunPodAPIKey}
@@ -4904,12 +5267,13 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		provider.HFTokenSecret = ""
 		return provider, provision.RunPodAvailability{APIKey: providerKey}, workerKey, nil
 	}
+	resolveOperatorRunPod := operatorRunPodResolver(cfg.WorkerCredentialKey, runPodPods, capacity)
 	artifactCacheAdapters["runpod"] = runPodPods
 	for _, runtimeName := range []string{"vllm", "sglang", "custom-oci"} {
 		// A configured SkyPilot manifest is the default only for the runtimes it
 		// explicitly lists. Native RunPod Pods remains available as an exact
 		// adapter and owns every undeclared runtime.
-		elasticBackends = append(elasticBackends, workflows.ReplicaBackend{Name: "runpod-pods", Cloud: "runpod", Runtime: runtimeName, Default: !skyPilotRuntime["runpod\x00"+runtimeName], Profile: runPodPodsProfile, Provider: runPodPods, Capacity: capacity, ResolveProvider: resolveTenantRunPod})
+		elasticBackends = append(elasticBackends, workflows.ReplicaBackend{Name: "runpod-pods", Cloud: "runpod", Runtime: runtimeName, Default: !skyPilotRuntime["runpod\x00"+runtimeName], Profile: runPodPodsProfile, Provider: runPodPods, Capacity: capacity, ResolveProvider: resolveTenantRunPod, ResolveOperatorProvider: resolveOperatorRunPod})
 	}
 	if cfg.AWSEnabled() {
 		awsProfile, profileErr := integrationRegistry.Provider("aws-ec2")
@@ -4947,7 +5311,8 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		if profileErr != nil {
 			return fmt.Errorf("configure Kubernetes integration: %w", profileErr)
 		}
-		kubernetesProvider := provision.Kubernetes{Context: cfg.KubernetesContext, Namespace: cfg.KubernetesNamespace, WorkloadAPI: cfg.KubernetesWorkloadAPI, ServiceAccount: cfg.KubernetesServiceAccount, WorkerSecretName: cfg.KubernetesWorkerSecretName, WorkerSecretKey: cfg.KubernetesWorkerSecretKey, ImageDigest: cfg.KubernetesImageDigest, GPUResource: cfg.KubernetesGPUResource, GPUProductLabel: cfg.KubernetesGPUProductLabel, ImageCachePolicy: cfg.KubernetesImageCachePolicy, ArtifactCachePolicy: cfg.KubernetesArtifactCachePolicy, ArtifactPVCs: cfg.KubernetesArtifactPVCs, ObjectStoreSecretName: cfg.KubernetesObjectStoreSecret, S3FetchImage: cfg.KubernetesS3FetchImage, GCSFetchImage: cfg.KubernetesGCSFetchImage}
+		engineIngress, _, _ := engineingress.Parse(cfg.KubernetesEngineIngress)
+		kubernetesProvider := provision.Kubernetes{EngineIngress: engineIngress, Context: cfg.KubernetesContext, Namespace: cfg.KubernetesNamespace, WorkloadAPI: cfg.KubernetesWorkloadAPI, ServiceAccount: cfg.KubernetesServiceAccount, WorkerSecretName: cfg.KubernetesWorkerSecretName, WorkerSecretKey: cfg.KubernetesWorkerSecretKey, ImageDigest: cfg.KubernetesImageDigest, GPUResource: cfg.KubernetesGPUResource, GPUProductLabel: cfg.KubernetesGPUProductLabel, ImageCachePolicy: cfg.KubernetesImageCachePolicy, ArtifactCachePolicy: cfg.KubernetesArtifactCachePolicy, ArtifactPVCs: cfg.KubernetesArtifactPVCs, ObjectStoreSecretName: cfg.KubernetesObjectStoreSecret, S3FetchImage: cfg.KubernetesS3FetchImage, GCSFetchImage: cfg.KubernetesGCSFetchImage, Tolerations: cfg.KubernetesTolerations}
 		artifactCacheAdapters["kubernetes"] = kubernetesProvider
 		for _, runtimeName := range []string{"vllm", "sglang", "custom-oci"} {
 			elasticBackends = append(elasticBackends, workflows.ReplicaBackend{Name: "kubernetes", Cloud: "kubernetes", Runtime: runtimeName, Profile: kubernetesProfile, Provider: kubernetesProvider})
@@ -4966,10 +5331,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 			ModelSecretName: cfg.DynamoModelSecretName, GPUResource: cfg.KubernetesGPUResource,
 			GPUProductLabel: cfg.KubernetesGPUProductLabel,
 		}
-		for _, runtimeName := range []string{"vllm", "sglang"} {
-			if !cfg.DynamoRuntimeEnabled(runtimeName) {
-				continue
-			}
+		for _, runtimeName := range configuredDynamoRuntimes(cfg) {
 			elasticBackends = append(elasticBackends, workflows.ReplicaBackend{Name: "kubernetes-dynamo", Cloud: "kubernetes", Runtime: runtimeName, Profile: dynamoProfile, Provider: dynamoProvider})
 		}
 	}
@@ -4991,26 +5353,46 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	}
 	candidateBackends := make(map[string]optimizationcampaign.BenchmarkBackend, len(benchmarkBackends))
 	for name, backend := range benchmarkBackends {
-		candidateBackends[name] = optimizationcampaign.BenchmarkBackend{APIKey: backend.APIKey, APIKeyEnv: backend.APIKeyEnv}
+		candidateBackends[name] = optimizationcampaign.BenchmarkBackend{APIKey: backend.APIKey, APIKeyEnv: backend.APIKeyEnv, WorkerMaster: backend.WorkerMaster}
 	}
-	candidateBenchmark := optimizationcampaign.BenchmarkExecutor{Store: s, Runner: benchmark.Runner{}, Costs: optimizationCosts, Replays: s, Backends: candidateBackends, AIPerfBinary: cfg.AIPerfBinary, Progress: s, Checkpoints: s}
+	// A configured prompt corpus that cannot be read stops the start: falling
+	// back to synthetic text would measure another workload than the operator
+	// asked for.
+	var promptCorpus *replay.PromptCorpus
+	if cfg.ReplayPromptCorpusFile != "" {
+		if promptCorpus, err = replay.LoadPromptCorpus(cfg.ReplayPromptCorpusFile); err != nil {
+			return fmt.Errorf("INFERCRANE_REPLAY_PROMPT_CORPUS_FILE: %w", err)
+		}
+		identity := promptCorpus.Identity()
+		logger.Info("replay measurement composes prompts from the operator's corpus", "name", identity.Name, "digest", identity.Digest, "license", identity.License, "passages", identity.Passages, "prompts", identity.Prompts)
+	}
+	candidateBenchmark := optimizationcampaign.BenchmarkExecutor{Store: s, Runner: benchmark.Runner{}, Costs: optimizationCosts, Replays: s, PromptCorpus: promptCorpus, Backends: candidateBackends, AIPerfBinary: cfg.AIPerfBinary, Progress: s, Checkpoints: s}
 	qualitySigner, err := builtinQualitySigner(passportKey, logger)
 	if err != nil {
 		return err
 	}
 	qualityCheck := optimizationcampaign.BuiltinQualityCheck{Store: s, Backends: candidateBackends, Completer: qualitycheck.HTTPCompleter{}, Signer: qualitySigner}
 	migrationCheck := optimizationcampaign.MigrationQualityCheck{Store: s, Backends: candidateBackends, Completer: qualitycheck.HTTPCompleter{}, Credentials: closedAPICredentials{upstreamCredentials}, Signer: qualitySigner}
-	driver := optimizationcampaign.CompositeDriver{Store: s, Costs: optimizationCosts, Benchmark: candidateBenchmark, Ranker: optimizationcampaign.PersistedRanker{Store: s}, Quality: qualityCheck, Migration: migrationCheck, Replays: s}
+	composite := optimizationcampaign.CompositeDriver{Store: s, Costs: optimizationCosts, Benchmark: candidateBenchmark, Ranker: optimizationcampaign.PersistedRanker{Store: s}, Quality: qualityCheck, Migration: migrationCheck, Replays: s, PromptCorpus: promptCorpus, FitContext: controlAPI.FitCandidateContext}
+	// A run on an agent's endpoint is measured by its agent in the customer's
+	// cluster; the control plane only judges the numbers it reports.
+	providerProfiles := integrationRegistry.Snapshot().Providers
+	agentDriver := optimizationcampaign.AgentDriver{Store: s, Windows: agentrelay.CampaignWindows{Service: agentService}, Ranker: optimizationcampaign.PersistedRanker{Store: s}, Signer: qualitySigner, Providers: providerProfiles}
+	driver := optimizationcampaign.SiteDriver{Repository: s, Control: composite, Agent: agentDriver}
 	for kind, handler := range optimizationcampaign.Handlers(optimizationcampaign.Coordinator{Repository: s, Driver: driver}) {
 		handlers[kind] = handler
 	}
-	for kind, handler := range optimizationcampaign.ActivationHandlers(s, rec.RefreshEndpoints, nil) {
+	// The winner of a run on an agent's endpoint is rolled out there: the
+	// agent starts it, the endpoint switches on Release Guard's PASS, and a
+	// watch window promotes it or rolls it back.
+	agentRollout := &optimizationcampaign.AgentRollout{Store: s, Commands: agentrelay.CampaignWindows{Service: agentService}, Providers: providerProfiles}
+	for kind, handler := range optimizationcampaign.ActivationHandlersWith(s, rec.RefreshEndpoints, nil, agentRollout) {
 		handlers[kind] = handler
 	}
 	// The gateway exists before the control API's handler so the dashboard's
 	// playground route can hand an authenticated member to the gateway's own
 	// inference path. Its remaining fields are bound below, before it serves.
-	inferenceGateway := &gateway.Gateway{Routes: directory, APIKey: cfg.APIKey, Authenticator: credentialCache, Recorder: recorder, Logger: logger, Client: client, CapacityObservers: map[string]gateway.CapacityObserver{"runpod": serverless.ActiveWorkers}, ExternalAuthorizer: externalBudgets, ManagedBilling: s, HostedModels: hostedModels, RequestAuthorizer: requestQuotas, AdmissionAuthorizer: admissionPool, ContextPassports: contextPassports, OpenRouterModelAliases: cfg.OpenRouterModelAliases}
+	inferenceGateway := &gateway.Gateway{Routes: directory, APIKey: cfg.APIKey, Authenticator: authn.SuspensionGuard{Next: credentialCache, Suspensions: workspaceSuspensions}, Recorder: recorder, Logger: logger, Client: client, CapacityObservers: map[string]gateway.CapacityObserver{"runpod": serverless.ActiveWorkers}, ExternalAuthorizer: externalBudgets, ManagedBilling: s, HostedModels: hostedModels, RequestAuthorizer: requestQuotas, AdmissionAuthorizer: admissionPool, ContextPassports: contextPassports, OpenRouterModelAliases: cfg.OpenRouterModelAliases}
 	controlAPI.Inference, controlAPI.CandidatePrompts = inferenceGateway, controlapi.NewCandidatePrompts()
 	control := controlAPI.Handler()
 	operationWorker := operations.Worker{Repository: s, Handlers: handlers, Owner: cfg.InstanceID, Lease: 30 * time.Second, PollInterval: time.Second, BaseBackoff: 2 * time.Second, MaxBackoff: time.Minute, Telemetry: operationTelemetry, Logger: logger}
@@ -5020,13 +5402,17 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		}
 	}()
 	if notificationService != nil {
-		go notification.Notifier{Service: *notificationService, Store: s, Reports: s, Logger: logger}.Run(ctx)
+		go notification.Notifier{Service: *notificationService, Store: s, Reports: s, ReportOptions: optimizationreport.Options{ManagedCompute: cfg.ManagedDeploymentsEnabled}, Logger: logger}.Run(ctx)
 	}
 	// Stay optimized checks run off the inference path. They propose runs
 	// that wait for approval; a lease keeps one check per endpoint at a time.
 	go controlapi.StayOptimized{API: controlAPI, Owner: cfg.InstanceID, Logger: logger}.Run(ctx)
 	if controlAPI.ManagedDeployments.Enabled {
-		go runManagedDeploymentExpiry(ctx, s, time.Minute, logger)
+		var held heldDeploymentNotifier
+		if notificationService != nil {
+			held = notificationService
+		}
+		go runManagedDeploymentExpiry(ctx, s, time.Minute, logger, held)
 	}
 	if nativeSandboxProvider != nil {
 		go runManagedSandboxReconciliation(ctx, managedsandbox.Reconciler{Store: s, Provider: nativeSandboxProvider, Limit: 100}, time.Minute, logger)
@@ -5038,7 +5424,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 			}
 		}()
 	}
-	autoscaler := autoscale.Controller{Repository: s, Signals: autoscale.VLLMSignals{Targets: s, Client: client, APIKey: cfg.APIKey}, Fleet: s}
+	autoscaler := autoscale.Controller{Repository: s, Signals: autoscale.VLLMSignals{Targets: s, Client: client, Credential: engineCredential}, Fleet: s}
 	go runAutoscaler(ctx, autoscaler, cfg.HealthInterval, logger)
 	go (&enginetelemetry.Collector{Targets: rec, Recorder: s, Client: client, Logger: logger}).Run(ctx)
 	gatewayTelemetry := &gateway.Telemetry{Extra: func(w io.Writer) {
@@ -5046,6 +5432,8 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		recorder.WritePrometheus(w)
 		admissionPool.WritePrometheus(w)
 		modelAPIUsageTelemetry.WritePrometheus(w)
+		hostedModelTelemetry.WritePrometheus(w)
+		controlapi.WriteStripeWebhookPrometheus(w)
 	}}
 	serverTLS, err := serverTLSConfig(cfg)
 	if err != nil {
@@ -5083,14 +5471,46 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	return err
 }
 
+// operatorRunPodResolver returns the provider for one deployment on the
+// operator's RunPod account. A Pod there serves one workspace's deployment and
+// may run that workspace's own image, so it is started with a credential
+// scoped to that workspace and deployment and never with the control-plane API
+// key. Without INFERCRANE_WORKER_CREDENTIAL_KEY only the bootstrap operator
+// may start Pods there, on the one credential that operator already holds.
+func operatorRunPodResolver(workerCredentialKey string, pods provision.RunPodPods, capacity workflows.CapacityAdvisor) func(context.Context, string, string) (workflows.ReplicaProvider, workflows.CapacityAdvisor, string, error) {
+	return func(_ context.Context, tenant, deploymentID string) (workflows.ReplicaProvider, workflows.CapacityAdvisor, string, error) {
+		if tenant == "" {
+			// A deployment stored without a workspace belongs to the bootstrap one.
+			tenant = secrets.BootstrapTenant
+		}
+		if workerCredentialKey == "" {
+			if tenant != secrets.BootstrapTenant {
+				return nil, nil, "", errors.New("operator RunPod capacity needs INFERCRANE_WORKER_CREDENTIAL_KEY before another workspace's deployment can run on it")
+			}
+			return pods, capacity, "", nil
+		}
+		workerKey := workercredential.Derive(workerCredentialKey, tenant, deploymentID)
+		if workerKey == "" {
+			return nil, nil, "", errors.New("worker credential derivation needs the deployment's workspace and identity")
+		}
+		provider := pods
+		provider.WorkerAPIKey = workerKey
+		provider.WorkerCredentialVersion = workercredential.Version
+		return provider, capacity, workerKey, nil
+	}
+}
+
 func baseBenchmarkBackends(cfg config.Config) map[string]controlapi.BackendMetadata {
 	return map[string]controlapi.BackendMetadata{
 		"runpod-serverless": {APIKey: cfg.RunPodAPIKey, APIKeyEnv: "RUNPOD_API_KEY", Serverless: true},
 		// Native RunPod Pods expose the InferCrane worker API directly. The
 		// provider credential is only used to create and destroy the pod; direct
 		// revision benchmarks must authenticate with the worker credential just
-		// like AWS, GCP, Kubernetes, and SkyPilot elastic backends.
-		"runpod-pods": {APIKey: cfg.APIKey, APIKeyEnv: "INFERCRANE_WORKER_API_KEY"},
+		// like AWS, GCP, Kubernetes, and SkyPilot elastic backends. A Pod is
+		// started with a credential scoped to its tenant and deployment, so a
+		// benchmark derives that one; APIKey reaches only Pods the bootstrap
+		// operator started without one.
+		"runpod-pods": {APIKey: cfg.APIKey, APIKeyEnv: "INFERCRANE_WORKER_API_KEY", WorkerMaster: cfg.WorkerCredentialKey},
 	}
 }
 
@@ -5129,7 +5549,20 @@ func controlHTTPClient(cfg config.Config, timeout time.Duration) (*http.Client, 
 		}
 		transport.TLSClientConfig = tlsConfig
 	}
-	return &http.Client{Transport: transport, Timeout: timeout}, nil
+	return &http.Client{Transport: cliUserAgent{next: transport}, Timeout: timeout}, nil
+}
+
+// cliUserAgent names this CLI and its version on every control-plane call
+// that does not name itself, so a signed-in CLI session records the version
+// that last used it, not only the one that signed in.
+type cliUserAgent struct{ next http.RoundTripper }
+
+func (c cliUserAgent) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Header.Get("User-Agent") == "" {
+		request = request.Clone(request.Context())
+		request.Header.Set("User-Agent", clilogin.UserAgent(version))
+	}
+	return c.next.RoundTrip(request)
 }
 
 func serverTLSConfig(cfg config.Config) (*tls.Config, error) {
@@ -5285,7 +5718,7 @@ func runAutoscaler(ctx context.Context, controller autoscale.Controller, interva
 	}
 }
 
-func runManagedDeploymentExpiry(ctx context.Context, s *store.Store, interval time.Duration, logger *slog.Logger) {
+func runManagedDeploymentExpiry(ctx context.Context, s *store.Store, interval time.Duration, logger *slog.Logger, held heldDeploymentNotifier) {
 	if interval <= 0 {
 		interval = time.Minute
 	}
@@ -5298,7 +5731,7 @@ func runManagedDeploymentExpiry(ctx context.Context, s *store.Store, interval ti
 				logger.Error("failed managed deployment cleanup lookup failed", "error", failedErr)
 			}
 		} else {
-			queueManagedDeploymentCleanup(ctx, s, failed, "managed-failed:", logger)
+			queueManagedDeploymentCleanup(ctx, s, failed, "managed-failed:", logger, held)
 		}
 		rows, err := s.ExpiredManagedDeployments(ctx, time.Now().UTC(), 100)
 		if err != nil {
@@ -5306,7 +5739,7 @@ func runManagedDeploymentExpiry(ctx context.Context, s *store.Store, interval ti
 				logger.Error("managed deployment expiry lookup failed", "error", err)
 			}
 		} else {
-			queueManagedDeploymentCleanup(ctx, s, rows, "managed-expiry:", logger)
+			queueManagedDeploymentCleanup(ctx, s, rows, "managed-expiry:", logger, held)
 		}
 		select {
 		case <-ctx.Done():
@@ -5334,7 +5767,10 @@ func runManagedSandboxReconciliation(ctx context.Context, reconciler managedsand
 	}
 }
 
-func runModelAPIUsageReconciliation(ctx context.Context, reconciler reconcile.ModelAPIUsageReconciler, interval time.Duration, logger *slog.Logger) {
+// runModelAPIUsageReconciliation runs a pass every interval, and sooner when
+// a hosted request records hold evidence, so a failed request's hold returns
+// to the customer within seconds.
+func runModelAPIUsageReconciliation(ctx context.Context, reconciler reconcile.ModelAPIUsageReconciler, interval time.Duration, wake <-chan struct{}, logger *slog.Logger) {
 	if interval <= 0 || interval > time.Minute {
 		interval = 30 * time.Second
 	}
@@ -5351,31 +5787,119 @@ func runModelAPIUsageReconciliation(ctx context.Context, reconciler reconcile.Mo
 		if err != nil && ctx.Err() == nil {
 			logger.Error("hosted Model API usage reconciliation failed", "error", err)
 		}
+		// At most one pass every two seconds, however many requests fail.
+		gap := time.NewTimer(2 * time.Second)
+		select {
+		case <-ctx.Done():
+			gap.Stop()
+			return
+		case <-gap.C:
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-wake:
 		}
 	}
 }
 
-func queueManagedDeploymentCleanup(ctx context.Context, s *store.Store, rows []domain.ManagedSpendReservation, keyPrefix string, logger *slog.Logger) {
+// managedCleanupStore is what the managed deployment cleanup reads and writes.
+type managedCleanupStore interface {
+	ResolveForTenant(ctx context.Context, tenant, name string) (domain.ResolvedDeployment, error)
+	ActiveOperationForResource(ctx context.Context, tenant, resourceType, name string) (domain.Operation, error)
+	SubmitDeploymentDeleteCancelling(ctx context.Context, tenant, name, deploymentID string, operation domain.Operation, cancelKinds []string) (store.DeploymentDeletion, error)
+	Audit(ctx context.Context, event domain.AuditEvent) error
+	AuditEventRecorded(ctx context.Context, tenant, action, resourceType, resourceName, outcome string) (bool, error)
+}
+
+// heldDeploymentNotifier raises the deployment_held notification
+// (notification.Service). It is nil when no destination can be configured.
+type heldDeploymentNotifier interface {
+	RaiseDeploymentHeld(ctx context.Context, tenant, deploymentID, deployment, endpoint string) (int, error)
+}
+
+// heldForMigration is the audit action of a cleanup a migration holds back.
+const heldForMigration = "deployment.cleanup_held"
+
+// managedCleanupActor is who the cleanup records as acting.
+const managedCleanupActor = "managed-budget-guard"
+
+// queueManagedDeploymentCleanup deletes managed deployments whose prepaid
+// reservation expired or whose deploy failed. Like the delete API, it first
+// cancels a deploy that never finished when no worker holds it, so a
+// deployment stuck between deploy attempts is cleaned up too. A deploy a
+// worker is running, or any other unfinished operation, refuses the delete
+// and changes nothing; the next pass tries again. A deployment an endpoint's
+// migration can still roll back to is kept, and that is never silent: the
+// first time for each deployment and endpoint it is logged, audited, and
+// raised as the deployment_held notification.
+func queueManagedDeploymentCleanup(ctx context.Context, s managedCleanupStore, rows []domain.ManagedSpendReservation, keyPrefix string, logger *slog.Logger, held heldDeploymentNotifier) {
 	for _, reservation := range rows {
 		resolved, resolveErr := s.ResolveForTenant(ctx, reservation.TenantID, reservation.ResourceName)
 		if resolveErr != nil {
 			logger.Error("managed deployment cleanup could not resolve deployment", "deployment", reservation.ResourceName, "error", resolveErr)
 			continue
 		}
-		request, _ := json.Marshal(workflows.DeleteRequest{DeploymentID: resolved.Deployment.ID, Name: reservation.ResourceName, Actor: "managed-budget-guard", TenantID: reservation.TenantID})
+		request, _ := json.Marshal(workflows.DeleteRequest{DeploymentID: resolved.Deployment.ID, Name: reservation.ResourceName, Actor: managedCleanupActor, TenantID: reservation.TenantID})
 		kind := workflows.DeleteKind
 		if resolved.Deployment.ComputeMode == "serverless" {
 			kind = workflows.ServerlessDeleteKind
 		}
-		if _, _, submitErr := s.SubmitDeploymentDelete(ctx, reservation.TenantID, reservation.ResourceName, resolved.Deployment.ID, domain.Operation{TenantID: reservation.TenantID, Kind: kind, IdempotencyKey: keyPrefix + reservation.ID, RequestJSON: string(request)}); submitErr != nil && !errors.Is(submitErr, domain.ErrConflict) {
-			logger.Error("managed deployment cleanup could not be queued", "deployment", reservation.ResourceName, "error", submitErr)
+		// A serverless deploy cancelled before its endpoint registered a
+		// target still needs the serverless cleanup.
+		if open, openErr := s.ActiveOperationForResource(ctx, reservation.TenantID, "deployment", reservation.ResourceName); openErr == nil && open.Kind == workflows.ServerlessConvergeKind {
+			kind = workflows.ServerlessDeleteKind
+		}
+		deletion, submitErr := s.SubmitDeploymentDeleteCancelling(ctx, reservation.TenantID, reservation.ResourceName, resolved.Deployment.ID, domain.Operation{TenantID: reservation.TenantID, Kind: kind, IdempotencyKey: keyPrefix + reservation.ID, RequestJSON: string(request)}, workflows.DeleteCancelsKinds())
+		var target *store.MigrationRollbackTargetError
+		if errors.As(submitErr, &target) {
+			reportHeldDeployment(ctx, s, reservation, resolved.Deployment.ID, target.Endpoint, logger, held)
+			continue
+		}
+		if submitErr != nil {
+			if !errors.Is(submitErr, domain.ErrConflict) {
+				logger.Error("managed deployment cleanup could not be queued", "deployment", reservation.ResourceName, "error", submitErr)
+			}
+			continue
+		}
+		if cancelled := deletion.Cancelled; cancelled != nil {
+			// Recorded as operation cancel and the delete API record it.
+			if auditErr := s.Audit(context.WithoutCancel(ctx), domain.AuditEvent{TenantID: reservation.TenantID, Actor: managedCleanupActor, Action: "operation.cancel", ResourceType: "operation", ResourceName: cancelled.ID, Outcome: "accepted", Payload: `{"cancelled_by":"deployment.delete"}`}); auditErr != nil {
+				logger.Error("managed deployment cleanup could not audit the cancelled deploy", "deployment", reservation.ResourceName, "operation", cancelled.ID, "error", auditErr)
+			}
 		}
 	}
 }
+
+// reportHeldDeployment says that a managed deployment past its prepaid time
+// keeps running for a migration: a log line and an audit event once for the
+// deployment and endpoint, and the deployment_held notification.
+func reportHeldDeployment(ctx context.Context, s managedCleanupStore, reservation domain.ManagedSpendReservation, deploymentID, endpoint string, logger *slog.Logger, held heldDeploymentNotifier) {
+	// The notification is queued every pass: its event ID names the
+	// deployment and the endpoint, so only the first pass queues anything,
+	// and a pass that failed to queue it is retried.
+	if held != nil {
+		if _, notifyErr := held.RaiseDeploymentHeld(ctx, reservation.TenantID, deploymentID, reservation.ResourceName, endpoint); notifyErr != nil {
+			logger.Error("managed deployment cleanup could not raise the held-deployment notification", "deployment", reservation.ResourceName, "error", notifyErr)
+		}
+	}
+	outcome := "held_for_migration:" + endpoint
+	recorded, err := s.AuditEventRecorded(ctx, reservation.TenantID, heldForMigration, "deployment", reservation.ResourceName, outcome)
+	if err != nil {
+		logger.Error("managed deployment cleanup could not read whether it was held before", "deployment", reservation.ResourceName, "error", err)
+		return
+	}
+	if recorded {
+		return
+	}
+	logger.Warn("managed deployment kept past its prepaid time: a migration can still roll back to it; finish or roll back the migration to release it", "deployment", reservation.ResourceName, "endpoint", endpoint)
+	payload, _ := json.Marshal(map[string]string{"endpoint": endpoint, "reason": "prepaid time has ended; the deployment is the rollback target of the endpoint's migration", "release": "finish or roll back the migration"})
+	if auditErr := s.Audit(context.WithoutCancel(ctx), domain.AuditEvent{TenantID: reservation.TenantID, Actor: managedCleanupActor, Action: heldForMigration, ResourceType: "deployment", ResourceName: reservation.ResourceName, Outcome: outcome, Payload: string(payload)}); auditErr != nil {
+		logger.Error("managed deployment cleanup could not audit the held deployment", "deployment", reservation.ResourceName, "error", auditErr)
+	}
+}
+
 func purgeRequests(ctx context.Context, s *store.Store, retention time.Duration, logger *slog.Logger) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
@@ -5416,6 +5940,21 @@ func purgeRequests(ctx context.Context, s *store.Store, retention time.Duration,
 				break
 			}
 		}
+		// Async jobs carry their own retention (expires_at); this pass runs
+		// whether or not async inference is configured, so content stored
+		// before the key was removed is still deleted.
+		for {
+			deleted, err := s.PurgeExpiredAsyncInferenceJobs(ctx, 100)
+			if err != nil {
+				if ctx.Err() == nil {
+					logger.Error("purge expired async inference jobs", "error", err)
+				}
+				break
+			}
+			if deleted < 100 {
+				break
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -5437,4 +5976,33 @@ func optimizationPriceEstimate(row config.OptimizationPrice) pricing.Estimate {
 		estimate.GuaranteedUntil = row.ValidUntil
 	}
 	return estimate
+}
+
+// humanWindow writes a window the way people say it: 30d, 24h, 90m.
+func humanWindow(window time.Duration) string {
+	switch {
+	case window >= 24*time.Hour && window%(24*time.Hour) == 0:
+		return strconv.Itoa(int(window/(24*time.Hour))) + "d"
+	case window >= time.Hour && window%time.Hour == 0:
+		return strconv.Itoa(int(window/time.Hour)) + "h"
+	case window >= time.Minute && window%time.Minute == 0:
+		return strconv.Itoa(int(window/time.Minute)) + "m"
+	default:
+		return window.String()
+	}
+}
+
+// agentDataPlaneValidity reads INFERCRANE_AGENT_DATA_PLANE_VALIDITY: how long an
+// agent may serve on a data plane snapshot it could not refresh (default 15m,
+// 1m to 24h). Unset keeps the default.
+func agentDataPlaneValidity() (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv("INFERCRANE_AGENT_DATA_PLANE_VALIDITY"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value < time.Minute || value > agentprotocol.MaxDataPlaneValidity {
+		return 0, errors.New("INFERCRANE_AGENT_DATA_PLANE_VALIDITY must be a duration from 1m to 24h")
+	}
+	return value, nil
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -76,18 +77,52 @@ type Tool struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
+// MaxStopSequences matches the OpenAI Chat Completions limit for stop.
+const MaxStopSequences = 4
+
 // Request is the normalized inference request. Supplier-specific parameters
 // belong in an adapter implementation, not in the public or planner contract.
+//
+// The sampling fields are optional. An adapter either sends a set field to its
+// supplier or refuses the request with a *FieldError; it drops a field only
+// when the value cannot change what is generated or billed (Seed, which the
+// OpenAI contract defines as best effort, and penalties equal to zero).
 type Request struct {
-	ID              string
-	Operation       string
-	ModelID         string
-	Messages        []Message
-	Tools           []Tool
-	ResponseFormat  json.RawMessage
-	MaxOutputTokens *int
-	Temperature     *float64
-	Stream          bool
+	ID               string
+	Operation        string
+	ModelID          string
+	Messages         []Message
+	Tools            []Tool
+	ResponseFormat   json.RawMessage
+	MaxOutputTokens  *int
+	Temperature      *float64
+	TopP             *float64
+	Stop             []string
+	Seed             *int64
+	PresencePenalty  *float64
+	FrequencyPenalty *float64
+	Stream           bool
+}
+
+// FieldError names the public request field that a request is refused for.
+// Field uses the OpenAI request names (for example "top_p" or
+// "messages[2].role") and Reason completes a sentence such as "is not
+// supported". Both are safe to return to the caller: they never name a
+// supplier.
+type FieldError struct {
+	Field  string
+	Reason string
+}
+
+func (e *FieldError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return "field " + e.Field + " " + e.Reason
+}
+
+func fieldError(field, reason string, arguments ...any) *FieldError {
+	return &FieldError{Field: field, Reason: fmt.Sprintf(reason, arguments...)}
 }
 
 func (r Request) Validate() error {
@@ -98,28 +133,142 @@ func (r Request) Validate() error {
 		return fmt.Errorf("unsupported normalized operation %q", r.Operation)
 	}
 	if len(r.Messages) == 0 {
-		return errors.New("at least one message is required")
+		return fieldError("messages", "must contain at least one message")
 	}
 	if r.MaxOutputTokens != nil && *r.MaxOutputTokens <= 0 {
-		return errors.New("max output tokens must be positive")
+		return fieldError("max_tokens", "must be a positive integer")
 	}
 	if r.Temperature != nil && (*r.Temperature < 0 || *r.Temperature > 2) {
-		return errors.New("temperature must be between 0 and 2")
+		return fieldError("temperature", "must be between 0 and 2")
+	}
+	if r.TopP != nil && (*r.TopP <= 0 || *r.TopP > 1) {
+		return fieldError("top_p", "must be greater than 0 and at most 1")
+	}
+	if r.PresencePenalty != nil && (*r.PresencePenalty < -2 || *r.PresencePenalty > 2) {
+		return fieldError("presence_penalty", "must be between -2 and 2")
+	}
+	if r.FrequencyPenalty != nil && (*r.FrequencyPenalty < -2 || *r.FrequencyPenalty > 2) {
+		return fieldError("frequency_penalty", "must be between -2 and 2")
+	}
+	if len(r.Stop) > MaxStopSequences {
+		return fieldError("stop", "accepts at most %d sequences", MaxStopSequences)
+	}
+	for _, stop := range r.Stop {
+		if stop == "" {
+			return fieldError("stop", "must contain non-empty strings")
+		}
 	}
 	for index, message := range r.Messages {
-		if strings.TrimSpace(message.Role) == "" || len(message.Content) == 0 {
-			return fmt.Errorf("message %d requires a role and content", index)
+		if strings.TrimSpace(message.Role) == "" {
+			return fieldError(fmt.Sprintf("messages[%d].role", index), "is required")
+		}
+		if len(message.Content) == 0 {
+			return fieldError(fmt.Sprintf("messages[%d].content", index), "is required")
 		}
 	}
 	for index, tool := range r.Tools {
 		if strings.TrimSpace(tool.Name) == "" || len(tool.InputSchema) == 0 || !json.Valid(tool.InputSchema) {
-			return fmt.Errorf("tool %d requires a name and valid input schema", index)
+			return fieldError(fmt.Sprintf("tools[%d]", index), "requires a name and a valid input schema")
 		}
 	}
 	if len(r.ResponseFormat) > 0 && !json.Valid(r.ResponseFormat) {
-		return errors.New("response format must be valid JSON")
+		return fieldError("response_format", "must be valid JSON")
 	}
 	return nil
+}
+
+// textChatLimits is what one qualified text-only chat route accepts.
+type textChatLimits struct {
+	maxOutputTokens int
+	maxTemperature  float64
+	// minTopP is the smallest accepted top_p; zero means any value above 0.
+	minTopP float64
+	// maxStop is the number of stop sequences the supplier honours; zero
+	// means stop is not supported.
+	maxStop int
+	// penalties reports whether non-zero presence and frequency penalties
+	// reach the supplier.
+	penalties bool
+}
+
+// validateTextChatRequest applies the shared text-only chat contract. Every
+// refusal of a request field is a *FieldError.
+func validateTextChatRequest(request Request, limits textChatLimits) error {
+	if err := request.Validate(); err != nil {
+		return err
+	}
+	if request.Operation != OperationChatCompletions {
+		return errors.New("only Chat Completions is supported")
+	}
+	if request.MaxOutputTokens == nil {
+		return fieldError("max_tokens", "is required")
+	}
+	if *request.MaxOutputTokens > limits.maxOutputTokens {
+		return fieldError("max_tokens", "must be at most %d", limits.maxOutputTokens)
+	}
+	if request.Temperature != nil && *request.Temperature > limits.maxTemperature {
+		return fieldError("temperature", "must be at most %s", strconv.FormatFloat(limits.maxTemperature, 'f', -1, 64))
+	}
+	if request.TopP != nil && *request.TopP < limits.minTopP {
+		return fieldError("top_p", "must be at least %s", strconv.FormatFloat(limits.minTopP, 'f', -1, 64))
+	}
+	if len(request.Stop) > limits.maxStop {
+		switch limits.maxStop {
+		case 0:
+			return fieldError("stop", "is not supported")
+		case 1:
+			return fieldError("stop", "accepts at most 1 sequence")
+		default:
+			return fieldError("stop", "accepts at most %d sequences", limits.maxStop)
+		}
+	}
+	if !limits.penalties {
+		if request.PresencePenalty != nil && *request.PresencePenalty != 0 {
+			return fieldError("presence_penalty", "is not supported")
+		}
+		if request.FrequencyPenalty != nil && *request.FrequencyPenalty != 0 {
+			return fieldError("frequency_penalty", "is not supported")
+		}
+	}
+	if len(request.Messages) > 256 {
+		return fieldError("messages", "accepts at most 256 messages")
+	}
+	if len(request.Tools) != 0 {
+		return fieldError("tools", "is not supported")
+	}
+	if len(request.ResponseFormat) != 0 {
+		return fieldError("response_format", "is not supported")
+	}
+	for index, message := range request.Messages {
+		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" {
+			return fieldError(fmt.Sprintf("messages[%d].role", index), "must be system, user, or assistant")
+		}
+		if message.Name != "" {
+			return fieldError(fmt.Sprintf("messages[%d].name", index), "is not supported")
+		}
+		if len(message.Content) != 1 || message.Content[0].Type != "text" || message.Content[0].ImageURL != "" {
+			return fieldError(fmt.Sprintf("messages[%d].content", index), "must be text")
+		}
+		if strings.TrimSpace(message.Content[0].Text) == "" {
+			return fieldError(fmt.Sprintf("messages[%d].content", index), "must not be empty")
+		}
+	}
+	return nil
+}
+
+// penaltyOrNil drops a zero penalty, which is the OpenAI default, so a route
+// without penalty support sends nothing it would refuse.
+func penaltyOrNil(value *float64) *float64 {
+	if value == nil || *value == 0 {
+		return nil
+	}
+	return value
+}
+
+// refuseRequest wraps a validation error as a not-transmitted invalid request
+// and keeps any *FieldError reachable through errors.As.
+func refuseRequest(err error) *Error {
+	return &Error{Code: ErrorInvalidRequest, Message: err.Error(), HTTPStatus: http.StatusBadRequest, Retry: RetryNever, Billing: BillingNotTransmitted, Cause: err}
 }
 
 type Usage struct {
@@ -270,6 +419,14 @@ type Adapter interface {
 	DecodeResponse(ctx context.Context, response *http.Response) (Response, error)
 	OpenStream(ctx context.Context, response *http.Response) (Stream, error)
 	Probe(ctx context.Context, target Target, credentials CredentialResolver) (Observation, error)
+}
+
+// RequestValidator is implemented by adapters that can check a request
+// against their qualified contract without a target or credentials. The
+// gateway calls it before reserving balance; BuildRequest still enforces the
+// same contract. A refused field is reachable as *FieldError.
+type RequestValidator interface {
+	ValidateRequest(request Request) error
 }
 
 func oneOf(value string, allowed ...string) bool {

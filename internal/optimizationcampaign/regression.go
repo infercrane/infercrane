@@ -127,6 +127,8 @@ func MetricWords(metric string) string {
 		return "first-token time"
 	case "latency_p95_ms":
 		return "latency"
+	case "useful_output_throughput":
+		return "output within the limits"
 	}
 	return strings.ReplaceAll(metric, "_", " ")
 }
@@ -149,8 +151,8 @@ const (
 	// successful request.
 	GuardMetricOutputTokens = "output_tokens_per_request"
 
-	// GuardBasisSameWindow compares with the control runs measured in turns
-	// with the candidate, in its own window.
+	// GuardBasisSameWindow compares with the control runs measured in the
+	// candidate's own window, each setup on its own server.
 	GuardBasisSameWindow = "same_window"
 	// GuardBasisSeparateRuns compares with the control's own measurement,
 	// taken at another time on the same workload.
@@ -233,6 +235,24 @@ func CheckGuards(candidate, control domain.BenchmarkResult, controlID string) (G
 		check.Control = side
 	}
 	check.Guards = guards(check.Candidate, check.Control)
+	return check, true
+}
+
+// WindowGuards applies the guards to a window measured outside a campaign,
+// such as one infercrane proof compare measured between two endpoints: the
+// candidate's runs against the control's runs in the same window. It reports
+// false when either arm has no measured requests.
+func WindowGuards(runs []RunSummary) (GuardCheck, bool) {
+	candidate, ok := runOutcome(runs, ArmCandidate)
+	if !ok {
+		return GuardCheck{}, false
+	}
+	control, ok := runOutcome(runs, ArmControl)
+	if !ok {
+		return GuardCheck{}, false
+	}
+	check := GuardCheck{Basis: GuardBasisSameWindow, Candidate: candidate, Control: control}
+	check.Guards = guards(candidate, control)
 	return check, true
 }
 

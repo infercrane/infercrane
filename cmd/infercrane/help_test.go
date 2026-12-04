@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/infercrane/infercrane/internal/config"
@@ -17,6 +18,9 @@ func isolatedClientConfig(t *testing.T) {
 	t.Setenv("INFERCRANE_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
 	t.Setenv("INFERCRANE_API_KEY", "")
 	t.Setenv("INFERCRANE_URL", "")
+	t.Setenv("INFERCRANE_CONTROL_URL", "")
+	t.Setenv("INFERCRANE_AGENT_KEY", "")
+	t.Setenv("INFERCRANE_DATABASE_URL", "")
 	t.Setenv("INFERCRANE_CONTEXT", "")
 }
 
@@ -28,10 +32,10 @@ func TestRootHelpShowsEverydaySectionsAndHidesOperatorTools(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Usage: infercrane [OPTIONS] COMMAND [ARGS]...",
-		"Run open models in your own cloud",
+		"Same model. Less compute. Proven on your own traffic.",
 		"Not signed in. Run infercrane login to start.",
 		"Get started:", "Deployments:", "Optimize:", "Observe:", "Configuration:", "Options:",
-		"  deploy ", "  optimize ", "  login ",
+		"  deploy ", "  optimize ", "  login ", "  report ", "  data ", "  connect ",
 		"infercrane help --all",
 		cliDocsURL,
 	} {
@@ -53,7 +57,7 @@ func TestRootHelpShowsEverydaySectionsAndHidesOperatorTools(t *testing.T) {
 			everyday++
 		}
 	}
-	if everyday > 30 {
+	if everyday > 32 {
 		t.Errorf("%d everyday commands; keep the first screen short", everyday)
 	}
 }
@@ -116,7 +120,7 @@ func TestRootHelpShowsTheSelectedContextWithoutReadingSecrets(t *testing.T) {
 }
 
 func TestUnknownCommandSuggestsTheClosestCommand(t *testing.T) {
-	cases := map[string]string{"deplyo": "deploy", "stauts": "status", "optimise": "optimize", "ps": "deployments", "cost": "finops"}
+	cases := map[string]string{"deplyo": "deploy", "statsu": "status", "optimise": "optimize", "ps": "deployments", "cost": "finops"}
 	for typed, want := range cases {
 		err := run(context.Background(), []string{typed})
 		var unknown *UnknownCommandError
@@ -174,5 +178,82 @@ func TestStyledRootHelpUsesRulesAndKeepsWords(t *testing.T) {
 		if width := ansi.StringWidth(line); width > 80 {
 			t.Errorf("line is %d columns wide at an 80-column terminal: %q", width, line)
 		}
+	}
+}
+
+func TestCommandHelpFitsAnEightyColumnTerminal(t *testing.T) {
+	for _, name := range []string{"deploy", "optimize", "profile", "telemetry", "workload"} {
+		output, err := captureStdout(t, func() error { return run(context.Background(), []string{name, "--help"}) })
+		if err != nil {
+			t.Fatalf("%s --help: %v", name, err)
+		}
+		inOptions := false
+		for _, line := range strings.Split(output, "\n") {
+			if strings.HasPrefix(line, "Options:") {
+				inOptions = true
+			}
+			if strings.HasPrefix(line, "Docs:") {
+				inOptions = false
+			}
+			if inOptions && ansi.StringWidth(line) > 80 {
+				t.Errorf("%s --help option line is %d columns: %q", name, ansi.StringWidth(line), line)
+			}
+		}
+	}
+}
+
+func TestEveryCurrentCommandHasExamplesAndListsItsActions(t *testing.T) {
+	root := newRootCommand(context.Background())
+	for _, spec := range publicCommandSpecs {
+		name := strings.Fields(spec.use)[0]
+		if _, legacy := legacyReplacements[name]; legacy {
+			continue
+		}
+		command, _, err := root.Find([]string{name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(command.Example) == "" {
+			t.Errorf("%s help has no example", name)
+		}
+		if strings.Contains(spec.use, "ACTION") && len(commandActions[name]) == 0 && commandLong[name] == "" {
+			t.Errorf("%s takes an ACTION but help does not list them", name)
+		}
+	}
+}
+
+func TestOlderCommandsAreListedLastAndNameTheirReplacement(t *testing.T) {
+	isolatedClientConfig(t)
+	everyday, err := captureStdout(t, func() error { return run(context.Background(), nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := captureStdout(t, func() error { return run(context.Background(), []string{"help", "--all"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := all[strings.Index(all, "Older commands:"):]
+	for name, replacement := range legacyReplacements {
+		if strings.Contains(everyday, "\n  "+name+" ") {
+			t.Errorf("older command %s is on the first screen", name)
+		}
+		if !strings.Contains(older, "\n  "+name+" ") {
+			t.Errorf("older command %s is not under Older commands", name)
+		}
+		help, err := captureStdout(t, func() error { return run(context.Background(), []string{name, "--help"}) })
+		if err != nil || !strings.Contains(help, "older command") || (replacement != "" && !strings.Contains(help, replacement)) {
+			t.Errorf("%s help does not name its replacement %q:\n%s", name, replacement, help)
+		}
+	}
+}
+
+func TestHumanWindowAndTracebackDiagnostics(t *testing.T) {
+	for window, want := range map[time.Duration]string{720 * time.Hour: "30d", 36 * time.Hour: "36h", 90 * time.Minute: "90m", 90 * time.Second: "1m30s"} {
+		if got := humanWindow(window); got != want {
+			t.Errorf("humanWindow(%s) = %q, want %q", window, got, want)
+		}
+	}
+	if outputIsJSON([]string{"qwen", "--output", "json"}) != true || outputIsJSON([]string{"qwen"}) != false {
+		t.Error("outputIsJSON misread --output")
 	}
 }

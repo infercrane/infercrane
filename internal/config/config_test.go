@@ -3,9 +3,12 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/infercrane/infercrane/internal/provision"
 )
 
 func TestLoadOptimizationPricesRequiresExactSourcedEvidence(t *testing.T) {
@@ -104,6 +107,9 @@ func TestRunPodContainerDiskIsBounded(t *testing.T) {
 	}
 }
 
+// testWorkerCredentialKey meets the 32-byte floor of the derivation key.
+const testWorkerCredentialKey = "test-worker-credential-key-0123456789"
+
 func TestManagedDeploymentsRequireExplicitEnablementAndRunPodCredential(t *testing.T) {
 	t.Setenv("INFERCRANE_API_KEY", "secret")
 	config, err := Load()
@@ -117,6 +123,11 @@ func TestManagedDeploymentsRequireExplicitEnablementAndRunPodCredential(t *testi
 	}
 
 	t.Setenv("RUNPOD_API_KEY", "platform-runpod-key")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "INFERCRANE_WORKER_CREDENTIAL_KEY") {
+		t.Fatalf("managed deployments without scoped worker credentials were accepted: %v", err)
+	}
+
+	t.Setenv("INFERCRANE_WORKER_CREDENTIAL_KEY", testWorkerCredentialKey)
 	config, err = Load()
 	if err != nil || !config.ManagedDeploymentsEnabled {
 		t.Fatalf("explicit managed deployment configuration was not loaded: cfg=%#v err=%v", config, err)
@@ -157,6 +168,7 @@ func TestOperatorComputeTenantsAreExplicitAndWildcardIsSingleCustomerOnly(t *tes
 
 	t.Setenv("INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED", "true")
 	t.Setenv("RUNPOD_API_KEY", "platform-runpod-key")
+	t.Setenv("INFERCRANE_WORKER_CREDENTIAL_KEY", testWorkerCredentialKey)
 	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "single-customer") {
 		t.Fatalf("wildcard accepted on a control plane that sells managed capacity: %v", err)
 	}
@@ -175,6 +187,7 @@ func TestEnvSecretTenantsDefaultToSingleCustomerAndStayExplicitWhenShared(t *tes
 
 	t.Setenv("INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED", "true")
 	t.Setenv("RUNPOD_API_KEY", "platform-runpod-key")
+	t.Setenv("INFERCRANE_WORKER_CREDENTIAL_KEY", testWorkerCredentialKey)
 	config, err = Load()
 	if err != nil || len(config.EnvSecretTenants) != 0 {
 		t.Fatalf("a shared control plane must not grant environment references by default: cfg=%#v err=%v", config.EnvSecretTenants, err)
@@ -628,9 +641,24 @@ func TestKubernetesConfigurationIsExplicitCompleteAndImmutable(t *testing.T) {
 		t.Fatalf("expected mutable Kubernetes image failure, got %v", err)
 	}
 	t.Setenv("INFERCRANE_KUBERNETES_IMAGE_DIGEST", "ghcr.io/infercrane/runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	// Engine pods take traffic only from named sources; the choice is required.
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "INFERCRANE_KUBERNETES_ENGINE_INGRESS") {
+		t.Fatalf("expected a required engine ingress choice, got %v", err)
+	}
+	t.Setenv("INFERCRANE_KUBERNETES_ENGINE_INGRESS", "gateway")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "not an address range") {
+		t.Fatalf("expected an invalid engine ingress failure, got %v", err)
+	}
+	t.Setenv("INFERCRANE_KUBERNETES_ENGINE_INGRESS", "pods:app.kubernetes.io/name=infercrane")
 	cfg, err := Load()
 	if err != nil || !cfg.KubernetesEnabled() || cfg.KubernetesNamespace != "infercrane-system" || cfg.KubernetesWorkloadAPI != "deployment" {
 		t.Fatalf("cfg=%#v err=%v", cfg, err)
+	}
+	// KServe owns its own pods, so the choice is not required there.
+	t.Setenv("INFERCRANE_KUBERNETES_ENGINE_INGRESS", "")
+	t.Setenv("INFERCRANE_KUBERNETES_WORKLOAD_API", "kserve")
+	if _, err = Load(); err != nil {
+		t.Fatalf("kserve without engine ingress: %v", err)
 	}
 	t.Setenv("INFERCRANE_KUBERNETES_WORKLOAD_API", "operator")
 	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "deployment or kserve") {
@@ -638,8 +666,45 @@ func TestKubernetesConfigurationIsExplicitCompleteAndImmutable(t *testing.T) {
 	}
 }
 
+func TestKubernetesTolerationsAreOptionalAndStrict(t *testing.T) {
+	t.Setenv("INFERCRANE_API_KEY", "secret")
+	t.Setenv("INFERCRANE_KUBERNETES_CONTEXT", "production")
+	t.Setenv("INFERCRANE_KUBERNETES_ENGINE_INGRESS", "pods:app.kubernetes.io/name=infercrane")
+	t.Setenv("INFERCRANE_KUBERNETES_IMAGE_DIGEST", "ghcr.io/infercrane/runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	cfg, err := Load()
+	if err != nil || cfg.KubernetesTolerations != nil {
+		t.Fatalf("tolerations without the setting: %#v err=%v", cfg.KubernetesTolerations, err)
+	}
+	const gpuTaint = `[{"key":"nvidia.com/gpu","operator":"Exists","effect":"NoSchedule"}]`
+	t.Setenv("INFERCRANE_KUBERNETES_TOLERATIONS_JSON", gpuTaint)
+	cfg, err = Load()
+	want := []provision.KubernetesToleration{{Key: "nvidia.com/gpu", Operator: "Exists", Effect: "NoSchedule"}}
+	if err != nil || !reflect.DeepEqual(cfg.KubernetesTolerations, want) {
+		t.Fatalf("tolerations=%#v err=%v", cfg.KubernetesTolerations, err)
+	}
+	for _, invalid := range []string{
+		`nvidia.com/gpu:NoSchedule`,
+		`[{"key":"nvidia.com/gpu","effect":"NoSchedule"}]`,
+		`[{"operator":"Exists","effect":"NoSchedule"}]`,
+		`[{"key":"nvidia.com/gpu","operator":"Exists","effect":"NoExecute","tolerationSeconds":60}]`,
+	} {
+		t.Setenv("INFERCRANE_KUBERNETES_TOLERATIONS_JSON", invalid)
+		if _, err = Load(); err == nil || !strings.Contains(err.Error(), "INFERCRANE_KUBERNETES_TOLERATIONS_JSON") {
+			t.Fatalf("%s was accepted: %v", invalid, err)
+		}
+	}
+	// Tolerations belong to a complete Kubernetes configuration.
+	t.Setenv("INFERCRANE_KUBERNETES_TOLERATIONS_JSON", gpuTaint)
+	t.Setenv("INFERCRANE_KUBERNETES_CONTEXT", "")
+	t.Setenv("INFERCRANE_KUBERNETES_IMAGE_DIGEST", "")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "partial") {
+		t.Fatalf("tolerations without a Kubernetes configuration: %v", err)
+	}
+}
+
 func TestKubernetesArtifactPVCConfigurationIsExactAndBounded(t *testing.T) {
 	t.Setenv("INFERCRANE_API_KEY", "secret")
+	t.Setenv("INFERCRANE_KUBERNETES_ENGINE_INGRESS", "none")
 	t.Setenv("INFERCRANE_KUBERNETES_CONTEXT", "production")
 	t.Setenv("INFERCRANE_KUBERNETES_IMAGE_DIGEST", "ghcr.io/infercrane/runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	identity := "Qwen/Qwen3-8B@0123456789abcdef0123456789abcdef01234567"
@@ -666,6 +731,7 @@ func TestKubernetesArtifactPVCConfigurationIsExactAndBounded(t *testing.T) {
 
 func TestDynamoConfigurationIsOptionalCompleteAndImmutable(t *testing.T) {
 	t.Setenv("INFERCRANE_API_KEY", "secret")
+	t.Setenv("INFERCRANE_KUBERNETES_ENGINE_INGRESS", "none")
 	t.Setenv("INFERCRANE_DYNAMO_VLLM_IMAGE_DIGEST", "nvcr.io/nvidia/ai-dynamo/vllm-runtime:latest")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "Kubernetes") {
 		t.Fatalf("expected missing Kubernetes boundary, got %v", err)
@@ -691,6 +757,34 @@ func TestDynamoConfigurationIsOptionalCompleteAndImmutable(t *testing.T) {
 	t.Setenv("INFERCRANE_DYNAMO_VLLM_RUNTIME_VERSION", "latest")
 	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "MAJOR.MINOR.PATCH") {
 		t.Fatalf("unversioned Dynamo runtime accepted: %v", err)
+	}
+}
+
+// A setup refused for a missing Dynamo runtime names these settings, so they
+// must be the ones that configure that runtime and no other.
+func TestDynamoRuntimeSettingsAreTheOnesThatConfigureTheRuntime(t *testing.T) {
+	t.Setenv("INFERCRANE_API_KEY", "secret")
+	t.Setenv("INFERCRANE_KUBERNETES_ENGINE_INGRESS", "none")
+	t.Setenv("INFERCRANE_KUBERNETES_CONTEXT", "production")
+	t.Setenv("INFERCRANE_KUBERNETES_IMAGE_DIGEST", "ghcr.io/infercrane/runtime@sha256:"+strings.Repeat("a", 64))
+	for _, runtime := range []string{"vllm", "sglang"} {
+		settings := DynamoRuntimeSettings(runtime)
+		if len(settings) != 2 {
+			t.Fatalf("%s settings=%v", runtime, settings)
+		}
+		before, err := Load()
+		if err != nil || before.DynamoRuntimeEnabled(runtime) {
+			t.Fatalf("%s enabled before its settings: err=%v", runtime, err)
+		}
+		t.Setenv(settings[0], "nvcr.io/nvidia/ai-dynamo/"+runtime+"-runtime@sha256:"+strings.Repeat("b", 64))
+		t.Setenv(settings[1], "1.4.0")
+		cfg, err := Load()
+		if err != nil || !cfg.DynamoRuntimeEnabled(runtime) {
+			t.Fatalf("%s settings %v do not configure it: err=%v", runtime, settings, err)
+		}
+	}
+	if settings := DynamoRuntimeSettings("custom-oci"); settings != nil {
+		t.Fatalf("custom-oci has Dynamo settings %v", settings)
 	}
 }
 
@@ -857,5 +951,41 @@ func TestOptimizationPricesAcceptOwnedClusterRateCardOnlyForKubernetes(t *testin
 	prices, err = envOptimizationPrices("INFERCRANE_OPTIMIZATION_PRICES_JSON")
 	if err != nil || prices[0].Authority != "unknown" || prices[0].CostScope != "unknown" {
 		t.Fatalf("plain manual price did not stay advisory: prices=%+v err=%v", prices, err)
+	}
+}
+
+func TestReplayPromptCorpusFileIsOptionalAndAbsolute(t *testing.T) {
+	t.Setenv("INFERCRANE_API_KEY", "secret")
+	config, err := Load()
+	if err != nil || config.ReplayPromptCorpusFile != "" {
+		t.Fatalf("a prompt corpus was configured by default: %q err=%v", config.ReplayPromptCorpusFile, err)
+	}
+	t.Setenv("INFERCRANE_REPLAY_PROMPT_CORPUS_FILE", "corpus.json")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "INFERCRANE_REPLAY_PROMPT_CORPUS_FILE") {
+		t.Fatalf("a relative prompt corpus path was accepted: %v", err)
+	}
+	t.Setenv("INFERCRANE_REPLAY_PROMPT_CORPUS_FILE", "/etc/infercrane/corpus.json")
+	if config, err = Load(); err != nil || config.ReplayPromptCorpusFile != "/etc/infercrane/corpus.json" {
+		t.Fatalf("config=%q err=%v", config.ReplayPromptCorpusFile, err)
+	}
+}
+
+func TestHostedAbuseLimitsDefaultToZeroAndAreBounded(t *testing.T) {
+	t.Setenv("INFERCRANE_API_KEY", "secret")
+	config, err := Load()
+	if err != nil || config.HostedModelAPIRequestsPerMinute != 0 || config.HostedModelAPIConcurrentRequests != 0 || config.HostedSignupsPerMinute != 0 || config.HostedSignupsPerUserPerHour != 0 {
+		t.Fatalf("defaults config=%+v err=%v", config, err)
+	}
+	t.Setenv("INFERCRANE_HOSTED_MODEL_API_REQUESTS_PER_MINUTE", "600")
+	t.Setenv("INFERCRANE_HOSTED_MODEL_API_CONCURRENT_REQUESTS", "64")
+	t.Setenv("INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE", "40")
+	t.Setenv("INFERCRANE_HOSTED_SIGNUP_BURST", "100")
+	t.Setenv("INFERCRANE_HOSTED_SIGNUPS_PER_USER_PER_HOUR", "10")
+	if config, err = Load(); err != nil || config.HostedModelAPIRequestsPerMinute != 600 || config.HostedModelAPIConcurrentRequests != 64 || config.HostedSignupsPerMinute != 40 || config.HostedSignupBurst != 100 || config.HostedSignupsPerUserPerHour != 10 {
+		t.Fatalf("configured=%+v err=%v", config, err)
+	}
+	t.Setenv("INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE", "-1")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "INFERCRANE_HOSTED_SIGNUPS_PER_MINUTE") {
+		t.Fatalf("negative limit accepted: %v", err)
 	}
 }

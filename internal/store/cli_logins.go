@@ -256,7 +256,10 @@ func (s *Store) RevokeCLISession(ctx context.Context, tenant, id string) error {
 }
 
 // TouchCLISession records that a CLI key was used, at most once per gap.
-func (s *Store) TouchCLISession(ctx context.Context, id string, at time.Time, gap time.Duration) error {
-	_, err := s.ExecContext(ctx, `UPDATE cli_sessions SET last_used_at=? WHERE principal_id=? AND (last_used_at IS NULL OR last_used_at < ?)`, stamp(at), id, stamp(at.Add(-gap)))
+// TouchCLISession records that the CLI session was used at at, by
+// clientVersion when it is known, at most once per gap. An empty
+// clientVersion keeps the recorded one.
+func (s *Store) TouchCLISession(ctx context.Context, id, clientVersion string, at time.Time, gap time.Duration) error {
+	_, err := s.ExecContext(ctx, `UPDATE cli_sessions SET last_used_at=?,client_version=CASE WHEN ?<>'' THEN ? ELSE client_version END WHERE principal_id=? AND (last_used_at IS NULL OR last_used_at < ?)`, stamp(at), clientVersion, clientVersion, id, stamp(at.Add(-gap)))
 	return err
 }

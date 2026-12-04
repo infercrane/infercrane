@@ -20,6 +20,10 @@ const (
 	// the base model's repository but not the source commit. The source
 	// revision stays unknown.
 	LineagePublisherDeclared = "publisher_declared"
+	// LineageModelChange marks the model an upgrade Proof replaces the base
+	// model with: another revision or another base model, not built from it.
+	// Its rows compete only after its answers were shown held on a task set.
+	LineageModelChange = "model_change"
 )
 
 var (
@@ -79,6 +83,9 @@ func ProposalLineage(proposal Proposal) (ArtifactLineage, error) {
 	if len(proposal.Candidates) == 0 {
 		return ArtifactLineage{}, errors.New("proposal has no candidates")
 	}
+	if proposal.Upgrade != nil && proposal.Upgrade.Kind == UpgradeModel {
+		return modelChangeLineage(proposal)
+	}
 	identities := make(map[string]string, len(proposal.Candidates))
 	single, baseModel, baseRevision := "", "", ""
 	shared := true
@@ -131,6 +138,26 @@ func ProposalLineage(proposal Proposal) (ArtifactLineage, error) {
 		}
 	}
 	return lineage, nil
+}
+
+// modelChangeLineage relates an upgrade Proof's two models: the current
+// setup's is the base, and the model that replaces it is a model change. The
+// proposal's own validation (validateUpgrade) proves the pair is exactly that.
+func modelChangeLineage(proposal Proposal) (ArtifactLineage, error) {
+	if len(proposal.Candidates) != 2 || proposal.StartingPoint == nil || proposal.StartingPoint.CandidateID != proposal.Candidates[0].ID {
+		return ArtifactLineage{}, fmt.Errorf("%w: a model change compares the current setup with one other model", ErrDifferentBaseModel)
+	}
+	identity := func(candidate Candidate) string {
+		return strings.TrimSpace(candidate.Deployment.Model.ID) + "@" + strings.TrimSpace(candidate.Deployment.Model.Revision)
+	}
+	current, replacement := proposal.Candidates[0], proposal.Candidates[1]
+	if current.Deployment.Model.ID == "" || current.Deployment.Model.Revision == "" || replacement.Deployment.Model.ID == "" || replacement.Deployment.Model.Revision == "" || identity(current) == identity(replacement) {
+		return ArtifactLineage{}, fmt.Errorf("%w: a model change needs two exact, different model artifacts", ErrDifferentBaseModel)
+	}
+	return ArtifactLineage{Base: identity(current), Candidates: map[string]CandidateArtifact{
+		current.ID:     {Identity: identity(current), Lineage: LineageBase},
+		replacement.ID: {Identity: identity(replacement), Lineage: LineageModelChange},
+	}}, nil
 }
 
 func seedLineage(seed ArtifactSeed, baseModel, baseRevision string) (string, error) {

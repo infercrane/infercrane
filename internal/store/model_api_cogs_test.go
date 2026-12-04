@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -95,7 +96,7 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 	rate, err := modelapiproduct.NewRetailRate(modelapiproduct.RetailRateDraft{
 		ID: product.ID + "-rate", ProductID: product.ID, Version: 1,
 		InputMicrousdPerMillion: 200_000, OutputMicrousdPerMillion: 600_000,
-		PublishedAt: now.Add(-2 * time.Minute), ValidFrom: now.Add(-time.Minute), ValidUntil: validUntil,
+		PublishedAt: now.Add(-4 * time.Hour), ValidFrom: now.Add(-3 * time.Hour), ValidUntil: validUntil,
 		PublicProvenance: "integration retail rate",
 	})
 	if err != nil {
@@ -115,7 +116,7 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 		CostRate: modelapisupply.CostRate{
 			Currency: "USD", InputMicrousdPerMTok: &inputCost, CachedInputMicrousdPerMTok: &cachedCost,
 			OutputMicrousdPerMTok: &outputCost, Provenance: "integration supplier contract",
-			ValidFrom: now.Add(-time.Minute), ValidUntil: validUntil,
+			ValidFrom: now.Add(-3 * time.Hour), ValidUntil: validUntil,
 		},
 		Commercial: modelapisupply.CommercialAuthorization{State: modelapisupply.CommercialReady, TermsRef: "contract://runpod-test", ValidUntil: validUntil},
 	}
@@ -132,8 +133,8 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 		ID: "cogs-binding-" + suffix, OperatorTenantID: operator, ProductID: product.ID,
 		Kind: modelapitarget.KindServerlessGPU, OfferID: offer.ID, OfferVersion: offer.Version,
 		Adapter: offer.Adapter, SupplierModelID: offer.SupplierModelID, EndpointReference: endpointReference,
-		EndpointConfigDigest: endpointDigest, Region: offer.Region, CreatedAt: now.Add(-2 * time.Minute),
-		ValidFrom: now.Add(-time.Minute), ValidUntil: validUntil,
+		EndpointConfigDigest: endpointDigest, Region: offer.Region, CreatedAt: now.Add(-4 * time.Hour),
+		ValidFrom: now.Add(-3 * time.Hour), ValidUntil: validUntil,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +193,7 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 		CustomerWorkspaceID: customer, ProductID: product.ID, OperatorWorkspaceID: operator,
 		ServingPlanID: servingPlanID, RetailRateID: rate.ID, RetailRateVersion: rate.Version,
 		State: modelapiproduct.EntitlementActive, Limits: modelapiproduct.CustomerLimits{MaxRequestMicrousd: &maxRequest},
-		ValidFrom: now.Add(-time.Minute),
+		ValidFrom: now.Add(-3 * time.Hour),
 	}
 	if entitlement, err = s.SaveModelAPIProductEntitlement(ctx, customer, entitlement); err != nil {
 		t.Fatal(err)
@@ -239,6 +240,36 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 	}
 	if _, err = s.ModelAPISupplierCOGS(ctx, customer, reservation.ID); err == nil {
 		t.Fatal("customer tenant read private supplier COGS")
+	}
+
+	// The customer billing ledger shows the hosted settlement next to the
+	// credit, so the listed entries add up to the wallet balance.
+	ledger, err := s.ManagedWalletLedger(ctx, customer, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ledger) != 2 || ledger[0].Kind != "settlement" || ledger[0].ReservationID != reservation.ID ||
+		ledger[0].SpendReservationID != "" || ledger[0].AmountMicrousd != -settled.ActualMicrousd || ledger[0].TenantID != customer ||
+		ledger[1].Kind != "credit" {
+		t.Fatalf("customer ledger does not list the hosted settlement: %+v", ledger)
+	}
+	// Request inspection finds the call by the gateway request ID, for this
+	// tenant only.
+	hostedRequest, err := s.HostedModelAPIRequestForTenant(ctx, customer, "cogs-request-"+suffix)
+	if err != nil || hostedRequest.State != "settled" || hostedRequest.Model != product.ID || hostedRequest.ChargedMicrousd == nil ||
+		*hostedRequest.ChargedMicrousd != settled.ActualMicrousd || hostedRequest.InputTokens == nil || *hostedRequest.InputTokens != inputTokens ||
+		hostedRequest.TransmittedAt == nil {
+		t.Fatalf("hosted request=%+v err=%v", hostedRequest, err)
+	}
+	if _, err = s.HostedModelAPIRequestForTenant(ctx, operator, "cogs-request-"+suffix); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another tenant found the hosted request: %v", err)
+	}
+	ledgerWallet, err := s.ManagedWallet(ctx, customer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := ledger[0].AmountMicrousd + ledger[1].AmountMicrousd; sum != ledgerWallet.BalanceMicrousd {
+		t.Fatalf("ledger sum %d does not equal wallet balance %d", sum, ledgerWallet.BalanceMicrousd)
 	}
 
 	walletBefore, err := s.ManagedWallet(ctx, customer)
@@ -322,5 +353,125 @@ func TestModelAPISettlementPersistsPinnedSupplierCOGS(t *testing.T) {
 	walletAfter, err := restarted.ManagedWallet(ctx, customer)
 	if err != nil || walletAfter.ReservedMicrousd != 0 || walletAfter.BalanceMicrousd != walletBefore.BalanceMicrousd-reconciledUsage.ActualMicrousd {
 		t.Fatalf("wallet before=%+v after=%+v reconciled usage=%+v err=%v", walletBefore, walletAfter, reconciledUsage, err)
+	}
+
+	// Holds left open: two from September in pending_reconciliation, one
+	// reserved row a crash left before transmission, and two recent holds.
+	// Settlement checks the supplier rate at reservation time, so the hold
+	// the operator settles is backdated only inside this fixture's rate
+	// window.
+	holdsBefore, err := restarted.ManagedWallet(ctx, customer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	september := now.Add(-67 * 24 * time.Hour)
+	backdate := func(id string, created time.Time, transmitted bool) {
+		t.Helper()
+		var execErr error
+		if transmitted {
+			_, execErr = s.ExecContext(ctx, `UPDATE model_api_usage_reservations SET created_at=?,transmitted_at=?,updated_at=? WHERE customer_tenant_id=? AND id=?`, created, created.Add(time.Second), created.Add(2*time.Second), customer, id)
+		} else {
+			_, execErr = s.ExecContext(ctx, `UPDATE model_api_usage_reservations SET created_at=?,updated_at=? WHERE customer_tenant_id=? AND id=?`, created, created, customer, id)
+		}
+		if execErr != nil {
+			t.Fatal(execErr)
+		}
+	}
+	releaseHold := reserveAmbiguous("hold-release")
+	settleHold := reserveAmbiguous("hold-settle")
+	expireHold := reserveAmbiguous("hold-expire")
+	recentHold := reserveAmbiguous("hold-recent")
+	backdate(releaseHold.ID, september, true)
+	backdate(expireHold.ID, september.Add(2*time.Minute), true)
+	unsent, err := s.ReserveModelAPIUsage(ctx, modelapirouting.ReservationRequest{
+		ID: "cogs-hold-unsent-" + suffix, RequestID: "request-hold-unsent-" + suffix,
+		TenantID: customer, ProductID: product.ID, EntitlementID: entitlement.ID, OperatorTenantID: operator,
+		ServingPlanID: servingPlanID, SupplyPlanID: planDraft.ID, CandidateID: plan.Primary.CandidateID,
+		OfferID: offer.ID, OfferVersion: offer.Version, Supplier: offer.Supplier, SupplierModelID: offer.SupplierModelID,
+		TargetBindingID: binding.ID, TargetBindingDigest: binding.ContractDigest,
+		RetailRate: modelapirouting.RetailRate{
+			ID: rate.ID, ProductID: rate.ProductID, Version: rate.Version, ContractDigest: rate.ContractDigest,
+			InputMicrousdPerMillion: rate.InputMicrousdPerMillion, OutputMicrousdPerMillion: rate.OutputMicrousdPerMillion,
+			ValidFrom: rate.ValidFrom, ValidUntil: rate.ValidUntil,
+		},
+		MaxRequestMicrousd: maxRequest, CreatedAt: now.Add(20 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backdate(unsent.ID, now.Add(-3*time.Hour), false)
+
+	listed, err := restarted.OperatorModelAPIUsageHolds(ctx, operator, time.Now().Add(-time.Hour), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listedIDs []string
+	for _, hold := range listed {
+		listedIDs = append(listedIDs, hold.ID)
+		if hold.HasEvidence || hold.ReservedMicrousd != maxRequest {
+			t.Fatalf("listed hold=%+v", hold)
+		}
+	}
+	if strings.Join(listedIDs, ",") != strings.Join([]string{releaseHold.ID, expireHold.ID, unsent.ID}, ",") {
+		t.Fatalf("listed=%v, want the three old holds oldest first and not the recent ones", listedIDs)
+	}
+	if other, listErr := restarted.OperatorModelAPIUsageHolds(ctx, customer, time.Now(), 100); listErr != nil || len(other) != 0 {
+		t.Fatalf("another workspace listed holds=%+v err=%v", other, listErr)
+	}
+	if _, lookupErr := restarted.OperatorModelAPIUsageReservation(ctx, customer, releaseHold.ID); !errors.Is(lookupErr, ErrNotFound) {
+		t.Fatalf("another workspace read a hold: %v", lookupErr)
+	}
+
+	released, err := restarted.ResolveOperatorModelAPIUsageHold(ctx, operator, "billing-operator", releaseHold.ID, modelapirouting.HoldResolution{Action: modelapirouting.HoldActionRelease, Reason: "September test hold, no supplier charge"})
+	if err != nil || released.State != "released" || !strings.Contains(released.Resolution, "operator-release:September test hold") {
+		t.Fatalf("released=%+v err=%v", released, err)
+	}
+	if again, againErr := restarted.ResolveOperatorModelAPIUsageHold(ctx, operator, "billing-operator", releaseHold.ID, modelapirouting.HoldResolution{Action: modelapirouting.HoldActionRelease, Reason: "retry"}); againErr != nil || again.State != "released" {
+		t.Fatalf("repeated release=%+v err=%v", again, againErr)
+	}
+	if _, settleErr := restarted.ResolveOperatorModelAPIUsageHold(ctx, operator, "billing-operator", releaseHold.ID, modelapirouting.HoldResolution{Action: modelapirouting.HoldActionSettle, Reason: "x", InputTokens: &reconciledInput, OutputTokens: &reconciledOutput}); !errors.Is(settleErr, ErrConflict) {
+		t.Fatalf("settling a released hold: %v", settleErr)
+	}
+	operatorInput, operatorOutput := 100, 20
+	// A request that started minutes ago may still be running: refused.
+	if _, recentErr := restarted.ResolveOperatorModelAPIUsageHold(ctx, operator, "billing-operator", settleHold.ID, modelapirouting.HoldResolution{Action: modelapirouting.HoldActionSettle, Reason: "too early", InputTokens: &operatorInput, OutputTokens: &operatorOutput}); !errors.Is(recentErr, ErrConflict) || !strings.Contains(recentErr.Error(), "may still be running") {
+		t.Fatalf("resolving a hold inside the operator grace: %v", recentErr)
+	}
+	backdate(settleHold.ID, now.Add(-time.Hour), true)
+	settledHold, err := restarted.ResolveOperatorModelAPIUsageHold(ctx, operator, "billing-operator", settleHold.ID, modelapirouting.HoldResolution{Action: modelapirouting.HoldActionSettle, Reason: "supplier ledger line 9", InputTokens: &operatorInput, OutputTokens: &operatorOutput})
+	if err != nil || settledHold.State != "settled" || settledHold.ActualMicrousd <= 0 || settledHold.ActualMicrousd > maxRequest {
+		t.Fatalf("settled=%+v err=%v", settledHold, err)
+	}
+	if again, againErr := restarted.ResolveOperatorModelAPIUsageHold(ctx, operator, "billing-operator", settleHold.ID, modelapirouting.HoldResolution{Action: modelapirouting.HoldActionSettle, Reason: "retry", InputTokens: &operatorInput, OutputTokens: &operatorOutput}); againErr != nil || again.ActualMicrousd != settledHold.ActualMicrousd {
+		t.Fatalf("repeated settle=%+v err=%v (must not charge twice)", again, againErr)
+	}
+	if _, settleErr := restarted.ResolveOperatorModelAPIUsageHold(ctx, operator, "billing-operator", unsent.ID, modelapirouting.HoldResolution{Action: modelapirouting.HoldActionSettle, Reason: "x", InputTokens: &operatorInput, OutputTokens: &operatorOutput}); !errors.Is(settleErr, ErrConflict) {
+		t.Fatalf("settling a hold that never reached the supplier: %v", settleErr)
+	}
+	if _, otherErr := restarted.ResolveOperatorModelAPIUsageHold(ctx, customer, "billing-operator", expireHold.ID, modelapirouting.HoldResolution{Action: modelapirouting.HoldActionRelease, Reason: "x"}); !errors.Is(otherErr, ErrNotFound) {
+		t.Fatalf("another workspace resolved a hold: %v", otherErr)
+	}
+
+	// The reconciler expires the remaining old holds without evidence, and
+	// leaves the recent one alone.
+	expiring := reconcile.ModelAPIUsageReconciler{Store: restarted, Resolver: registry, Limit: 10, HoldExpiry: reconcile.DefaultModelAPIUsageHoldExpiry}
+	if err = expiring.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{expireHold.ID, unsent.ID} {
+		row, rowErr := restarted.ModelAPIUsageReservation(ctx, customer, id)
+		if rowErr != nil || row.State != "released" || !strings.Contains(row.Resolution, "hold expired after 2h0m0s") {
+			t.Fatalf("expired hold=%+v err=%v", row, rowErr)
+		}
+	}
+	if row, rowErr := restarted.ModelAPIUsageReservation(ctx, customer, recentHold.ID); rowErr != nil || row.State != "pending_reconciliation" {
+		t.Fatalf("recent hold=%+v err=%v", row, rowErr)
+	}
+	if remaining, listErr := restarted.OperatorModelAPIUsageHolds(ctx, operator, time.Now().Add(-time.Hour), 100); listErr != nil || len(remaining) != 0 {
+		t.Fatalf("remaining old holds=%+v err=%v", remaining, listErr)
+	}
+	holdsAfter, err := restarted.ManagedWallet(ctx, customer)
+	if err != nil || holdsAfter.ReservedMicrousd != maxRequest || holdsAfter.BalanceMicrousd != holdsBefore.BalanceMicrousd-settledHold.ActualMicrousd {
+		t.Fatalf("wallet before=%+v after=%+v settled=%d err=%v; only the recent hold may stay reserved", holdsBefore, holdsAfter, settledHold.ActualMicrousd, err)
 	}
 }

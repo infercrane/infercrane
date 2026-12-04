@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
@@ -190,11 +192,47 @@ func reserveManagedDeploymentTx(ctx context.Context, tx *tx, tenant, name, stamp
 	return reservation, nil
 }
 
+// OpenOperationError refuses a deletion because the deployment has an
+// unfinished operation the deletion does not cancel by itself: one of
+// another kind, or one a worker holds the lease of right now.
+type OpenOperationError struct {
+	ID, Kind, Status string
+	// Running reports that a worker holds the operation's lease, so it may
+	// be calling the provider at this moment.
+	Running bool
+}
+
+func (e *OpenOperationError) Error() string {
+	return fmt.Sprintf("%v: deployment already has an unresolved lifecycle operation %s (%s, %s)", ErrConflict, e.ID, e.Kind, e.Status)
+}
+
+func (e *OpenOperationError) Unwrap() error { return ErrConflict }
+
+// DeploymentDeletion is a submitted deletion and, when it cancelled one
+// first, the deployment's unfinished operation.
+type DeploymentDeletion struct {
+	Operation domain.Operation
+	Created   bool
+	Cancelled *domain.Operation
+}
+
 // SubmitDeploymentDelete atomically withdraws desired routing state and queues
 // provider cleanup. A failed enqueue rolls back the state change.
 func (s *Store) SubmitDeploymentDelete(ctx context.Context, tenant, name, deploymentID string, operation domain.Operation) (domain.Operation, bool, error) {
+	deletion, err := s.SubmitDeploymentDeleteCancelling(ctx, tenant, name, deploymentID, operation, nil)
+	return deletion.Operation, deletion.Created, err
+}
+
+// SubmitDeploymentDeleteCancelling is SubmitDeploymentDelete that first
+// cancels the deployment's unfinished operation when its kind is one of
+// cancelKinds and no worker holds its lease. The cancellation is recorded
+// as an operation cancel records one that no worker has to run, and the
+// queued deletion's cleanup then removes whatever the cancelled operation
+// created, in the same transaction. Any other unfinished operation refuses
+// the deletion with an *OpenOperationError and changes nothing.
+func (s *Store) SubmitDeploymentDeleteCancelling(ctx context.Context, tenant, name, deploymentID string, operation domain.Operation, cancelKinds []string) (DeploymentDeletion, error) {
 	if tenant == "" || name == "" || deploymentID == "" || operation.Kind == "" || operation.IdempotencyKey == "" {
-		return domain.Operation{}, false, errors.New("tenant, deployment identity, operation kind, and idempotency key are required")
+		return DeploymentDeletion{}, errors.New("tenant, deployment identity, operation kind, and idempotency key are required")
 	}
 	operation.TenantID, operation.ResourceType, operation.ResourceName = tenant, "deployment", name
 	if operation.RequestJSON == "" {
@@ -202,52 +240,185 @@ func (s *Store) SubmitDeploymentDelete(ctx context.Context, tenant, name, deploy
 	}
 	tx, err := s.beginTx(ctx)
 	if err != nil {
-		return domain.Operation{}, false, err
+		return DeploymentDeletion{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if existing, lookupErr := operationByKeyQuery(ctx, tx, tenant, operation.Kind, operation.IdempotencyKey); lookupErr == nil {
 		if !sameOperationIntent(existing, operation) {
-			return domain.Operation{}, false, fmt.Errorf("%w: idempotency key was already used for a different deletion intent", ErrConflict)
+			return DeploymentDeletion{}, fmt.Errorf("%w: idempotency key was already used for a different deletion intent", ErrConflict)
 		}
-		return existing, false, nil
+		return DeploymentDeletion{Operation: existing}, nil
 	} else if !errors.Is(lookupErr, ErrNotFound) {
-		return domain.Operation{}, false, lookupErr
+		return DeploymentDeletion{}, lookupErr
 	}
 	var currentID, desired string
 	if err = tx.QueryRowContext(ctx, `SELECT id,desired_state FROM deployments WHERE tenant_id=? AND name=? AND `+liveDeployment+` FOR UPDATE`, tenant, name).Scan(&currentID, &desired); errors.Is(err, sql.ErrNoRows) {
-		return domain.Operation{}, false, ErrNotFound
+		return DeploymentDeletion{}, ErrNotFound
 	} else if err != nil {
-		return domain.Operation{}, false, err
+		return DeploymentDeletion{}, err
 	}
 	if currentID != deploymentID {
-		return domain.Operation{}, false, fmt.Errorf("%w: deployment identity changed", ErrConflict)
+		return DeploymentDeletion{}, fmt.Errorf("%w: deployment identity changed", ErrConflict)
 	}
 	if desired == "deleted" {
-		return domain.Operation{}, false, fmt.Errorf("%w: deployment deletion is already in progress", ErrConflict)
+		return DeploymentDeletion{}, fmt.Errorf("%w: deployment deletion is already in progress", ErrConflict)
+	}
+	// A migration that would roll back to this deployment needs it serving.
+	if endpoint, guardErr := migrationRollbackEndpoint(ctx, tx, tenant, deploymentID); guardErr != nil {
+		return DeploymentDeletion{}, guardErr
+	} else if endpoint != "" {
+		return DeploymentDeletion{}, &MigrationRollbackTargetError{Deployment: name, Endpoint: endpoint}
+	}
+	cancelled, err := cancelOpenDeploymentOperationTx(ctx, s, tx, tenant, name, cancelKinds)
+	if err != nil {
+		return DeploymentDeletion{}, err
 	}
 	stamp := now()
 	if _, err = tx.ExecContext(ctx, `UPDATE deployments SET desired_state='deleted',observed_state='deleting',updated_at=? WHERE id=?`, stamp, deploymentID); err != nil {
-		return domain.Operation{}, false, err
+		return DeploymentDeletion{}, err
 	}
+	if operation, err = insertDeploymentDeleteTx(ctx, tx, operation, stamp); err != nil {
+		return DeploymentDeletion{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return DeploymentDeletion{}, err
+	}
+	return DeploymentDeletion{Operation: operation, Created: true, Cancelled: cancelled}, nil
+}
+
+func insertDeploymentDeleteTx(ctx context.Context, tx *tx, operation domain.Operation, stamp string) (domain.Operation, error) {
+	var err error
 	operation.ID, err = newID()
 	if err != nil {
-		return domain.Operation{}, false, err
+		return domain.Operation{}, err
 	}
 	operation.Status = "pending"
 	if operation.MaxAttempts == 0 {
 		operation.MaxAttempts = 120
 	}
 	operation.CreatedAt, operation.UpdatedAt = parseTime(stamp), parseTime(stamp)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO operations(id,tenant_id,kind,resource_type,resource_name,idempotency_key,status,progress,message,request_json,result_json,attempt,max_attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?::jsonb,'{}'::jsonb,?,?,NOW(),NOW(),NOW())`, operation.ID, tenant, operation.Kind, operation.ResourceType, operation.ResourceName, operation.IdempotencyKey, operation.Status, 0, "queued", operation.RequestJSON, 0, operation.MaxAttempts); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO operations(id,tenant_id,kind,resource_type,resource_name,idempotency_key,status,progress,message,request_json,result_json,attempt,max_attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?::jsonb,'{}'::jsonb,?,?,NOW(),NOW(),NOW())`, operation.ID, operation.TenantID, operation.Kind, operation.ResourceType, operation.ResourceName, operation.IdempotencyKey, operation.Status, 0, "queued", operation.RequestJSON, 0, operation.MaxAttempts); err != nil {
 		if isUniqueViolation(err) {
-			return domain.Operation{}, false, fmt.Errorf("%w: deployment already has an unresolved lifecycle operation", ErrConflict)
+			return domain.Operation{}, fmt.Errorf("%w: deployment already has an unresolved lifecycle operation", ErrConflict)
 		}
-		return domain.Operation{}, false, err
+		return domain.Operation{}, err
+	}
+	return operation, nil
+}
+
+// StalledDeploymentDelete is a deployment whose deletion was accepted but
+// whose cleanup ended without removing it: routing was already withdrawn, no
+// operation is unresolved, and the newest delete operation failed or was
+// cancelled. Kind is that delete's operation kind.
+type StalledDeploymentDelete struct {
+	DeploymentID, Kind string
+}
+
+// StalledDeploymentDeleteForTenant finds a deployment by name whose delete
+// stalled. deleteKinds names the operation kinds that delete a deployment.
+func (s *Store) StalledDeploymentDeleteForTenant(ctx context.Context, tenant, name string, deleteKinds []string) (StalledDeploymentDelete, error) {
+	if tenant == "" || name == "" || len(deleteKinds) == 0 {
+		return StalledDeploymentDelete{}, errors.New("tenant, deployment name, and delete kinds are required")
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(deleteKinds)), ",")
+	args := []any{tenant, name}
+	for _, kind := range deleteKinds {
+		args = append(args, kind)
+	}
+	var out StalledDeploymentDelete
+	err := s.QueryRowContext(ctx, `SELECT d.id,o.kind FROM deployments d
+JOIN LATERAL (SELECT kind,status FROM operations WHERE tenant_id=d.tenant_id AND resource_type='deployment' AND resource_name=d.name ORDER BY created_at DESC,id DESC LIMIT 1) o ON TRUE
+WHERE d.tenant_id=? AND d.name=? AND d.desired_state='deleted' AND d.observed_state<>'deleted' AND o.status IN ('failed','cancelled') AND o.kind IN (`+placeholders+`)`, args...).Scan(&out.DeploymentID, &out.Kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, fmt.Errorf("%w: deployment %s has no stalled deletion", ErrNotFound, name)
+	}
+	return out, err
+}
+
+// ResubmitDeploymentDelete queues a new delete for a deployment whose earlier
+// delete stalled. Routing is already withdrawn, so only the cleanup is queued.
+// An operation reusing the idempotency key with the same intent is returned
+// unchanged.
+func (s *Store) ResubmitDeploymentDelete(ctx context.Context, tenant, name, deploymentID string, operation domain.Operation) (DeploymentDeletion, error) {
+	if tenant == "" || name == "" || deploymentID == "" || operation.Kind == "" || operation.IdempotencyKey == "" {
+		return DeploymentDeletion{}, errors.New("tenant, deployment identity, operation kind, and idempotency key are required")
+	}
+	operation.TenantID, operation.ResourceType, operation.ResourceName = tenant, "deployment", name
+	if operation.RequestJSON == "" {
+		operation.RequestJSON = "{}"
+	}
+	tx, err := s.beginTx(ctx)
+	if err != nil {
+		return DeploymentDeletion{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if existing, lookupErr := operationByKeyQuery(ctx, tx, tenant, operation.Kind, operation.IdempotencyKey); lookupErr == nil {
+		if !sameOperationIntent(existing, operation) {
+			return DeploymentDeletion{}, fmt.Errorf("%w: idempotency key was already used for a different deletion intent", ErrConflict)
+		}
+		return DeploymentDeletion{Operation: existing}, nil
+	} else if !errors.Is(lookupErr, ErrNotFound) {
+		return DeploymentDeletion{}, lookupErr
+	}
+	var desired, observed string
+	if err = tx.QueryRowContext(ctx, `SELECT desired_state,observed_state FROM deployments WHERE tenant_id=? AND name=? AND id=? FOR UPDATE`, tenant, name, deploymentID).Scan(&desired, &observed); errors.Is(err, sql.ErrNoRows) {
+		return DeploymentDeletion{}, ErrNotFound
+	} else if err != nil {
+		return DeploymentDeletion{}, err
+	}
+	if desired != "deleted" || observed == "deleted" {
+		return DeploymentDeletion{}, fmt.Errorf("%w: deployment deletion is not stalled", ErrConflict)
+	}
+	if operation, err = insertDeploymentDeleteTx(ctx, tx, operation, now()); err != nil {
+		return DeploymentDeletion{}, err
 	}
 	if err = tx.Commit(); err != nil {
-		return domain.Operation{}, false, err
+		return DeploymentDeletion{}, err
 	}
-	return operation, true, nil
+	return DeploymentDeletion{Operation: operation, Created: true}, nil
+}
+
+// cancelOpenDeploymentOperationTx finds the deployment's unfinished
+// operation under the deployment row lock. It cancels one of cancelKinds
+// that no worker holds, and refuses any other. A deployment has at most one
+// (one_unresolved_deployment_operation).
+func cancelOpenDeploymentOperationTx(ctx context.Context, s *Store, tx *tx, tenant, name string, cancelKinds []string) (*domain.Operation, error) {
+	var id, kind, status string
+	var leased bool
+	err := tx.QueryRowContext(ctx, `SELECT id,kind,status,COALESCE(lease_expires_at>NOW(),FALSE) FROM operations WHERE tenant_id=? AND resource_type='deployment' AND resource_name=? AND status IN ('pending','leased','running','waiting','cancelling') FOR UPDATE`, tenant, name).Scan(&id, &kind, &status, &leased)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if refused := refuseOpenOperation(id, kind, status, leased, cancelKinds); refused != nil {
+		return nil, refused
+	}
+	message := "cancelled by deployment delete"
+	if status == "pending" {
+		message = "cancelled before execution"
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE operations SET cancel_requested=TRUE,status='cancelled',message=?,error_code=NULL,retryable=FALSE,waiting_reason=NULL,next_attempt_at=NULL,lease_owner=NULL,lease_expires_at=NULL,completed_at=NOW(),updated_at=NOW() WHERE id=?`, message, id); err != nil {
+		return nil, err
+	}
+	cancelled, err := s.scanOperation(tx.QueryRowContext(ctx, `SELECT `+operationColumns+` FROM operations WHERE id=?`, id))
+	if err != nil {
+		return nil, err
+	}
+	return &cancelled, nil
+}
+
+// refuseOpenOperation decides whether a deletion may cancel an unfinished
+// operation. It may when the kind is one of cancelKinds and no worker runs
+// it: a pending or waiting operation holds no lease, and an expired lease is
+// one any worker may claim. leased reports an unexpired lease.
+func refuseOpenOperation(id, kind, status string, leased bool, cancelKinds []string) *OpenOperationError {
+	running := leased && status != "pending" && status != "waiting"
+	if running || !slices.Contains(cancelKinds, kind) {
+		return &OpenOperationError{ID: id, Kind: kind, Status: status, Running: running}
+	}
+	return nil
 }
 
 func sameDeploymentSubmission(existing, requested domain.Deployment) bool {

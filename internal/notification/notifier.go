@@ -38,12 +38,15 @@ type NotifierStore interface {
 // the queued deliveries. Every replica may run it: queuing is idempotent per
 // destination and event, and a send holds a lease on its delivery.
 type Notifier struct {
-	Service  Service
-	Store    NotifierStore
-	Reports  optimizationreport.Store
-	Interval time.Duration
-	Logger   *slog.Logger
-	Now      func() time.Time
+	Service Service
+	Store   NotifierStore
+	Reports optimizationreport.Store
+	// ReportOptions are the control plane's facts the campaign report reads:
+	// on InferCrane Cloud a message never states InferCrane's rate.
+	ReportOptions optimizationreport.Options
+	Interval      time.Duration
+	Logger        *slog.Logger
+	Now           func() time.Time
 }
 
 // RetryDelay is the wait after the given failed attempt: 30 seconds, then
@@ -141,7 +144,7 @@ func (n Notifier) queueTenant(ctx context.Context, tenant string) (int, error) {
 	evalSetMissing := map[string]bool{}
 	for _, campaign := range campaigns {
 		var outcome *Outcome
-		reportRead := false
+		reportRead, reportReady := false, true
 		wait := QualityWait(campaign, n.evalSetMissing(ctx, tenant, campaign, evalSetMissing))
 		for _, notice := range CampaignNotices(campaign, byCampaign[campaign.ID], now, wait) {
 			if notice.OccurredAt.Before(since) {
@@ -152,9 +155,16 @@ func (n Notifier) queueTenant(ctx context.Context, tenant string) (int, error) {
 				if !wants(subscription, notice.Type) || notice.OccurredAt.Before(subscription.CreatedAt) || queuedKeys[subscription.ID+"/"+notice.ID] {
 					continue
 				}
-				if needsReport(notice.Type) && !reportRead {
-					reportRead = true
-					outcome = n.outcome(ctx, tenant, campaign.ID)
+				if needsReport(notice.Type) {
+					if !reportRead {
+						reportRead = true
+						outcome, reportReady = n.outcome(ctx, tenant, campaign.ID)
+					}
+					if !reportReady {
+						// Not queued: a later pass inside the lookback reads the
+						// report again.
+						continue
+					}
 				}
 				encoded, ok := bodies[subscription.Destination]
 				if !ok {
@@ -183,18 +193,24 @@ func (n Notifier) queueTenant(ctx context.Context, tenant string) (int, error) {
 }
 
 // outcome reads the decision from the outcome report. An unreadable report
-// leaves the outcome unknown; the event is still sent.
-func (n Notifier) outcome(ctx context.Context, tenant, campaignID string) *Outcome {
+// leaves the outcome unknown; the event is still sent. A report whose
+// migration verdicts could not be read is not ready: ready is false, nothing
+// is sent, and a later pass reads it again.
+func (n Notifier) outcome(ctx context.Context, tenant, campaignID string) (outcome *Outcome, ready bool) {
 	if n.Reports == nil {
-		return nil
+		return nil, true
 	}
-	report, err := optimizationreport.Load(ctx, n.Reports, tenant, campaignID)
+	report, err := optimizationreport.Load(ctx, n.Reports, tenant, campaignID, n.ReportOptions)
 	if err != nil {
 		n.logger().Warn("notification outcome report unavailable", "campaign_id", campaignID, "error", err)
-		return nil
+		return nil, true
 	}
-	outcome := OutcomeFromReport(report)
-	return &outcome
+	if report.VerdictsUnread() {
+		n.logger().Warn("notification outcome waits: the run's migration verdicts could not be read", "campaign_id", campaignID)
+		return nil, false
+	}
+	decided := OutcomeFromReport(report)
+	return &decided, true
 }
 
 // Send sends every due delivery once. It returns how many it attempted.

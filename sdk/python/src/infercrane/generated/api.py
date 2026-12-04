@@ -163,6 +163,14 @@ class ControlAPI:
         request_path = "/admin/model-api/entitlements"
         return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
 
+    def list_model_a_p_i_usage_holds(self) -> dict[str, Any]:
+        request_path = "/admin/model-api/usage-reservations"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def resolve_model_a_p_i_usage_hold(self, id: str, *, body: dict[str, Any]) -> dict[str, Any]:
+        request_path = f"/admin/model-api/usage-reservations/{quote(id, safe='')}/resolution"
+        return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
+
     def record_model_a_p_i_usage_reconciliation_evidence(self, id: str, *, body: dict[str, Any]) -> dict[str, Any]:
         request_path = f"/admin/model-api/usage-reservations/{quote(id, safe='')}/evidence"
         return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
@@ -186,6 +194,14 @@ class ControlAPI:
     def create_compute_connection(self, *, body: dict[str, Any]) -> dict[str, Any]:
         request_path = "/compute/connections"
         return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
+
+    def get_a_w_s_connection_setup(self) -> dict[str, Any]:
+        request_path = "/compute/connections/aws-setup"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def verify_compute_connection(self, id: str) -> dict[str, Any]:
+        request_path = f"/compute/connections/{quote(id, safe='')}/verify"
+        return cast(dict[str, Any], self._transport.request("POST", request_path))
 
     def delete_compute_connection(self, id: str) -> None:
         request_path = f"/compute/connections/{quote(id, safe='')}"
@@ -317,6 +333,10 @@ class ControlAPI:
 
     def get_endpoint_monitoring(self, name: str) -> dict[str, Any]:
         request_path = f"/endpoints/{quote(name, safe='')}/monitoring"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def get_workspace_result_metrics(self) -> dict[str, Any]:
+        request_path = "/metrics"
         return cast(dict[str, Any], self._transport.request("GET", request_path))
 
     def get_endpoint_g_p_u_profile(self, name: str) -> dict[str, Any]:
@@ -503,6 +523,22 @@ class ControlAPI:
         request_path = f"/quality/eval-sets/{quote(digest, safe='')}"
         return cast(dict[str, Any], self._transport.request("GET", request_path))
 
+    def register_dataset(self, *, body: dict[str, Any]) -> dict[str, Any]:
+        request_path = "/datasets"
+        return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
+
+    def list_datasets(self) -> dict[str, Any]:
+        request_path = "/datasets"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def get_dataset(self, digest: str) -> dict[str, Any]:
+        request_path = f"/datasets/{quote(digest, safe='')}"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def delete_dataset(self, digest: str) -> None:
+        request_path = f"/datasets/{quote(digest, safe='')}"
+        return cast(None, self._transport.request("DELETE", request_path))
+
     def delete_quality_eval_set(self, digest: str) -> None:
         request_path = f"/quality/eval-sets/{quote(digest, safe='')}"
         return cast(None, self._transport.request("DELETE", request_path))
@@ -610,6 +646,34 @@ class ControlAPI:
     def list_migration_verdicts(self, id: str) -> ObjectList:
         request_path = f"/optimization/campaigns/{quote(id, safe='')}/migration-verdicts"
         return cast(ObjectList, self._transport.request("GET", request_path))
+
+    def get_proof_report(self) -> dict[str, Any]:
+        request_path = "/optimization/proof-report"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def get_change_report(self) -> dict[str, Any]:
+        request_path = "/changes"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def get_optimization_band_study(self) -> dict[str, Any]:
+        request_path = "/optimization/band-study"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def list_result_records(self) -> dict[str, Any]:
+        request_path = "/optimization/results"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def import_result_records(self, *, body: dict[str, Any]) -> dict[str, Any]:
+        request_path = "/optimization/results"
+        return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
+
+    def rank_result_setups(self, *, body: dict[str, Any]) -> dict[str, Any]:
+        request_path = "/optimization/results/rank"
+        return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
+
+    def get_result_record(self, id: str) -> dict[str, Any]:
+        request_path = f"/optimization/results/{quote(id, safe='')}"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
 
     def get_optimization_campaign_report(self, id: str) -> dict[str, Any]:
         request_path = f"/optimization/campaigns/{quote(id, safe='')}/report"
@@ -926,6 +990,18 @@ class ControlAPI:
     def process_stripe_billing_webhook(self, *, body: dict[str, Any]) -> dict[str, Any]:
         request_path = "/billing/webhooks/stripe"
         return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
+
+    def list_workspace_suspensions(self) -> dict[str, Any]:
+        request_path = "/admin/workspaces/suspensions"
+        return cast(dict[str, Any], self._transport.request("GET", request_path))
+
+    def suspend_workspace(self, id: str, *, body: dict[str, Any]) -> dict[str, Any]:
+        request_path = f"/admin/workspaces/{quote(id, safe='')}/suspension"
+        return cast(dict[str, Any], self._transport.request("POST", request_path, body=body))
+
+    def lift_workspace_suspension(self, id: str, *, body: dict[str, Any]) -> dict[str, Any]:
+        request_path = f"/admin/workspaces/{quote(id, safe='')}/suspension"
+        return cast(dict[str, Any], self._transport.request("DELETE", request_path, body=body))
 
     def credit_managed_wallet(self, *, body: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
         request_path = "/admin/billing/credits"

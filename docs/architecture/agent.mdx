@@ -42,6 +42,7 @@ customer machine                                    InferCrane control plane
 | Report NVIDIA GPUs (`nvidia-smi`, which reads NVML), Apple Silicon, and AMD GPUs with unknowns named | Implemented; Apple and AMD telemetry is not collected |
 | Serve an agent-managed endpoint inside the customer's cloud with InferCrane API keys, routes, admission, and request quota ([data plane](#the-agent-as-the-data-plane)) | Implemented |
 | Run a candidate setup in the customer's Kubernetes namespace, measure it against the current setup with AIPerf, and run the answer check there ([candidate runs](#candidate-runs)) | Implemented for Kubernetes |
+| Measure every setup of an optimization run on its endpoint, so the hosted control plane ranks, confirms, and guards them by its own rules ([optimization runs on an agent's endpoint](#optimization-runs-on-an-agent%E2%80%99s-endpoint)) | Implemented for Kubernetes, with the winner's guarded rollout on an agent-managed endpoint |
 | Install in Kubernetes with a Helm chart (`deploy/helm/infercrane-agent`) | Implemented |
 | Run candidates by restarting an engine the agent launched on one machine (`--launch`) | Designed below; not implemented |
 
@@ -71,6 +72,26 @@ A server is identified by its host and port. If the server at that address now s
 model, its health, metrics, and traffic are refused for the old endpoint, which is marked unhealthy
 with the reason, instead of landing on the wrong endpoint. If an agent's endpoint is deleted, the
 running agent registers the server again on its next pass.
+
+The agent's health probe is `GET /v1/models`, every 30 seconds. A server whose probe fails is
+reported unhealthy with the reason in its health detail, and is registered only once the probe
+passes. The agent logs one `unhealthy` line when the probe starts failing or fails for another
+reason, and one `healthy` line when it passes again, not one per pass. The line names the server
+key, the probe path, and an HTTP status (`HTTP 401`) or an error class (`timeout`,
+`connection refused`, `DNS lookup failed`, `TLS certificate not trusted`, `TLS handshake failed`,
+`closed without an HTTP reply`, `not an HTTP reply`, `not a model list`,
+`invalid Authorization header`), never a header or token. A token that ends in a newline is not a
+valid header value, so the agent sends nothing and says `invalid Authorization header`.
+
+The default ports follow the same rules, with one difference: most of them are empty. A port where
+nothing listens, or whose server has no `GET /v1/models`, is not a server, and the agent says nothing
+about it. A port where something accepts the connection but fails the probe is reported unhealthy
+and logged like a named server. Examples are a server that serves HTTPS, which closes a plain HTTP
+request without a reply, or one that answers with something other than HTTP or a model list. The
+agent probes default ports over plain HTTP, so name an HTTPS server with
+`--server https://127.0.0.1:PORT`. When a server found on a default port goes away, the agent logs
+one `unhealthy` line saying it stopped answering. A registered server stays on its endpoint as
+unhealthy; an unregistered one is no longer reported until a server answers on that port again.
 
 ### The agent key
 
@@ -134,7 +155,7 @@ no long-lived connection that a proxy or load balancer has to keep open.
 | `GET /api/v1/agent/data-plane?generation=` | With `--serve`: at start and every poll interval | The generation the agent holds; the answer is the snapshot, or `unchanged` with a new validity window |
 | `POST /api/v1/agent/quota-leases` | With `--serve`, when the workspace has a request quota and the agent's lease runs low | The current minute and a request count (at most 1,000) |
 | `GET /api/v1/agent/commands?wait=25s` | With `--executor`: a long poll, held at most 25 s | Nothing |
-| `POST /api/v1/agent/commands/{id}` | Progress every phase and every 2 minutes, then the result | State, phase, failure code, and the [candidate-run result](#what-leaves-your-cloud) |
+| `POST /api/v1/agent/commands/{id}` | Progress every phase and every 2 minutes, then the result | State, phase, failure code, and the [candidate-run or window result](#what-leaves-your-cloud) |
 
 - Bodies are gzip-compressed JSON, at most 8 MiB after decompression. Unknown fields are ignored
   so a newer agent can add fields within one protocol version (`infercrane.agent/v1`).
@@ -157,7 +178,11 @@ Polling was chosen over a stream because it works through every corporate proxy,
 sessions across control-plane replicas, and survives restarts on either side. Each sync is
 stateless on the control plane (see the next section), so any replica can answer it. The command
 long poll holds one outbound request open for at most 25 seconds; a replica checks for new commands
-every 2 seconds and answers at once when a command is queued through it.
+every 2 seconds and answers at once when a command is queued through it. A command it hands out is
+leased for 10 minutes, and each progress report renews the lease. If the agent goes away before
+the answer is written, or the answer cannot be written, the commands are handed back at once: the
+next poll takes them, and the lost attempt is not counted. An answer that reached the connection
+and was lost after that waits out its lease.
 
 ### Relayed metrics are treated like scraped metrics
 
@@ -182,8 +207,10 @@ the gateway instead of the server. Every request and response passes through unc
 the application's own `Authorization` header; the agent never adds the server key it holds. For
 `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, and `/v1/responses`, the gateway reads
 the model name, the streaming flag, and token usage on the machine, and records only the shape listed
-above. Give it a loopback address; any other address exposes the gateway, and the server behind it,
-to the network.
+above. A response that breaks off is still recorded: as `client_cancelled` when the application
+disconnected, as `upstream_disconnect` when the server stopped answering. Its token counts stay
+unknown unless the usage arrived before the break. Give it a loopback address; any other address
+exposes the gateway, and the server behind it, to the network.
 
 ## Upgrade and revocation
 
@@ -260,7 +287,7 @@ about other agents or other endpoints:
 | `credentials` | SHA-256 digests of the workspace's live, non-agent API keys that may call at least one of those endpoints, with role, scopes, endpoint restrictions, and expiry. Keys restricted to other endpoints, agent keys, disabled and expired keys are left out. No key itself is ever sent; digests are what the control plane stores |
 | `admission` | The admission policy of each of those endpoints (concurrency, queue depth and timeout, request timeout, request and output limits, priorities, retry budget) |
 | `request_quota` | The workspace's hard request rate, when it has one |
-| `generation`, `valid_until` | A digest of the content, and how long the agent may serve on it (15 minutes) |
+| `generation`, `valid_until` | A digest of the content, and how long the agent may serve on it (15 minutes; a self-hosted control plane sets `INFERCRANE_AGENT_DATA_PLANE_VALIDITY`, 1m to 24h) |
 
 A route names a server by the agent's server key, never by address. The agent resolves the key to
 an address it detected itself, and routes only to servers it registered and currently sees as
@@ -279,9 +306,25 @@ leaves the machine.
   through the same durable minute-window allocator. The agent leases at most 1,000 requests at a
   time (`POST /api/v1/agent/quota-leases`). If it cannot get a lease, requests get HTTP 429; they
   are never let through unmetered.
-- **Staleness.** The agent refreshes the snapshot every poll interval. If it cannot refresh for 15
-  minutes it stops serving (HTTP 503, `data_plane_stale`), because a revoked key could otherwise
-  keep working. Revoking the agent stops it at its next poll.
+- **Staleness.** The agent refreshes the snapshot every poll interval. A snapshot is valid for 15
+  minutes. Past that, the agent serves only inside its offline grace (below, 24 hours by default),
+  and then stops serving (HTTP 503, `data_plane_stale`), because a revoked key could otherwise keep
+  working. Revoking the agent stops it at its next poll.
+- **Offline grace.** During a control-plane outage the agent keeps serving your own server for up
+  to 24 hours past the snapshot's validity (`--offline-grace`, `INFERCRANE_AGENT_OFFLINE_GRACE`,
+  Helm `agent.offlineGrace`; default 24 hours with `--serve`, at most 24 hours). A key revoked
+  during the outage keeps working until the agent reconnects or the grace ends; revocations apply
+  when it reconnects. Each key's own expiry still applies, and an unknown key is refused. Only the
+  endpoints' own servers are routed: a server a rollout started is dropped until the control plane
+  is reached again, a test setup is never served, and no new rollout, candidate, or change arrives
+  meanwhile. To fail closed instead, set it to `0s` (Helm `--set agent.offlineGrace=0s`): the agent
+  then refuses requests (HTTP 503) once the snapshot's 15 minutes run out. A value that is not a
+  duration stops the agent at start rather than being read as the default. A workspace with a hard
+  request quota needs leases from the control plane, so its requests get HTTP 429 during an
+  outage, never a free pass.
+  The last snapshot is kept in the agent's state directory (`--state-dir`, mode 0600, API key
+  digests only, never a key), so an agent restarted during an outage serves inside the grace; the
+  Helm chart keeps it in the pod's own volume, which survives a container restart, not a reschedule.
 - **Records.** Each request becomes a request shape with `source: data-plane` and the binding it
   was routed to; the control plane stores it as a request record with compute mode
   `agent-data-plane`. Monitoring, readiness, replay capture, and optimization read these records as
@@ -302,7 +345,8 @@ A candidate run names the endpoint whose server is the current setup, the candid
 image (pinned by digest), argv and extra engine arguments, accelerator and count, the AIPerf load
 (requests, concurrency, input and output tokens, streaming), the eval set for the answer check, and
 a timeout. It can never carry a shell: an entry point that is a shell or an interpreter is refused,
-and arguments with substitutions are refused.
+and arguments with substitutions are refused. It has no place for a serving graph: an agent starts
+plain servers only, one engine container from that image, with those arguments, on those GPUs.
 
 The agent then, in its own namespace:
 
@@ -310,8 +354,11 @@ The agent then, in its own namespace:
    `executor.allowedImages`) and the accelerator against `--allow-accelerator`, before applying
    anything;
 2. starts the candidate with the same namespaced Kubernetes provider the control plane uses
-   (`provision.Kubernetes`: one Deployment and one Service, server-side apply, no cluster-scoped
-   permission) and waits for it to be ready;
+   (`provision.Kubernetes`: one Deployment, one Service and one engine NetworkPolicy, server-side
+   apply, no cluster-scoped permission) and waits for it to be ready. The candidate requires the
+   worker key like every engine; a candidate whose command starts SGLang gets it through the same
+   configuration-file launcher as a deployment. Tainted GPU nodes need the operator's tolerations
+   (`--tolerations`, Helm `executor.tolerations`; see [Tainted GPU nodes](#tainted-gpu-nodes));
 3. measures the current setup, the candidate, and the current setup again with AIPerf, so the
    result carries a same-setup noise figure;
 4. runs the answer check on both: the built-in public suite (`default`), or an eval set the
@@ -319,14 +366,134 @@ The agent then, in its own namespace:
    answer stay in the cluster; only per-prompt agreement scores and digests are sent;
 5. deletes the candidate, also when the run fails or is cancelled.
 
+Only the sources in `--engine-ingress` may reach a candidate pod, on its engine port. The agent
+reads `INFERCRANE_KUBERNETES_ENGINE_INGRESS` when the flag is not set, and refuses to start the
+executor without one of them. Name the agent's own pods, which run the measurements and the answer
+check (the Helm chart does this by default), or `none` to apply no policy. The syntax is the
+control plane's, described in
+[who can reach engine pods](/integrations/kubernetes#who-can-reach-engine-pods), and so are its
+limits: the network plugin must enforce `NetworkPolicy`.
+
 Runs on one agent go one at a time, so two candidates never compete for the same accelerators.
 `GET /api/v1/agents/{id}/candidate-runs/{run}` shows the state, the current phase, and the result;
 `DELETE` cancels it, and the agent removes the candidate on its next report. A run whose agent
-stops reporting is handed out again (at most three times), and a run past its deadline expires.
+stops reporting is handed out again when its 10-minute lease ends (at most three times), and a run
+past its deadline expires. A run whose long-poll answer never reached the agent is handed out again
+at once, without counting the attempt.
 
-Candidate runs are separate from optimization runs today: their results are stored with the run,
-not ranked against other candidates or promoted. Feeding them into ranking, Release Guard, and
-promotion is the next step.
+A candidate run on its own is stored with the run, not ranked against other candidates. An
+optimization run on the agent's endpoint ranks them: see the next section.
+
+### Optimization runs on an agent's endpoint
+
+An optimization run that names an endpoint an agent serves (`POST /api/v1/optimization/campaigns`
+with `"intent": "evolve_endpoint", "target_endpoint": "support-bot"`) is measured by that agent in
+the customer's cluster and judged by the control plane, with the same code it uses for a run it
+measures itself:
+
+1. **Measured windows.** For each setup the control plane queues a `measure_window` command. The
+   agent starts the setup (as for a candidate run), warms both servers, and runs the endpoint's own
+   server and the setup in turn, control, setup, control, ... control, four setup runs each between
+   two control runs, every AIPerf invocation with its own seed. It then asks both the answer check
+   and deletes the setup. Every window runs the answer check, the window on a new server too. The
+   endpoint's own server is the run's control and is never restarted.
+2. **The judge.** The control plane writes the window's runs into the run's measurement checkpoint
+   and applies the campaign judge: the control-drift check, the paired comparison with the 0.75%
+   machine allowance in every interval, and the confirmation rule. A setup that gains on the
+   objective is started again on a new server, the endpoint's server kept because it serves
+   production, and a second window must show the gain before it counts. The new server is a fresh
+   machine only when the agent shows it ran on another node: it reads where the pods run (read-only)
+   and names each node by a digest keyed with its local hashing key. On the same node, or on one it
+   could not name (a server outside its namespace, for example), the gain's fresh-machine evidence
+   stays unknown and the claim reads "not shown": a fresh-machine confirmation needs a second GPU
+   node. Which GPU a pod holds is not readable without exec or node access, so it stays unknown.
+3. **Answers.** The agent sends each item's score on both sides (right or wrong on a task set,
+   agreement otherwise), the eval set's identity, and a digest that commits to the answers. The
+   control plane applies the same rules as its own check: a setup that changes answers (other
+   weights or precision, or a technique that declares it) must show them held within 1 point, and
+   unknown never qualifies. The evidence is signed and labelled InferCrane-run. The agent cannot
+   read the endpoint's own engine flags, so its operator declares them (`declared_setup` beside
+   `diagnosis_endpoint` on `POST /api/v1/optimization/proposals`); the plan and the run's copy start
+   from that. An [upgrade Proof](/features/upgrade-proof) carries the declaration in its own proposal
+   (`input.starting_setup` naming the endpoint): the control plane checks it when the run is created,
+   as it checks one it records, and only for a run on that endpoint (`invalid_declared_setup`
+   otherwise). A model change in an upgrade Proof must answer a task set of at least 100 items:
+   answers from any other kind of eval set leave it inconclusive
+   (`quality_model_change_needs_task_set`), and so do answers on fewer items
+   (`quality_model_change_task_set_too_small`). A setup declared without a diagnosis is accepted
+   only in an upgrade Proof. Until a setup is declared, whether a setup changes answers is not known, so every setup
+   must show its answers held within 1 point, and no divergence is read. A setup measured again on a
+   new server is judged on that server's answers, pooled with its first server's on a task set when
+   it must show its answers held, exactly as the control plane pools a run it measures itself
+   ([task sets](/features/semantic-quality#task-sets)). The endpoint's own server is kept, so it answers once per
+   pair and `task_servers` counts pairs. The checkpoint keeps the first window's per-item scores in
+   `confirmation.first_answers`; if the agent could not compare them,
+   `confirmation.first_answers_skipped` says why and the new server's answers decide alone. Answers
+   the agent could not compare in the window on the new server leave the setup unknown.
+4. **Ranking and Release Guard.** Rows are stored under each setup's identity (the digest of the
+   exact spec the agent started, or the endpoint's own server), so the ranker reads them unchanged.
+   The ranker compares setups measured under the same load; which agent commands measured a setup,
+   on which nodes, and whether it ran on another node are provenance and do not change that, as
+   which revision ran does not. Release Guard compares the winner's runs with the control runs that
+   bracketed them. A setup an agent started has no deployment revision or serving plan, so its
+   decision is stored in `agent_release_guard_evaluations` (setups, measurement, decision, reasons,
+   metrics, policy), and the candidate names that row as its Release Guard evidence, as a run the
+   control plane measures names its own. The row is stored only for the candidate's own setup and
+   measurement, once. A decision the store refuses for good (another decision already stored on
+   that measurement, or a row naming another setup or measurement) fails the setup once with
+   `optimization_release_guard_record_refused`; a store that cannot be reached is tried again
+   (`optimization_release_guard_record_failed`).
+
+The eval set is the built-in suite or one the operator keeps beside the agent (Helm
+`executor.evalSets`); a run names the latter by the digest of its bytes (`quality_eval_set`), which
+is all the control plane knows of it. A run the agent cannot measure is refused when it is created
+(`invalid_agent_run`): customer-signed evidence, a replayed trace (the agent measures the synthetic
+profile for now), and setups with environment variables, tuned kernel files, LoRA adapters, or a
+private model's credential. An old agent refuses `measure_window` (`unsupported_command`).
+
+An agent starts every setup as a plain server, so a setup that is not one is refused, never started
+as something else. Started as a plain server, it would be measured and labelled as a setup it is
+not. This covers a setup with a serving graph, such as an NVIDIA Dynamo graph, and a setup on a
+provider adapter that serves through software beside its cloud, which the adapter's profile names
+as its prerequisite. The data decide, not the adapter's name. A setup on an adapter the control
+plane has no profile for is refused too, because nothing says what it starts.
+
+- **When the run is created**, it is refused (`invalid_agent_run`). The reason names the setup, for
+  example `setup 3f2a…: an agent starts plain servers only; this setup needs a serving graph on
+  NVIDIA Dynamo`.
+- **In a run stored before this check**, the setup fails before its next window, so no GPU
+  starts. Its failure code is `agent_setup_not_plain_server`, and reports and `optimize watch` say
+  why in words. A winner measured that way is never rolled out.
+- **When the run is planned**, the proposal leaves such setups out if the endpoint's setup was
+  declared (`declared_setup`), with a warning that names them. Without a declaration the planner
+  cannot tell the endpoint is an agent's, so the refusal at creation is what stops them.
+
+### The winner's guarded rollout
+
+Activating the winner (`POST /api/v1/optimization/campaigns/{id}/activate`) rolls it out on the
+endpoint, when the agent serves its traffic (`agent-managed`):
+
+1. The agent starts the setup as a server it owns and keeps (`start_server`), with the same
+   allowlists, NetworkPolicy, and worker key as a measured setup, and registers it on the endpoint
+   as a second agent-managed binding.
+2. On the run's Release Guard PASS the endpoint's serving plan routes to the new server first, the
+   customer's own server as its fallback.
+3. For the rollback window (300 seconds) Release Guard compares the new server's live requests,
+   including any the data plane failed over away from it, with the own server's hour before the
+   switch. A rejection, or too few requests by the end of the window, switches the endpoint back to
+   its previous plan and stops the new server (`stop_server`); a pass at the end promotes the setup.
+
+If the agent stops reporting during the window, the rollout fails closed and is never promoted on
+silence: once the control plane marks the agent's servers unhealthy (three minutes without a
+report), the endpoint switches back at once, and the stop waits in the agent's queue for its
+return. While it is out of contact the agent keeps serving its last plan for the snapshot's validity
+(15 minutes). Past that, inside its offline grace, it routes only the endpoint's own server, so the
+rollout's server gets no traffic, and after the grace it stops serving, as for any stale snapshot.
+
+The customer's own server is never stopped or removed: InferCrane did not start it, and
+`stop_server` refuses any server a rollout did not start. An approval that expires stops a rollout
+before its switch, never during its window. On an `observe-only` endpoint nothing of InferCrane's
+carries the traffic, so the winner waits in `guard_passed` with its exact setup to apply.
 
 ### Taking turns on one machine (designed, not implemented)
 
@@ -357,12 +524,42 @@ helm install agent deploy/helm/infercrane-agent -n models \
 | Deployment `<release>-infercrane-agent` | The agent: no inbound port for InferCrane, a read-only root filesystem, no privilege escalation, all capabilities dropped |
 | Service `<release>-infercrane-agent` | The data plane for applications in the cluster (`http://<release>-infercrane-agent.<namespace>.svc:8080/v1`) |
 | Secret `<release>-infercrane-agent-hash-key` | The request-hashing key, random, kept when the release is removed so hashes stay comparable |
-| Role and RoleBinding (with `executor.enabled`) | Exactly the provider grant of `deploy/kubernetes/base/provider-rbac.yaml`: Deployments and Services, read-only PVCs, in one namespace. No Secrets, no Pods/exec, nothing cluster-scoped |
+| Role and RoleBinding (with `executor.enabled`) | The provider grant of `deploy/kubernetes/base/provider-rbac.yaml` (Deployments, Services and NetworkPolicies, read-only PVCs) plus read-only Pods, to name the node a measured server ran on, in one namespace. No Secrets, no Pods/exec, nothing cluster-scoped |
 | Secret `<release>-infercrane-agent-worker`, ServiceAccount `infercrane-runtime` | The candidate pods' API key and identity (no API token mounted) |
 | ConfigMaps | The control plane's private CA, and local eval sets, when set |
 
+With `executor.enabled`, the chart sets `--engine-ingress` to this release's agent pods in the
+release namespace, so candidates admit only the agent, also when `executor.namespace` names another
+namespace. Set `executor.engineIngress` to name other sources, or `none`.
+
+The chart runs the release image `ghcr.io/infercrane/infercrane:v<appVersion>`, the tag a release
+publishes, unless `image.tag` or `image.digest` names another one.
+
 `scripts/test-agent-data-plane-kind.sh` installs the chart on a kind cluster and proves the data
 path end to end (see [Proof](#proof)).
+
+### Tainted GPU nodes
+
+Candidate pods get no tolerations by default. If your GPU nodes are tainted
+(`kubectl describe node NODE | grep Taints`, commonly `nvidia.com/gpu:NoSchedule`), a candidate pod
+stays `Pending` and its run ends `candidate_not_ready`. Name the taints candidate pods tolerate:
+
+```yaml
+executor:
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+```
+
+The chart passes the list to the agent as `--tolerations` (a JSON array with the same fields), and
+the agent renders it into each candidate's pod spec through the same provider setting the control
+plane has ([Kubernetes](/integrations/kubernetes#tainted-gpu-nodes)). Every entry needs `key`,
+`operator` (`Exists` or `Equal`), and `effect` (`NoSchedule`, `PreferNoSchedule`, or `NoExecute`),
+and takes a `value` only with `Equal`; at most 16 entries. Anything else is refused: `helm install`
+fails on a missing or unknown field, and the agent does not start with a list it cannot accept, so
+nothing is applied. The top-level `tolerations` value of the chart is for the agent's own pod, not
+for candidates. InferCrane never changes a node's taints.
 
 ## What leaves your cloud
 
@@ -375,12 +572,14 @@ local server key, hashing key, eval prompt, answer, engine log, or Kubernetes ob
 | `POST /agent/sync` (envelope) | protocol, agent version, OS, architecture, sent-at time; hardware state, and per accelerator kind: vendor, name, count, memory, driver, source, and the fields it could not read; limitations; the pass-through gateway's listen address and server key, when used |
 | `POST /agent/sync` (servers) | per server: server key, engine, engine version, address as the agent reaches it, model names, loaded model, health and its detail, whether metrics and authentication are configured |
 | `POST /agent/sync` (metrics) | per server: the current and a baseline engine scrape, filtered on the machine to the families InferCrane parses, with their ages |
-| `POST /agent/sync` (request shapes) | per request: a random shape ID, server key, start time, operation (chat, completion, embeddings, responses, other), requested model name, response model name, status code, latency, time to first byte, queue time, retry count, streaming flag, input and output token counts, error type, and HMAC-SHA256 hashes (keyed with a secret that never leaves) of the system prompt, session ID, and parent session ID, tool pause time; with the data plane also the binding ID |
+| `POST /agent/sync` (request shapes) | per request: a random shape ID, server key, start time, operation (chat, completion, embeddings, responses, other), requested model name, response model name, status code, latency, time to first byte, queue time, retry count, streaming flag, input and output token counts, error type, and HMAC-SHA256 hashes (keyed with a secret that never leaves) of the system prompt, session ID, and parent session ID, tool pause time; with the data plane also the binding ID, and the binding a request failed over from before any byte reached the caller |
 | `POST /agent/servers` | server key, endpoint name, model, engine, address |
 | `GET /agent/data-plane` | the generation the agent holds |
 | `POST /agent/quota-leases` | a minute and a request count |
 | `GET /agent/commands` | nothing |
 | `POST /agent/commands/{id}` | state, phase, failure code and a bounded failure detail written by the agent; for a finished candidate run: per measurement (current setup, candidate, current setup again) the tool and version, request, success, and failure counts, duration, request and output-token throughput, and p50/p95 time to first token, time per output token, and latency; the noise figure; the eval-set name, its digest, the prompt count, one agreement score per prompt, the mean, the verdict, and a digest committing to the answers; seconds until ready, the candidate image reference, and whether it was cleaned up |
+| `POST /agent/commands/{id}` (a rollout's server) | the server's key, seconds until ready, its image reference, the keyed node digest, and whether it was stopped |
+| `POST /agent/commands/{id}` (measured window) | per run, in order: the arm (control or setup), the seed, a keyed digest of the node its server ran on (or `several`, or `unknown`), the GPU as `unknown`, request, success, and failure counts, duration, request and output-token throughput, goodput and useful-output throughput when limits are set, output tokens per request, and p50/p95 time to first token, time per output token, and latency; the load generator and its version; seconds until ready, the setup's image reference, and whether it was cleaned up; the eval set's name, version, digest, and pairing digest, its grading, the item count, each side's score per item, tool-call counts, the forced-decoding divergence summary when asked, a digest committing to the answers, and when they were scored; or, instead of the answers, a failure code |
 
 ## Proof
 
@@ -407,6 +606,10 @@ performance.
 - One agent serves one replica's worth of traffic; run more replicas of the Helm Deployment for
   more. Each replica leases quota on its own.
 - Candidate runs need Kubernetes; the single-machine `--launch` mode is designed, not implemented.
-  Their results are not yet ranked or promoted by optimization runs.
+  A candidate run on its own is stored with the run and not ranked; an optimization run on the
+  agent's endpoint ranks its setups and rolls out the winner (see
+  [optimization runs on an agent's endpoint](#optimization-runs-on-an-agent%E2%80%99s-endpoint)).
+- An agent starts plain servers only. A setup with a serving graph, such as an NVIDIA Dynamo graph,
+  cannot be measured on an agent's endpoint.
 - AWS self-serve connections are the next slice of this plan: they reach private-network workers
   through this agent.

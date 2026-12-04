@@ -1,72 +1,20 @@
 package modelapirouting
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/supplieradapter"
 )
-
-type strictChatPayload struct {
-	Model       string              `json:"model"`
-	Messages    []strictChatMessage `json:"messages"`
-	MaxTokens   *int                `json:"max_tokens"`
-	Temperature *float64            `json:"temperature,omitempty"`
-	Stream      bool                `json:"stream,omitempty"`
-}
-
-// strictDefaultMaxOutputTokens keeps an omitted OpenAI-compatible max_tokens
-// request bounded before reservation and supplier transmission. It matches the
-// smallest currently qualified hosted route limit (the provisional Qwen
-// serverless recipe), so the public default remains portable across targets.
-const strictDefaultMaxOutputTokens = 512
-
-type strictChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-func normalizeStrictRequest(request ProxyRequest) (supplieradapter.Request, error) {
-	body, err := json.Marshal(request.Payload)
-	if err != nil {
-		return supplieradapter.Request{}, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	var payload strictChatPayload
-	if err = decoder.Decode(&payload); err != nil {
-		return supplieradapter.Request{}, err
-	}
-	if decoder.Decode(&struct{}{}) != io.EOF {
-		return supplieradapter.Request{}, errors.New("request must contain one JSON object")
-	}
-	if request.Operation != "chat" || payload.Model != request.ProductID {
-		return supplieradapter.Request{}, errors.New("request operation or public model does not match the strict route")
-	}
-	if payload.MaxTokens == nil {
-		maximum := strictDefaultMaxOutputTokens
-		payload.MaxTokens = &maximum
-	}
-	normalized := supplieradapter.Request{
-		ID: request.RequestID, Operation: supplieradapter.OperationChatCompletions, ModelID: request.ProductID,
-		MaxOutputTokens: payload.MaxTokens, Temperature: payload.Temperature, Stream: payload.Stream,
-		Messages: make([]supplieradapter.Message, 0, len(payload.Messages)),
-	}
-	for _, message := range payload.Messages {
-		normalized.Messages = append(normalized.Messages, supplieradapter.Message{
-			Role: message.Role, Content: []supplieradapter.ContentPart{{Type: "text", Text: message.Content}},
-		})
-	}
-	return normalized, normalized.Validate()
-}
 
 type scopedCredentialResolver struct {
 	resolver RuntimeCredentialResolver
@@ -80,12 +28,18 @@ func (r scopedCredentialResolver) Resolve(ctx context.Context, reference string)
 	return r.resolver.ResolveHostedModelCredential(ctx, r.operator, reference)
 }
 
-func (rt *Runtime) serveStrictCandidate(w http.ResponseWriter, r *http.Request, request ProxyRequest, lease Lease, candidate Candidate, reservation Reservation, adapter supplieradapter.Adapter, normalized supplieradapter.Request, now func() time.Time) {
+func (rt *Runtime) serveStrictCandidate(w http.ResponseWriter, r *http.Request, request ProxyRequest, lease Lease, candidate Candidate, reservation Reservation, adapter supplieradapter.Adapter, strict strictRequest, now func() time.Time) {
+	normalized := strict.adapter
 	target := supplieradapter.Target{
 		Supplier: candidate.Supplier, BaseURL: candidate.Endpoint, SupplierModelID: candidate.SupplierModelID,
 		Region: "global", CredentialReference: candidate.CredentialReference,
 	}
-	upstream, err := adapter.BuildRequest(r.Context(), target, normalized, scopedCredentialResolver{resolver: rt.Credentials, operator: lease.Publication.OperatorTenantID})
+	// The supplier call may outlive the caller by the drain window, so a
+	// caller that disconnects is charged the supplier's own usage instead of
+	// leaving a hold nobody can resolve.
+	upstreamCtx, stopUpstream := detachFromCaller(r.Context(), rt.clientGoneDrain())
+	defer stopUpstream()
+	upstream, err := adapter.BuildRequest(upstreamCtx, target, normalized, scopedCredentialResolver{resolver: rt.Credentials, operator: lease.Publication.OperatorTenantID})
 	if err != nil {
 		if tripsCandidateCircuit(err) {
 			rt.observeCandidate(candidate.ID, false)
@@ -111,10 +65,15 @@ func (rt *Runtime) serveStrictCandidate(w http.ResponseWriter, r *http.Request, 
 	strictClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := strictClient.Do(upstream)
 	if err != nil {
-		rt.observeCandidate(candidate.ID, false)
+		if upstreamCtx.Err() == nil && tripsCandidateCircuit(err) {
+			rt.observeCandidate(candidate.ID, false)
+		}
 		rt.settleStrict(request, reservation.ID, Usage{})
+		rt.releaseUndelivered(request, reservation.ID, adapter.Name(), err)
+		code, _ := failureIdentity(err)
+		rt.Telemetry.supplierError(code)
 		if rt.Logger != nil {
-			rt.Logger.Error("strict hosted model API supplier result is ambiguous", "request_id", request.RequestID, "reservation_id", reservation.ID, "error", err)
+			rt.Logger.Warn("strict hosted model API supplier call failed before a response", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservation.ID, "error", err)
 		}
 		writeError(w, http.StatusServiceUnavailable, "Inference upstream is unavailable", "server_error")
 		return
@@ -124,29 +83,32 @@ func (rt *Runtime) serveStrictCandidate(w http.ResponseWriter, r *http.Request, 
 		rt.Logger.Error("mark strict hosted response start", "request_id", request.RequestID, "reservation_id", reservation.ID, "error", err)
 	}
 	if normalized.Stream {
-		rt.serveStrictStream(w, r, request, reservation.ID, candidate.ID, response, adapter)
+		rt.serveStrictStream(w, r, upstreamCtx, request, reservation.ID, candidate.ID, response, adapter, strict.includeUsage)
 		return
 	}
-	rt.serveStrictBuffered(w, r, request, reservation.ID, candidate.ID, response, adapter)
+	rt.serveStrictBuffered(w, r, upstreamCtx, request, reservation.ID, candidate.ID, response, adapter)
 }
 
-func (rt *Runtime) serveStrictBuffered(w http.ResponseWriter, r *http.Request, request ProxyRequest, reservationID, candidateID string, upstream *http.Response, adapter supplieradapter.Adapter) {
+func (rt *Runtime) serveStrictBuffered(w http.ResponseWriter, r *http.Request, upstreamCtx context.Context, request ProxyRequest, reservationID, candidateID string, upstream *http.Response, adapter supplieradapter.Adapter) {
 	status := upstream.StatusCode
-	response, err := adapter.DecodeResponse(r.Context(), upstream)
+	response, err := adapter.DecodeResponse(upstreamCtx, upstream)
 	if err != nil {
-		if tripsCandidateCircuit(err) {
+		if upstreamCtx.Err() == nil && tripsCandidateCircuit(err) {
 			rt.observeCandidate(candidateID, false)
 		}
+		// Nothing of a buffered answer reaches the caller until it decodes.
 		rt.settleStrict(request, reservationID, Usage{StatusCode: status})
-		rt.recordStrictReconciliationEvidence(request, reservationID, adapter.Name(), err)
+		rt.releaseUndelivered(request, reservationID, adapter.Name(), err)
 		rt.writeStrictError(w, request, reservationID, err)
 		return
 	}
 	usage := routingUsage(status, response.Usage)
 	body, err := publicBufferedResponse(request.publicModelID(), response)
 	if err != nil {
+		// The answer cannot be shown to the caller, so it is not charged.
 		rt.observeCandidate(candidateID, false)
-		rt.settleStrict(request, reservationID, usage)
+		rt.settleStrict(request, reservationID, Usage{StatusCode: status})
+		rt.releaseUndelivered(request, reservationID, adapter.Name(), &supplieradapter.Error{Code: supplieradapter.ErrorProtocol, SupplierRequestID: response.SupplierRequestID})
 		writeError(w, http.StatusBadGateway, "Inference supplier returned an invalid response", "upstream_error")
 		return
 	}
@@ -162,15 +124,25 @@ func (rt *Runtime) serveStrictBuffered(w http.ResponseWriter, r *http.Request, r
 	}
 }
 
-func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, request ProxyRequest, reservationID, candidateID string, upstream *http.Response, adapter supplieradapter.Adapter) {
+// serveStrictStream relays the supplier stream. Settlement always uses the
+// supplier's own usage. The caller sees usage only when it set
+// stream_options.include_usage, and then as OpenAI defines it: one last chunk
+// with no choices, before [DONE]. A stream that ends without supplier usage
+// then ends without [DONE], so the caller does not mistake it for complete.
+//
+// When the caller disconnects, the supplier stream is still read, within the
+// drain window, so its usage settles the request. A stream that ends without
+// usage is charged only for the output chunks observed, or released when none
+// arrived.
+func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, upstreamCtx context.Context, request ProxyRequest, reservationID, candidateID string, upstream *http.Response, adapter supplieradapter.Adapter, includeUsage bool) {
 	status := upstream.StatusCode
-	stream, err := adapter.OpenStream(r.Context(), upstream)
+	stream, err := adapter.OpenStream(upstreamCtx, upstream)
 	if err != nil {
-		if tripsCandidateCircuit(err) {
+		if upstreamCtx.Err() == nil && tripsCandidateCircuit(err) {
 			rt.observeCandidate(candidateID, false)
 		}
 		rt.settleStrict(request, reservationID, Usage{StatusCode: status})
-		rt.recordStrictReconciliationEvidence(request, reservationID, adapter.Name(), err)
+		rt.releaseUndelivered(request, reservationID, adapter.Name(), err)
 		rt.writeStrictError(w, request, reservationID, err)
 		return
 	}
@@ -182,70 +154,220 @@ func (rt *Runtime) serveStrictStream(w http.ResponseWriter, r *http.Request, req
 	w.WriteHeader(http.StatusOK)
 	controller := http.NewResponseController(w)
 	usage := Usage{StatusCode: status}
-	var copyErr error
-	for {
-		event, nextErr := stream.Next(r.Context())
-		if errors.Is(nextErr, io.EOF) {
-			_, copyErr = io.WriteString(w, "data: [DONE]\n\n")
-			if copyErr == nil {
-				copyErr = controller.Flush()
+	var finalUsage *supplieradapter.Usage
+	var supplierErr, deliveryErr error
+	outputChunks := 0
+	// deliver writes to the caller until the first failure or disconnect.
+	deliver := func(write func() error) {
+		if deliveryErr == nil {
+			if deliveryErr = r.Context().Err(); deliveryErr == nil {
+				deliveryErr = write()
 			}
+		}
+	}
+	for {
+		event, nextErr := stream.Next(upstreamCtx)
+		if errors.Is(nextErr, io.EOF) {
+			if includeUsage {
+				if finalUsage == nil {
+					supplierErr = errors.New("supplier stream ended without usage")
+					break
+				}
+				deliver(func() error {
+					return writeStreamEvent(w, request, supplieradapter.StreamEvent{Type: supplieradapter.StreamEventUsage, Usage: finalUsage})
+				})
+			}
+			deliver(func() error {
+				_, writeErr := io.WriteString(w, "data: [DONE]\n\n")
+				return writeErr
+			})
+			deliver(controller.Flush)
 			break
 		}
 		if nextErr != nil {
-			copyErr = nextErr
+			supplierErr = nextErr
 			break
 		}
 		if event.Usage != nil {
 			usage = routingUsage(status, *event.Usage)
+			held := *event.Usage
+			finalUsage, event.Usage = &held, nil
 		}
-		body, encodeErr := publicStreamEvent(request.RequestID, request.publicModelID(), event)
-		if encodeErr != nil {
-			copyErr = encodeErr
-			break
+		if event.TextDelta != "" {
+			outputChunks++
 		}
-		if _, copyErr = fmt.Fprintf(w, "data: %s\n\n", body); copyErr != nil {
-			break
+		if event.Type == supplieradapter.StreamEventUsage {
+			continue
 		}
-		if copyErr = controller.Flush(); copyErr != nil {
-			break
-		}
+		deliver(func() error { return writeStreamEvent(w, request, event) })
+		deliver(controller.Flush)
 	}
-	if copyErr == nil {
+	if supplierErr == nil {
 		rt.observeCandidate(candidateID, true)
-	} else if tripsCandidateCircuit(copyErr) {
+	} else if upstreamCtx.Err() == nil && tripsCandidateCircuit(supplierErr) {
 		rt.observeCandidate(candidateID, false)
+		code, _ := failureIdentity(supplierErr)
+		rt.Telemetry.supplierError(code)
 	}
 	rt.settleStrict(request, reservationID, usage)
-	if copyErr != nil {
-		rt.recordStrictReconciliationEvidence(request, reservationID, adapter.Name(), copyErr)
+	if usage.InputTokens == nil || usage.OutputTokens == nil {
+		cause := supplierErr
+		if cause == nil {
+			cause = errors.New("supplier stream ended without usage")
+		}
+		if outputChunks == 0 {
+			rt.releaseUndelivered(request, reservationID, adapter.Name(), cause)
+		} else {
+			rt.chargeObservedOutput(request, reservationID, adapter.Name(), outputChunks, cause)
+		}
 	}
-	if copyErr != nil && rt.Logger != nil {
-		rt.Logger.Error("strict hosted model API stream incomplete", "request_id", request.RequestID, "reservation_id", reservationID, "error", copyErr)
+	if (supplierErr != nil || deliveryErr != nil) && rt.Logger != nil {
+		rt.Logger.Warn("strict hosted model API stream incomplete", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservationID,
+			"supplier_error", errorText(supplierErr), "caller_error", errorText(deliveryErr), "usage_observed", usage.InputTokens != nil && usage.OutputTokens != nil, "output_chunks", outputChunks)
 	}
 }
 
-// recordStrictReconciliationEvidence consumes only an adapter's explicit
-// no-charge classification. Ambiguous errors, missing supplier request IDs,
-// and response-started failures remain reserved for external reconciliation.
-func (rt *Runtime) recordStrictReconciliationEvidence(request ProxyRequest, reservationID, adapterName string, err error) {
-	var supplierErr *supplieradapter.Error
-	if !errors.As(err, &supplierErr) || supplierErr.Billing != supplieradapter.BillingNoChargeConfirmed || supplierErr.ResponseStarted || strings.TrimSpace(supplierErr.SupplierRequestID) == "" {
-		return
+func writeStreamEvent(w io.Writer, request ProxyRequest, event supplieradapter.StreamEvent) error {
+	body, err := publicStreamEvent(request.RequestID, request.publicModelID(), event)
+	if err != nil {
+		return err
 	}
-	evidence := ReconciliationEvidence{
-		SupplierRequestID: supplierErr.SupplierRequestID,
+	_, err = fmt.Fprintf(w, "data: %s\n\n", body)
+	return err
+}
+
+// releaseUndelivered records that the caller received no model output and
+// the supplier reported no usage, so the request costs the caller nothing.
+// The reconciler applies the evidence and returns the hold. The supplier may
+// still bill InferCrane for such a request; that cost is InferCrane's.
+func (rt *Runtime) releaseUndelivered(request ProxyRequest, reservationID, adapterName string, cause error) {
+	code, supplierRequestID := failureIdentity(cause)
+	rt.recordHoldEvidence(request, reservationID, ReconciliationEvidence{
+		SupplierRequestID: supplierRequestID,
 		Outcome:           ReconciliationNoCharge,
 		Authority:         EvidenceSupplierAdapter,
-		Reference:         "supplier-adapter:" + adapterName + ":" + supplierErr.Code + ":" + supplierErr.SupplierRequestID,
+		Reference:         evidenceReference("undelivered", adapterName, code, supplierRequestID),
 		RecordedBy:        "supplier-adapter:" + adapterName,
 		ObservedAt:        rt.currentTime(),
-	}
+	})
+}
+
+// chargeObservedOutput settles a stream that delivered output but ended
+// without the supplier's usage. It charges one output token per non-empty
+// output chunk observed, a lower bound because each chunk holds at least one
+// token, and no input tokens. It never charges more than was produced.
+func (rt *Runtime) chargeObservedOutput(request ProxyRequest, reservationID, adapterName string, chunks int, cause error) {
+	code, supplierRequestID := failureIdentity(cause)
+	input, output := 0, chunks
+	rt.recordHoldEvidence(request, reservationID, ReconciliationEvidence{
+		SupplierRequestID: supplierRequestID,
+		Outcome:           ReconciliationUsage,
+		Authority:         EvidenceSupplierAdapter,
+		Reference:         evidenceReference("observed-output-lower-bound", adapterName, code+":"+strconv.Itoa(chunks)+"-chunks", supplierRequestID),
+		RecordedBy:        "supplier-adapter:" + adapterName,
+		InputTokens:       &input,
+		OutputTokens:      &output,
+		ObservedAt:        rt.currentTime(),
+	})
+}
+
+func (rt *Runtime) recordHoldEvidence(request ProxyRequest, reservationID string, evidence ReconciliationEvidence) {
 	evidenceContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if recordErr := rt.Billing.RecordReconciliationEvidence(evidenceContext, request.TenantID, reservationID, evidence); recordErr != nil && rt.Logger != nil {
-		rt.Logger.Error("record strict supplier no-charge evidence", "request_id", request.RequestID, "reservation_id", reservationID, "error", recordErr)
+	outcome := "no_charge"
+	if evidence.Outcome == ReconciliationUsage {
+		outcome = "observed_output"
 	}
+	rt.Telemetry.holdOutcome(outcome)
+	if err := rt.Billing.RecordReconciliationEvidence(evidenceContext, request.TenantID, reservationID, evidence); err != nil {
+		if rt.Logger != nil {
+			rt.Logger.Error("record hosted model API hold evidence", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservationID, "outcome", evidence.Outcome, "error", err)
+		}
+		return
+	}
+	if rt.ReconcileNow != nil {
+		rt.ReconcileNow()
+	}
+}
+
+// failureIdentity names a failure for evidence and logs without its message,
+// which may carry supplier text.
+func failureIdentity(err error) (code, supplierRequestID string) {
+	var supplierErr *supplieradapter.Error
+	switch {
+	case errors.As(err, &supplierErr):
+		code, supplierRequestID = supplierErr.Code, strings.TrimSpace(supplierErr.SupplierRequestID)
+	case errors.Is(err, context.Canceled):
+		code = supplieradapter.ErrorCancelled
+	case errors.Is(err, context.DeadlineExceeded):
+		code = supplieradapter.ErrorTimeout
+	default:
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			code = supplieradapter.ErrorTimeout
+		} else {
+			code = supplieradapter.ErrorTransport
+		}
+	}
+	if code == "" {
+		code = "unknown"
+	}
+	if len(supplierRequestID) > 256 {
+		supplierRequestID = ""
+	}
+	return code, supplierRequestID
+}
+
+func evidenceReference(kind, adapterName, detail, supplierRequestID string) string {
+	reference := kind + ":" + adapterName + ":" + detail
+	if supplierRequestID != "" {
+		reference += ":" + supplierRequestID
+	}
+	if len(reference) > 512 {
+		reference = reference[:512]
+	}
+	return reference
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// detachFromCaller returns a context for a supplier call that survives the
+// caller's disconnect by at most drain, and a function that ends it.
+func detachFromCaller(parent context.Context, drain time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-parent.Done():
+		}
+		timer := time.NewTimer(drain)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+			cancel()
+		}
+	}()
+	return ctx, cancel
+}
+
+// DefaultClientGoneDrain is how long a supplier answer is still read after the
+// caller disconnects, to learn its usage. It covers a full 32,768-token answer
+// at about 110 tokens a second, so a caller cannot avoid paying for input by
+// hanging up early.
+const DefaultClientGoneDrain = 5 * time.Minute
+
+func (rt *Runtime) clientGoneDrain() time.Duration {
+	if rt.ClientGoneDrain > 0 {
+		return rt.ClientGoneDrain
+	}
+	return DefaultClientGoneDrain
 }
 
 func tripsCandidateCircuit(err error) bool {
@@ -273,16 +395,32 @@ func (rt *Runtime) settleStrict(request ProxyRequest, reservationID string, usag
 	}
 }
 
+// strictContractMessage answers a refusal that is not about one request field,
+// such as a supplier rejecting a request InferCrane accepted.
+const strictContractMessage = "Request is outside the qualified model contract"
+
+// writeStrictRefusal answers a request refused before reservation.
+func writeStrictRefusal(w http.ResponseWriter, request ProxyRequest, err error) {
+	if message, field, ok := strictRefusal(err, request); ok {
+		writeOpenAIError(w, http.StatusBadRequest, message, "invalid_request_error", "", field)
+		return
+	}
+	writeError(w, http.StatusBadRequest, strictContractMessage, "invalid_request_error")
+}
+
 func (rt *Runtime) writeStrictError(w http.ResponseWriter, request ProxyRequest, reservationID string, err error) {
 	var supplierErr *supplieradapter.Error
 	if !errors.As(err, &supplierErr) {
 		writeError(w, http.StatusServiceUnavailable, "Inference upstream is unavailable", "server_error")
 		return
 	}
-	status, errorType, message := http.StatusServiceUnavailable, "upstream_error", "Inference upstream is unavailable"
+	status, errorType, message, param := http.StatusServiceUnavailable, "upstream_error", "Inference upstream is unavailable", ""
 	switch supplierErr.Code {
 	case supplieradapter.ErrorInvalidRequest:
-		status, errorType, message = http.StatusBadRequest, "invalid_request_error", "Request is outside the qualified model contract"
+		status, errorType, message = http.StatusBadRequest, "invalid_request_error", strictContractMessage
+		if fieldMessage, field, ok := strictRefusal(err, request); ok {
+			message, param = fieldMessage, field
+		}
 	case supplieradapter.ErrorRateLimited:
 		status, message = http.StatusTooManyRequests, "Inference capacity is temporarily limited"
 	case supplieradapter.ErrorProtocol:
@@ -290,10 +428,11 @@ func (rt *Runtime) writeStrictError(w http.ResponseWriter, request ProxyRequest,
 	case supplieradapter.ErrorTimeout:
 		status, message = http.StatusGatewayTimeout, "Inference upstream timed out"
 	}
+	rt.Telemetry.supplierError(supplierErr.Code)
 	if rt.Logger != nil {
-		rt.Logger.Warn("strict hosted model API request failed", "request_id", request.RequestID, "reservation_id", reservationID, "code", supplierErr.Code, "supplier_request_id", supplierErr.SupplierRequestID)
+		rt.Logger.Warn("strict hosted model API request failed", "request_id", request.RequestID, "workspace", request.TenantID, "reservation_id", reservationID, "code", supplierErr.Code, "status", status, "supplier_request_id", supplierErr.SupplierRequestID)
 	}
-	writeError(w, status, message, errorType)
+	writeOpenAIError(w, status, message, errorType, "", param)
 }
 
 func routingUsage(status int, usage supplieradapter.Usage) Usage {

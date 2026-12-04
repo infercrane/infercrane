@@ -179,17 +179,17 @@ own qualification evidence.
 
 ## Reviewed deployment collections
 
-The built-in catalog follows application tasks rather than chasing a weekly popularity ranking.
-Selection considers current ecosystem adoption, an official upstream model card, license clarity,
-and compatibility with InferCrane's qualified runtime line. Older compact models are useful here
-because they make frequent single-GPU lifecycle qualification affordable; they do not define the
-marketing story.
+`infercrane models` lists the catalog in popularity order: text models by their 30-day Hugging
+Face downloads, read on 28 November 2026, then embedding models. Selection also considers an
+official upstream model card, license clarity, and compatibility with InferCrane's qualified runtime
+line. Five popular models have [starting setups](/start#starting-setups) for a first deploy:
+Qwen3.8 27B FP8, Qwen3 8B, Qwen3.5 9B, GLM-4.7 Flash, and DeepSeek R1 0528 Qwen3 8B.
 
 | Collection | Reviewed starting points | Typical application |
 | --- | --- | --- |
-| General chat | Mistral 7B Instruct, Qwen3 8B, Llama 3.1 8B Instruct | Support, assistants, generation |
-| Reasoning | Qwen3 8B, DeepSeek R1 Distill Qwen 7B | Analysis and multi-step tasks |
-| Coding | Qwen2.5 Coder 7B Instruct | Completion, explanation, transformation, repair |
+| General chat | Qwen3 8B, Qwen3.5 9B, Llama 3.1 8B Instruct, Mistral 7B Instruct | Support, assistants, generation |
+| Reasoning | Qwen3 8B, DeepSeek R1 0528 Qwen3 8B, DeepSeek R1 Distill Qwen 7B | Analysis and multi-step tasks |
+| Coding and agents | Qwen3.8 27B FP8, GLM-4.7 Flash, Qwen2.5 Coder 7B Instruct | Completion, repair, tools, agents |
 | Vision and documents | Gemma 3 4B IT, Qwen2.5 VL 7B Instruct | Screenshots, forms, diagrams, visual question answering |
 | Embeddings and RAG | BGE-M3 | Multilingual search and private retrieval |
 | Extraction and summarization | Granite 3.3 8B Instruct | Controlled enterprise text pipelines |
@@ -282,7 +282,7 @@ reads what Hugging Face publishes for one exact commit and answers four question
 
 | Check | What is read | Result |
 | --- | --- | --- |
-| Architecture | `config.json` `architectures`, compared with a committed snapshot of the vLLM 0.22.1 and SGLang 0.5.12 model registries | `supported` (with the runtime), `unsupported` (with the reason), or `unknown` |
+| Architecture | `config.json` `architectures`, compared with a committed snapshot of the vLLM 0.34.0 and SGLang 0.5.23 model registries | `supported` (with the runtime), `unsupported` (with the reason), or `unknown` |
 | Size | Hugging Face's safetensors summary: parameters by tensor type, and stored bytes | Read, or unknown when the repository has no safetensors |
 | GPU fit | Weights plus KV cache for the target load, against GPUs this control plane has a current price for | The fewest GPUs, then the smallest GPU, that hold it, with tensor parallelism across them; or `does_not_fit`, or unknown |
 | License and access | The model card's license, and Hugging Face's `gated` and `private` flags | Shown as declared; a gated or private model needs a Hugging Face token |
@@ -291,7 +291,10 @@ The GPU fit sizes one replica for `concurrency` requests (default 8) at `context
 (default 8192, capped at the model's declared context length). It assumes vLLM's default 90% memory
 use, 2 GiB per GPU for activations and buffers, a 16-bit KV cache in every layer (an upper bound for
 sliding-window models), and 32-bit weights served at 16 bits. Multi-head latent attention models
-cache their compressed latent instead. The fit lists every priced GPU type that holds the model.
+cache their compressed latent instead. Hybrid models such as Qwen3.5 and Qwen3.8 keep the KV cache
+only in their full-attention layers (`layer_types` or `full_attention_interval` in `config.json`);
+each request adds the linear-attention layers' fixed state at the declared `mamba_ssm_dtype`. When
+`config.json` does not size those layers, every layer counts as full attention. The fit lists every priced GPU type that holds the model.
 
 ```bash
 infercrane models check microsoft/phi-4
@@ -321,6 +324,55 @@ Face did not publish is `null`.
 The check never claims throughput, latency, answer quality, capacity, or price. Measure those with
 an [optimization run](/features/optimization).
 
+### Context length at deploy
+
+vLLM and SGLang refuse to start when one request at the model's own maximum context does not fit in
+the KV cache left beside the weights. `Qwen/Qwen3-8B` declares 40960 tokens; on a 24 GB GPU such as
+the L4 or A10G it does not start without a shorter bound.
+
+A deploy whose engine arguments set no context length gets one; any other arguments, such as a
+reviewed profile's `--enable-prefix-caching`, stay as they are. InferCrane sizes the model the same
+way the check does and uses the same estimate, for one request on the chosen GPU, or on the GPUs that
+`--tensor-parallel-size` (`--tp-size` on SGLang) spreads it over:
+
+1. If one request at the model's own maximum fits, the runtime keeps it.
+2. If not, and one request at the check's default length (8192 tokens, capped at the model's
+   maximum) fits, InferCrane adds `--max-model-len 8192` (`--context-length 8192` on SGLang).
+3. If even that does not fit, InferCrane adds nothing and says the runtime may not start.
+
+The estimate needs the model's declared context, its parameter count by dtype, and the attention
+shape its KV cache size per token comes from. When the control plane reads Hugging Face (see
+**Turning it on**), InferCrane reads them there. When it does not, which is the default, InferCrane
+uses the numbers the reviewed catalog records for each reviewed model, read from the model's
+`config.json` and safetensors summary at the catalog's pinned commit. A deploy with no
+`model_revision`, or with that commit, uses them. `meta-llama/Llama-3.1-8B-Instruct` and
+`google/gemma-3-4b-it` have no recorded numbers, because their `config.json` needs a token. A model
+outside the catalog still needs metadata access; without it, the response says so and names
+`--max-model-len`. Of the engine arguments, the estimate reads only tensor parallelism. It assumes the
+runtime's default memory share, a 16-bit KV cache, and the checkpoint's own precision, whatever
+`--gpu-memory-utilization`, `--kv-cache-dtype`, or `--quantization` say.
+
+The runtimes take their memory share from the total the GPU's driver reports, which is below the
+nominal size: ECC and the driver reserve keep some. So the estimate uses that total, from published
+`nvidia-smi` and ROCm readings: 22.5 GiB for the 24 GB A10G, 22.5 GiB for the L4, 45 GiB for the
+L40S, 79.6 GiB for the H100. InferCrane records it for the T4, L4, A10, A10G, RTX 4090, A40, L40S,
+A100, H100, H200, B200, and MI300X. On any other GPU it does not size the context, and the response
+names the flag to set.
+
+The response's `context_length` names the length, `set_by` (`request`, `infercrane`, or
+`runtime`), and the reason; `infercrane deploy` prints them, and the bound is recorded in the
+revision's `runtime_args`. For `Qwen/Qwen3-8B` on one `NVIDIA-A10G`, the estimate needs about
+22.9 GiB for one 40960-token request against 20.2 GiB usable (90% of the 22.5 GiB the driver
+reports), and about 18.4 GiB at 8192 tokens, so InferCrane sets `--max-model-len 8192`. On one L40S
+the full context fits and is kept.
+
+Your own length always wins: pass `infercrane deploy MODEL --max-model-len N`, or set
+`--max-model-len` (vLLM) or `--context-length` (SGLang) in `runtime.args`, as `--flag N` or
+`--flag=N`. A custom OCI image or a serving graph gets no bound from InferCrane. Neither does an
+embedding model, a model outside Hugging Face, or a model InferCrane cannot size: one outside the
+reviewed catalog without metadata access, or one whose read failed. The response then says why. The
+bound comes from an estimate, not a measurement.
+
 **Gated and private models.** Save a Hugging Face token as a sealed workspace secret under
 Settings › Connections (or `infercrane secret create NAME --sealed-from-env HF_TOKEN`), from an
 account that accepted the model's terms. Pass its ID as `model_secret_reference_id` (`--secret` in
@@ -330,11 +382,12 @@ read and tokenizer files are present. A deployment with the same ID delivers the
 through the provider's own secret store; see
 [model artifacts](/features/model-artifacts#private-and-gated-models).
 
-**Turning it on.** The control plane reads Hugging Face for checks only when the operator sets
+**Turning it on.** The control plane reads Hugging Face for checks, and for the context length of a
+deploy, only when the operator sets
 `INFERCRANE_HUGGING_FACE_METADATA_ENABLED=true`. It is off by default; planning then says that
-models outside the reviewed catalog cannot be checked, and the check route returns
-`metadata_access_disabled` (HTTP 501). The reads never happen on the inference request path and never
-touch PostgreSQL.
+models outside the reviewed catalog cannot be checked, the check route returns
+`metadata_access_disabled` (HTTP 501), and a deploy of a model outside the reviewed catalog keeps the
+model's own context. The reads never happen on the inference request path and never touch PostgreSQL.
 
 **Limits.** Each check waits at most 8 seconds for Hugging Face, sends at most 8 requests at once, and
 follows redirects only on the same host. Results are cached in memory by commit, up to 512 per

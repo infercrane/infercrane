@@ -253,10 +253,13 @@ func (a API) stayOptimizedCheck(ctx context.Context, checks stayOptimizedStore, 
 	}
 	var proposal optimizer.Proposal
 	hourly := map[string]float64{}
+	// retryLater is set when planning could not read what it needed: the
+	// check is recorded, and its changes fire again at the next check.
+	retryLater := false
 	if policy.Enabled && policy.AllowAutomaticExperimentation && len(input.ActiveCampaigns) == 0 && len(input.PendingProposals) == 0 && !inCooldown && evidence.current.Source == continualoptimizer.SourceCustomerObserved {
-		planned, issue := a.planStayOptimized(ctx, tenant, evidence, policy)
+		planned, issue, retry := a.planStayOptimized(ctx, tenant, evidence, policy)
 		if issue != "" {
-			input.PlanningIssue = issue
+			input.PlanningIssue, retryLater = issue, retry
 		} else {
 			proposal = planned
 			hourly = a.quoteSetups(ctx, tenant, proposal, now)
@@ -276,17 +279,18 @@ func (a API) stayOptimizedCheck(ctx context.Context, checks stayOptimizedStore, 
 		return stayOptimizedResult{}, fmt.Errorf("decision could not be recorded: %w", err)
 	}
 	_ = a.Store.Audit(context.WithoutCancel(ctx), domain.AuditEvent{TenantID: tenant, Actor: store.StayOptimizedActor, Action: "continual_optimization.evaluate", ResourceType: "deployment", ResourceName: name, Outcome: "succeeded", Payload: record.ID})
-	// The check acted on these changes; they do not fire again.
-	if engineFired {
+	// The check acted on these changes; they do not fire again, unless
+	// planning could not read what it needed (retryLater).
+	if engineFired && !retryLater {
 		observed.EngineRelease = engine.Key
 	}
-	if modelFired {
+	if modelFired && !retryLater {
 		observed.ModelRevision = model.Key
 	}
-	if evidence.hourly > 0 {
+	if evidence.hourly > 0 && !retryLater {
 		observed.HourlyUSDPerReplica, observed.PriceSource = evidence.hourly, evidence.priceSource
 	}
-	if scheduled {
+	if scheduled && !retryLater {
 		observed.ScheduledAt = &now
 	}
 	result := stayOptimizedResult{Evaluated: true, Decision: decision, RecordID: record.ID, Created: created}
@@ -455,10 +459,10 @@ func (a API) applyKernelUpkeep(ctx context.Context, checks stayOptimizedStore, t
 // deployment, the way a person's Optimize does: the same model, provider,
 // GPU, and compute connection, the endpoint's recorded traffic, and its
 // measured bottleneck. A non-empty issue says why it could not plan.
-func (a API) planStayOptimized(ctx context.Context, tenant string, evidence stayOptimizedEvidence, policy continualoptimizer.Policy) (optimizer.Proposal, string) {
+func (a API) planStayOptimized(ctx context.Context, tenant string, evidence stayOptimizedEvidence, policy continualoptimizer.Policy) (optimizer.Proposal, string, bool) {
 	spec := evidence.spec
 	if spec.GPU == "" || spec.Cloud == "" {
-		return optimizer.Proposal{}, "the running revision records no provider or GPU"
+		return optimizer.Proposal{}, "the running revision records no provider or GPU", false
 	}
 	request := optimizer.Request{
 		ModelIdentity: evidence.resolved.Deployment.Model, ModelRevision: spec.ModelRevision,
@@ -471,42 +475,58 @@ func (a API) planStayOptimized(ctx context.Context, tenant string, evidence stay
 		// The run's answer check asks the policy's eval set, if it names one.
 		QualityEvalSet: policy.QualityEvalSet,
 	}
+	// The policy's set is checked as any plan's is: an expired or
+	// training-only set makes no run, and the decision records why. A
+	// registry that cannot be read is not a refusal: whether the set holds is
+	// not known, no run is made, and the next check tries again.
+	if refusal := a.checkEvalSet(ctx, tenant, &request.QualityEvalSet, false); refusal != nil {
+		if refusal.Status >= http.StatusInternalServerError {
+			return optimizer.Proposal{}, "not known: the policy's eval set could not be checked; the next check tries again", true
+		}
+		issue := "the policy's eval set is refused (" + refusal.Code + "): " + refusal.Message
+		if len(issue) > 512 {
+			issue = issue[:509] + "..."
+		}
+		return optimizer.Proposal{}, issue, false
+	}
 	if trace, found := a.workloadForRun(ctx, tenant, evidence); found {
 		request.WorkloadSource, request.WorkloadFingerprint = optimizer.WorkloadSourceCustomerObserved, "sha256:"+strings.TrimPrefix(trace.ShapeDigest, "sha256:")
 	} else if policy.RequireCustomerReplay {
-		return optimizer.Proposal{}, "no recorded traffic could be captured, and this policy measures runs only on your own traffic"
+		return optimizer.Proposal{}, "no recorded traffic could be captured, and this policy measures runs only on your own traffic", false
 	} else {
 		request.WorkloadProfile, request.WorkloadSource = "public-interactive", optimizer.WorkloadSourcePublicPrior
 	}
 	if request.ComputeConnectionID != "" {
 		if a.ComputeConnections == nil {
-			return optimizer.Proposal{}, "compute connection storage is not configured"
+			return optimizer.Proposal{}, "compute connection storage is not configured", false
 		}
 		connection, err := a.ComputeConnections.Get(ctx, tenant, request.ComputeConnectionID)
 		if err != nil || connection.Status != "verified" || connection.Provider != strings.ToLower(strings.TrimSpace(request.Provider)) {
-			return optimizer.Proposal{}, "the endpoint's compute connection is not verified; reconnect it"
+			return optimizer.Proposal{}, "the endpoint's compute connection is not verified; reconnect it", false
 		}
 		request.ProviderAdapter = connection.Adapter
 	}
 	if failure := a.checkUncatalogedProposal(ctx, tenant, &request, spec.ModelSecretReferenceID); failure != nil {
-		return optimizer.Proposal{}, failure.Message
+		return optimizer.Proposal{}, failure.Message, false
 	}
 	source := optimizer.NewCatalogSource(curatedrecipe.All(), a.Integrations)
 	if diagnosis, err := a.endpointDiagnosis(ctx, tenant, evidence.endpoint); err == nil {
 		diagnosed := request
 		diagnosed.Diagnosis = diagnosis
+		diagnosed = a.withModelTokenizers(ctx, diagnosed, func(request optimizer.Request) (optimizer.Proposal, error) { return source.Propose(ctx, request) })
 		if proposal, proposeErr := source.Propose(ctx, diagnosed); proposeErr == nil && proposal.Diagnosis != nil && proposal.Diagnosis.State == "applied" && len(proposal.Candidates) > 1 {
-			return proposal, ""
+			return proposal, "", false
 		}
 	}
+	request = a.withModelTokenizers(ctx, request, func(request optimizer.Request) (optimizer.Proposal, error) { return source.Propose(ctx, request) })
 	proposal, err := source.Propose(ctx, request)
 	if err != nil {
-		return optimizer.Proposal{}, err.Error()
+		return optimizer.Proposal{}, err.Error(), false
 	}
 	if len(proposal.Candidates) == 0 {
-		return optimizer.Proposal{}, "no reviewed setup fits this model, provider, and GPU"
+		return optimizer.Proposal{}, "no reviewed setup fits this model, provider, and GPU", false
 	}
-	return proposal, ""
+	return proposal, "", false
 }
 
 // workloadForRun is the recorded traffic a proposed run replays: a recent
@@ -654,7 +674,7 @@ func (a API) pastRunChange(ctx context.Context, tenant string, decided []string)
 	}
 	var history []continualoptimizer.PastRunChange
 	for _, id := range decided {
-		report, err := optimizationreport.Load(ctx, reports, tenant, id)
+		report, err := optimizationreport.Load(ctx, reports, tenant, id, a.reportOptions())
 		if err != nil || report.SimulatedAccelerator || report.Outcome.Kind != optimizationreport.OutcomeWinnerSelected {
 			continue
 		}

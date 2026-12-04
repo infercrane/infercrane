@@ -17,6 +17,7 @@ import (
 	"github.com/infercrane/infercrane/internal/config"
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
+	"github.com/infercrane/infercrane/internal/pricewithheld"
 )
 
 // optimize watch is a read-only, plain-language view of one run: where each
@@ -50,6 +51,8 @@ var watchReasonWords = map[string]string{
 	"optimization_machine_replacement_failed":         "its server was lost and the replacement did not start",
 	"optimization_measurement_interrupted_repeatedly": "measuring stopped too often to finish",
 	"optimization_control_lost":                       "your current setup's server was lost, so nothing could be compared",
+	"agent_setup_not_plain_server":                    "the agent starts plain servers only, and this setup is another kind of server",
+	"agent_setup_unsupported":                         "the agent cannot start this setup yet",
 }
 
 var watchStages = []string{"proposed", "provisioning", "ready", "measuring", "validating", "ranked", "qualified"}
@@ -159,7 +162,10 @@ type watchMeasurement struct {
 	TTFTP95MS     *float64
 	LatencyP95MS  *float64
 	CostPerMillon *float64
-	Comparison    map[string]watchComparison
+	// CostWithheld: the setup's price is InferCrane's rate, which the control
+	// plane does not serve (pricewithheld).
+	CostWithheld bool
+	Comparison   map[string]watchComparison
 	// Regressions are the outcomes measured worse than the control in this
 	// setup's own window, including a window the control's drift invalidated.
 	Regressions []optimizationcampaign.Regression
@@ -334,6 +340,12 @@ func parseWatchBenchmark(raw json.RawMessage, benchmarkID string) (watchMeasurem
 	if json.Unmarshal(unwrapJSONString(row.Cost), &cost) == nil && cost.Available && cost.Hourly != nil && row.OutputTPS != nil && *row.OutputTPS > 0 {
 		value := *cost.Hourly / (*row.OutputTPS * 3600) * 1_000_000
 		measurement.CostPerMillon = &value
+	}
+	var withheld struct {
+		Withheld string `json:"withheld"`
+	}
+	if json.Unmarshal(unwrapJSONString(row.Cost), &withheld) == nil && withheld.Withheld != "" {
+		measurement.CostWithheld = true
 	}
 	return measurement, true
 }
@@ -537,6 +549,9 @@ func renderOptimizeWatch(snapshot watchSnapshot, s uiStyles, width int, styled b
 		}
 		measuredAny = true
 		line := fmt.Sprintf("  %-40s %s tokens/s · p95 first token %s · p95 latency %s", truncateText(watchLabel(candidate), 40), metric(measurement.OutputTPS, ""), metric(measurement.TTFTP95MS, " ms"), metric(measurement.LatencyP95MS, " ms"))
+		if measurement.CostWithheld {
+			line += " · cost " + pricewithheld.Text
+		}
 		if measurement.CostPerMillon != nil {
 			line += fmt.Sprintf(" · $%.2f per 1M tokens", *measurement.CostPerMillon)
 		}

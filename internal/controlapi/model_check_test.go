@@ -25,7 +25,8 @@ const recordedToken = "hf_recorded_test_token"
 // test token.
 func recordedHub(t *testing.T) (*modelcheck.Resolver, *atomic.Int64) {
 	t.Helper()
-	fixtures := map[string]string{"microsoft/phi-4": "phi-4", "RWKV/rwkv-4-169m-pile": "rwkv-4-169m", "meta-llama/Llama-3.2-1B-Instruct": "llama-3.2-1b-gated"}
+	fixtures := map[string]string{"microsoft/phi-4": "phi-4", "RWKV/rwkv-4-169m-pile": "rwkv-4-169m", "meta-llama/Llama-3.2-1B-Instruct": "llama-3.2-1b-gated",
+		"Qwen/Qwen3-8B": "qwen3-8b", "Qwen/Qwen3-8B-FP8": "qwen3-8b-fp8", "nvidia/Qwen3-8B-FP8": "nvidia-qwen3-8b-fp8"}
 	read := func(name string) []byte {
 		raw, err := os.ReadFile(filepath.Join("..", "modelcheck", "testdata", "huggingface", name))
 		if err != nil {
@@ -147,6 +148,17 @@ func TestIntentPlanningChecksUnreviewedModels(t *testing.T) {
 	}
 	if err := envelope.DeploymentDraft.Validate(); err != nil {
 		t.Fatalf("draft does not validate: %v", err)
+	}
+	// A Start request never sizes a model outside the catalog: it reads
+	// nothing from Hugging Face and gives the empty state.
+	resolver, hubCalls := recordedHub(t)
+	before := hubCalls.Load()
+	start := call(modelCheckAPI(t, resolver), http.MethodPost, "/api/v1/planning/intents", `{"model":"microsoft/phi-4","provider":"runpod","workload":{"peak_concurrent_requests":1,"input_tokens":60000,"output_tokens":1000}}`)
+	if body := start.Body.String(); start.Code != http.StatusOK || hubCalls.Load() != before || !strings.Contains(body, `"status":"needs_input"`) || strings.Contains(body, `"deployment_draft"`) || strings.Contains(body, `"model_check"`) || !strings.Contains(body, "microsoft/phi-4 has no starting setup yet, so InferCrane can't size it for your workload.") {
+		t.Fatalf("start: status=%d hub calls %d body=%s", start.Code, hubCalls.Load()-before, body)
+	}
+	if conflict := call(handler, http.MethodPost, "/api/v1/planning/intents", `{"model":"microsoft/phi-4","context_tokens":256,"workload":{"peak_concurrent_requests":1,"input_tokens":16000,"output_tokens":1000}}`); conflict.Code != http.StatusUnprocessableEntity || !strings.Contains(conflict.Body.String(), "send one or the other") {
+		t.Fatalf("context_tokens beside a workload: status=%d body=%s", conflict.Code, conflict.Body.String())
 	}
 
 	unsupported := call(handler, http.MethodPost, "/api/v1/planning/intents", `{"intent":"chat","model":"RWKV/rwkv-4-169m-pile"}`)

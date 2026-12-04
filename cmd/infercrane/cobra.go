@@ -23,27 +23,32 @@ type commandSpec struct {
 // with a verb, and say what you get.
 var publicCommandSpecs = []commandSpec{
 	{use: "login [flags]", short: "Sign in through your browser", section: "start", suggestFor: []string{"signin", "setup"}},
+	{use: "start [MODEL] [flags]", short: "Get a starting setup for your workload and budget", section: "start", suggestFor: []string{"suggest", "begin"}},
 	{use: "deploy MODEL [flags]", short: "Deploy a model and get an endpoint", section: "start", suggestFor: []string{"run", "create", "up"}},
 	{use: "request ENDPOINT [flags]", short: "Send a test request to an endpoint", section: "start", suggestFor: []string{"chat", "curl", "invoke", "call"}},
-	{use: "models [QUERY] | models inspect NAME | models check OWNER/NAME [flags]", short: "Browse models, or check any Hugging Face model", section: "start", suggestFor: []string{"model"}},
+	{use: "models [QUERY] | models ACTION [arguments] [flags]", short: "Browse models, or check any Hugging Face model", section: "start", suggestFor: []string{"model"}},
 	{use: "doctor [flags]", short: "Check your setup and connection", section: "start"},
+	{use: "connect URL --as NAME [flags]", short: "Put an endpoint you already run behind InferCrane", section: "start"},
 
-	{use: "deployments [flags]", short: "List your deployments", section: "deployments", aliases: []string{"ls"}, suggestFor: []string{"list", "ps", "deployment"}},
+	{use: "deployments [list] [flags]", short: "List your deployments", section: "deployments", aliases: []string{"ls"}, suggestFor: []string{"list", "ps", "deployment"}},
 	{use: "endpoints [flags]", short: "List your endpoints", section: "deployments"},
 	{use: "status DEPLOYMENT [flags]", short: "Show a deployment's health and traffic", section: "deployments"},
 	{use: "logs DEPLOYMENT [flags]", short: "Stream what happens to a deployment", section: "deployments", suggestFor: []string{"log", "tail"}},
 	{use: "rollout ACTION [arguments]", short: "Roll out or roll back a revision", section: "deployments", suggestFor: []string{"rollback", "promote", "release"}},
 	{use: "delete DEPLOYMENT [flags]", short: "Preview and delete a deployment", section: "deployments", suggestFor: []string{"rm", "remove", "destroy", "down", "stop"}},
 
-	{use: "optimize ACTION [arguments]", short: "Find a cheaper, faster setup and prove it", section: "optimize", suggestFor: []string{"optimise", "tune"}},
+	{use: "optimize ACTION [arguments]", short: "Prove setups against your baseline before they ship", section: "optimize", suggestFor: []string{"optimise", "tune"}},
 	{use: "benchmark DEPLOYMENT [flags]", short: "Measure a deployment's speed", section: "optimize", suggestFor: []string{"bench", "perf"}},
 	{use: "profile ENDPOINT [flags]", short: "See where GPU time goes", section: "optimize", suggestFor: []string{"trace", "profiler"}},
-	{use: "recommend DEPLOYMENT [flags]", short: "Suggest a better setup from measured results", section: "optimize"},
-	{use: "migrate ACTION ENDPOINT [flags]", short: "Test your model against a closed API, then switch", section: "optimize", suggestFor: []string{"migration", "switch"}},
+	{use: "recommend DEPLOYMENT [flags]", short: "Suggest a better setup from measured results", section: "legacy"},
+	{use: "migrate ACTION ENDPOINT [flags]", short: "Test a model against what you serve, then switch", section: "optimize", suggestFor: []string{"migration", "switch"}},
+	{use: "report changes [flags] | report proof RUN [RUN...] [flags]", short: "See what was tried, and print signed Proof Reports", section: "optimize", suggestFor: []string{"reports", "changes"}},
+	{use: "proof ACTION [arguments]", short: "Prove a change between two endpoints you run", section: "evidence", suggestFor: []string{"compare", "referee"}},
+	{use: "data list | inspect DIGEST | register MANIFEST | delete DIGEST", short: "See the evaluation and training sets you keep", section: "optimize", suggestFor: []string{"dataset", "datasets"}},
 
 	{use: "inbox [flags]", short: "See what needs your attention", section: "observe", suggestFor: []string{"alerts", "issues"}},
 	{use: "observe ENDPOINT_OR_DEPLOYMENT [flags]", short: "Watch health, traffic, and recent events", section: "observe", suggestFor: []string{"watch", "monitor", "top"}},
-	{use: "explain [TOPIC] DEPLOYMENT [flags]", short: "Explain why InferCrane made a decision", section: "observe", suggestFor: []string{"why"}},
+	{use: "explain [TOPIC] DEPLOYMENT [flags]", short: "Explain why InferCrane made a decision", section: "evidence", suggestFor: []string{"why"}},
 	{use: "finops DEPLOYMENT | finops collect opencost DEPLOYMENT [flags]", short: "Show what a deployment costs", section: "observe", suggestFor: []string{"cost", "costs", "billing", "spend"}},
 	{use: "open [endpoint|deployment|run|model|operation NAME] [flags]", short: "Open the dashboard in your browser", section: "observe", aliases: []string{"dashboard"}, suggestFor: []string{"browse", "web", "console"}},
 	{use: "ui", short: "Open the dashboard in this terminal", section: "observe", suggestFor: []string{"tui"}},
@@ -59,7 +64,6 @@ var publicCommandSpecs = []commandSpec{
 
 	{use: "plan MODEL [flags]", short: "Preview a deployment without changing anything", section: "serving", suggestFor: []string{"preview", "diff"}},
 	{use: "apply MODEL_OR_SPEC [flags]", short: "Make a deployment match a spec file", section: "serving"},
-	{use: "connect URL --as NAME [flags]", short: "Put an endpoint you already run behind InferCrane", section: "serving"},
 	{use: "adopt endpoint|promote NAME [flags]", short: "Take over a workload you already run", section: "serving"},
 	{use: "agent run|detect|create|list|revoke [flags]", short: "Connect model servers on this machine, outbound only", section: "serving"},
 	{use: "discover local [flags]", short: "List the GPUs on this machine without changing it", section: "serving"},
@@ -67,25 +71,26 @@ var publicCommandSpecs = []commandSpec{
 	{use: "endpoint ACTION [arguments]", short: "Create an endpoint and manage its serving plan", section: "serving"},
 	{use: "environment ACTION [arguments]", short: "Manage endpoint environments", section: "serving"},
 	{use: "logical-model ACTION [arguments]", short: "Give a model a stable name across versions", section: "serving"},
-	{use: "events DEPLOYMENT [flags]", short: "List a deployment's events", section: "serving"},
+	{use: "events DEPLOYMENT [flags]", short: "List a deployment's events", section: "legacy"},
 	{use: "route DEPLOYMENT --strategy STRATEGY [flags]", short: "Change how traffic is spread across replicas", section: "serving"},
 	{use: "admission ACTION ENDPOINT [flags]", short: "Limit concurrent requests and queueing", section: "serving"},
 	{use: "slo ACTION DEPLOYMENT [flags]", short: "Set latency and availability targets", section: "serving"},
 	{use: "alert ACTION ENDPOINT [flags]", short: "Send signed webhook alerts", section: "serving"},
-	{use: "autopilot ACTION SUBJECT [flags]", short: "Create and approve suggested serving plans", section: "serving"},
-	{use: "burst DEPLOYMENT [flags]", short: "Check when traffic can overflow to extra capacity", section: "serving"},
+	{use: "autopilot ACTION SUBJECT [flags]", short: "Create and approve suggested serving plans", section: "legacy"},
+	{use: "burst DEPLOYMENT [flags]", short: "Check when traffic can overflow to extra capacity", section: "legacy"},
 	{use: "external ACTION [arguments]", short: "Control fallback to an external API", section: "serving"},
 	{use: "async ACTION SUBJECT [flags]", short: "Submit long requests and fetch results later", section: "serving"},
-	{use: "session ACTION SUBJECT [flags]", short: "Prefer one replica for a conversation", section: "serving"},
+	{use: "session ACTION SUBJECT [flags]", short: "Prefer one replica for a conversation", section: "legacy"},
 	{use: "sandbox ACTION [arguments]", short: "Give sandboxes short-lived endpoint access", section: "serving"},
 	{use: "operation list | operation [inspect] ID | operation watch ID | operation cancel ID", short: "Follow, resume, or cancel a long-running change", section: "serving", suggestFor: []string{"op", "ops", "operations"}},
 	{use: "inspect DEPLOYMENT [flags]", short: "Show raw deployment and infrastructure details", section: "serving", suggestFor: []string{"describe", "show", "get"}},
 
 	{use: "evaluation ACTION [arguments]", short: "Sign, verify, and attach answer-quality results", section: "evidence", suggestFor: []string{"eval", "evals"}},
 	{use: "passport ACTION [arguments]", short: "Issue and verify signed release records", section: "evidence"},
-	{use: "lab MODEL_IDENTITY [flags]", short: "Compare measured results for a model", section: "evidence"},
-	{use: "recipe create DEPLOYMENT [flags]", short: "Save a deployment's proven setup", section: "evidence"},
-	{use: "recipes [QUERY] [flags]", short: "Find saved setups", section: "evidence"},
+	{use: "results ACTION [arguments]", short: "Keep measured results and rank setups from them", section: "evidence", suggestFor: []string{"result", "measurements"}},
+	{use: "lab MODEL_IDENTITY [flags]", short: "Compare measured results for a model", section: "legacy"},
+	{use: "recipe create DEPLOYMENT [flags]", short: "Save a deployment's proven setup", section: "legacy"},
+	{use: "recipes [QUERY] [flags]", short: "Find saved setups", section: "legacy"},
 	{use: "replay DEPLOYMENT [flags]", short: "Record your traffic's shape without its content", section: "evidence"},
 	{use: "capacity [flags]", short: "Show how reliably GPU capacity was available", section: "evidence"},
 	{use: "telemetry collect dcgm|amd DEPLOYMENT [flags]", short: "Collect GPU metrics from DCGM or AMD's exporter", section: "evidence"},
@@ -94,8 +99,8 @@ var publicCommandSpecs = []commandSpec{
 	{use: "orphans [flags]", short: "Find cloud resources InferCrane doesn't manage", section: "evidence"},
 	{use: "integrations [list] [flags]", short: "List connected integrations and what they support", section: "evidence"},
 
-	{use: "init [flags]", short: "Connect to a control plane with an existing key", section: "platform"},
-	{use: "auth status|login|logout [flags]", short: "Sign in, sign out, or show your identity", section: "platform"},
+	{use: "init [flags]", short: "Connect to a control plane with an existing key", section: "legacy"},
+	{use: "auth status|login|logout [flags]", short: "Sign in, sign out, or show your identity", section: "legacy"},
 	{use: "tenant ACTION [arguments]", short: "Manage isolated tenants", section: "platform"},
 	{use: "model-api publish TYPE --file PATH [flags]", short: "Publish a shared Model API contract", section: "platform"},
 	{use: "system instances [flags]", short: "List the running control-plane instances", section: "platform"},
@@ -146,6 +151,18 @@ var commandExamples = map[string]string{
 
   # Resume following one after a disconnect
   infercrane operation watch OPERATION_ID`,
+	"start": `  # A starting setup with the defaults: chat, 8 at once, 1,024 tokens in, 256 out
+  infercrane start
+
+  # A starting setup for chat traffic, priced on your cloud
+  infercrane start --peak 16 --input-tokens 800 --output-tokens 300 --budget 1500 --cloud aws --region us-east-1
+
+  # Coming from a closed API: the answer points to the migration Proof
+  infercrane start --closed-model gpt-4o-mini --peak 8 --input-tokens 1200 --output-tokens 400
+
+  # Write the suggested setup, then deploy it
+  infercrane start qwen3-8b --gpu L4 --peak 16 --input-tokens 40 --output-tokens 250 --spec start.yaml
+  infercrane deploy start.yaml --wait`,
 	"models": `  # Reviewed starting points
   infercrane models qwen
 
@@ -174,7 +191,8 @@ var commandExamples = map[string]string{
   # Over SSH: print the URL and code instead of opening a browser
   infercrane login --no-browser
 
-  # A local or self-hosted control plane with its own dashboard
+  # A local or self-hosted control plane with its own dashboard (the default is
+  # the hosted service, https://api.infercrane.com)
   infercrane login --url http://127.0.0.1:8080 --console-url http://127.0.0.1:3200`,
 	"open": `  # Open the dashboard home, an endpoint, or an optimization run
   infercrane open
@@ -206,11 +224,11 @@ var commandExamples = map[string]string{
   infercrane migrate canary support-bot --verdict VERDICT_ID
   infercrane migrate primary support-bot
   infercrane migrate rollback support-bot`,
-	"optimize": `  # One command: use pinned AIConfigurator when available, otherwise safe reviewed setups
+	"optimize": `  # Preview the setups a run would measure: pinned AIConfigurator when available, otherwise reviewed setups
   infercrane optimize propose Qwen/Qwen3-8B --provider aws --region eu-central-1 --gpu L40S --objective interactive
 
-  # Find the best setup for any model pinned to a commit; reads its public config.json
-  infercrane optimize propose acme/model --model-revision COMMIT --provider runpod-pods --gpu H200 --objective throughput --search recipes --allow-model-metadata-network
+  # Propose setups for any model pinned to a commit; reads its public config.json
+  infercrane optimize propose acme/model --model-revision COMMIT --provider runpod-pods --gpu H200 --objective throughput --allow-model-metadata-network
 
   # Check the optional estimator toolchain without provisioning a GPU
   infercrane optimize doctor
@@ -225,6 +243,9 @@ var commandExamples = map[string]string{
   # Roll out the winning setup of a run
   infercrane optimize activate RUN_ID --candidate SETUP_ID
 
+  # Prove a new engine release on your endpoint's own servers before it ships
+  infercrane optimize upgrade deploy/support-bot.yaml --engine-version 0.34.0 --endpoint support-bot --max-cost-usd 5 --wait 3h
+
   # Inspect a remote-derived, content-free public workload profile
   infercrane optimize workload-profile --file chutes-profile.json
 
@@ -235,17 +256,18 @@ var commandExamples = map[string]string{
 // commandLong explains a command whose action names are the control API's
 // verbs, in the words the dashboard uses.
 var commandLong = map[string]string{
-	"migrate": `A migration Proof measures your closed API (OpenAI, Anthropic, or any
-OpenAI-compatible API) as the baseline, then compares open models you own with it
-on cost, speed, and graded answer quality before anything switches.
+	"migrate": `A migration Proof measures your current model as the baseline: a closed API
+(OpenAI, Anthropic, or any OpenAI-compatible API), or an open model the endpoint
+already serves. It compares open models you own with it on cost, speed, and graded
+answer quality before anything switches.
 
-  capture   capture the closed API's traffic shape (no prompts or answers stored)
-  price     record what the closed API charges per token: list price or your contract
+  capture   capture the baseline's traffic shape (no prompts or answers stored)
+  price     record what a closed API charges per token: list price or your contract
   verdicts  list the signed quality verdicts a migration run recorded
   canary    send at most 5% of the endpoint's traffic to your deployment
-  primary   serve from your deployment first, with the closed API as fallback;
+  primary   serve from your deployment first, with the baseline as fallback;
             Release Guard compares the two on the canary's live traffic
-  rollback  go back to the closed API alone
+  rollback  go back to the baseline alone
 
 Run the comparison with: infercrane optimize create MODEL --migrate-from ENDPOINT/BINDING`,
 	"optimize": `An optimization run measures setups side by side on the same traffic and checks
@@ -255,6 +277,8 @@ answer quality. Nothing changes in production until you roll out a winner.
   create    save a run and its setups; it waits for your spend approval
   list      list runs
   inspect   show one run and every setup in it
+  upgrade   prove a new engine release or another model against your current
+            setup before it ships; a model change is judged on a task set
   approve   approve a spend cap and an expiry so the run can start
   watch     follow a run live
   results   show the measured comparison and the decision
@@ -339,11 +363,19 @@ func newLegacyCommand(ctx context.Context, spec commandSpec) *cobra.Command {
 			if containsHelpArgument(args) {
 				return cmd.Help()
 			}
+			noteLegacyCommand(name, args)
 			return runLegacy(ctx, append([]string{name}, args...))
 		},
 	}
 	command.Long = commandLong[name]
 	command.Example = commandExamples[name]
+	if command.Example == "" {
+		command.Example = moreExamples[name]
+	}
+	if replacement, legacy := legacyReplacements[name]; legacy {
+		command.Long = legacyLong(spec.short, replacement)
+	}
+	command.Flags().BoolP("help", "h", false, "show this help")
 	addHelpFlags(command, name)
 	return command
 }
@@ -361,15 +393,16 @@ func addHelpFlags(command *cobra.Command, name string) {
 	stringFlag := func(flag, value, help string) { command.Flags().String(flag, value, help) }
 	boolFlag := func(flag, help string) { command.Flags().Bool(flag, false, help) }
 	intFlag := func(flag string, value int, help string) { command.Flags().Int(flag, value, help) }
+	floatFlag := func(flag, help string) { command.Flags().Float64(flag, 0, help) }
 	switch name {
-	case "init", "workload", "evaluation", "doctor", "connect", "adopt", "alert", "admission", "async", "plan", "deploy", "apply", "request", "deployments", "endpoints", "endpoint", "environment", "logical-model", "status", "events", "inspect", "explain", "benchmark", "replay", "migrate", "capacity", "artifact", "sandbox", "training", "finops", "autopilot", "session", "burst", "recipe", "recipes", "models", "lab", "optimize", "passport", "recommend", "slo", "delete", "orphans", "operation", "integrations", "observe", "telemetry", "profile", "inbox", "target", "provider", "model-api", "auth", "system", "secret", "external", "rollout", "route", "version", "login", "logout", "whoami":
+	case "init", "workload", "evaluation", "doctor", "connect", "adopt", "alert", "admission", "async", "plan", "deploy", "apply", "request", "deployments", "endpoints", "endpoint", "environment", "logical-model", "status", "events", "inspect", "explain", "benchmark", "replay", "migrate", "capacity", "artifact", "sandbox", "training", "finops", "autopilot", "session", "burst", "recipe", "recipes", "models", "lab", "optimize", "passport", "recommend", "slo", "delete", "orphans", "operation", "integrations", "observe", "telemetry", "profile", "inbox", "target", "provider", "model-api", "auth", "system", "secret", "external", "rollout", "route", "version", "login", "logout", "whoami", "data", "start":
 		stringFlag("output", "human", "output format: human or json")
 	case "logs":
 		stringFlag("output", "human", "output format: human, or json for JSON Lines (one event object per line)")
 	}
 	switch name {
 	case "login":
-		stringFlag("url", "", "control-plane URL (default: the context's URL)")
+		stringFlag("url", "", "control-plane URL (default: INFERCRANE_CONTROL_URL, INFERCRANE_URL, the context's URL, or https://api.infercrane.com)")
 		stringFlag("console-url", "", "dashboard URL that approves the sign-in")
 		boolFlag("no-browser", "print the URL and code instead of opening a browser")
 	case "open":
@@ -424,9 +457,26 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("platform", "", "target image platform")
 		boolFlag("push", "push and record an immutable registry digest")
 		boolFlag("force", "replace an existing project spec")
-		boolFlag("wait", "follow durable deployment progress")
+		boolFlag("wait", "wait and show progress until the deployment is ready")
 		boolFlag("detach", "run a local workload in the background")
 		intFlag("port", 8000, "local loopback port")
+	case "proof":
+		stringFlag("baseline", "", "base URL of the server running your current setup")
+		stringFlag("candidate", "", "base URL of the server running the new setup")
+		stringFlag("copy", "", "base URL of a second server of your current setup")
+		stringFlag("model", "", "model name the baseline serves")
+		stringFlag("candidate-model", "", "model name the new setup serves (default: --model)")
+		stringFlag("api-key-env", "", "variable holding a bearer key every server accepts")
+		stringFlag("eval-set", "", "eval set JSON for the answer check (default: built-in)")
+		boolFlag("changes-answers", "the new setup changes weights or precision")
+		boolFlag("divergence", "also read the KL divergence (evidence only)")
+		stringFlag("objective", "output_token_throughput", "metric the verdict reads")
+		intFlag("requests", 100, "requests in each run")
+		intFlag("concurrency", 10, "requests at once")
+		intFlag("pairs", 4, "runs of the new setup, each between two baseline runs")
+		stringFlag("key", "", "Ed25519 key that signs the proof")
+		stringFlag("out", "", "write the signed proof as JSON to this file")
+		stringFlag("output", "human", "output format: human or json")
 	case "evaluation":
 		stringFlag("file", "", "input or output evidence file")
 		stringFlag("result", "", "content-free evaluator result JSON")
@@ -545,7 +595,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("idempotency-key", "", "stable safe-retry key")
 		boolFlag("yes", "stage the destination candidate")
 	case "init":
-		stringFlag("url", "http://127.0.0.1:8080", "control-plane URL")
+		stringFlag("url", "", "control-plane URL, such as https://api.infercrane.com (default: INFERCRANE_CONTROL_URL or INFERCRANE_URL)")
 		stringFlag("api-key", "", "existing control-plane credential")
 		stringFlag("context", "default", "context name")
 		boolFlag("skip-check", "store configuration without validating connectivity")
@@ -564,17 +614,18 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("provider-adapter", "", "exact provider adapter profile")
 		stringFlag("gpu", "", "GPU type")
 		intFlag("gpu-count", 1, "GPUs allocated to each runtime replica")
+		intFlag("max-model-len", 0, "context length in tokens; by default InferCrane bounds it when the model's own maximum does not fit the GPU")
 		stringFlag("region", "", "provider region")
 		stringFlag("runtime", "vllm", "runtime engine")
 		stringFlag("compute", "elastic", "compute mode: elastic or serverless")
 		intFlag("min", 1, "minimum replicas")
 		intFlag("max", 1, "maximum replicas")
 		if name != "plan" {
-			boolFlag("wait", "follow durable progress to completion")
+			boolFlag("wait", "wait and show progress until it finishes")
 			stringFlag("wait-timeout", "", "stop watching locally without cancelling the operation")
 			stringFlag("idempotency-key", "", "stable safe-retry key")
 			stringFlag("compute-connection", "", "deploy on your own RunPod account: a verified compute connection name or ID")
-			boolFlag("infercrane-cloud", "deploy on InferCrane Cloud, paid from prepaid credits")
+			boolFlag("infercrane-cloud", "deploy on InferCrane's prepaid GPUs, paid from prepaid credits; not open on the hosted service yet, where a deployment needs --compute-connection")
 			stringFlag("stop-after", "1h", "with --infercrane-cloud: stop the deployment after this long (15m to 24h)")
 			stringFlag("model-secret", "", "saved secret ID with the Hugging Face token for a private or gated model")
 			stringFlag("model-revision", "", "model commit, or the sha256 manifest digest of imported s3:// or gs:// weights")
@@ -600,11 +651,26 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("runtime-service-account", "infercrane-runtime", "service account of test setup pods")
 		stringFlag("worker-secret", "", "Secret NAME/KEY mounted into test setup pods as their API key")
 		stringFlag("worker-key-env", "INFERCRANE_WORKER_KEY", "environment variable holding that Secret's value")
+		stringFlag("engine-ingress", "", "the only sources that may reach test setup pods: pods:KEY=VALUE, namespace:KEY=VALUE, address ranges, or none (default: $INFERCRANE_KUBERNETES_ENGINE_INGRESS)")
 		stringFlag("gpu-resource", "nvidia.com/gpu", "device-plugin resource test setups request")
 		stringFlag("gpu-product-label", "nvidia.com/gpu.product", "node label that names the accelerator")
+		stringFlag("tolerations", "", `taints test setup pods tolerate, as JSON: [{"key":"nvidia.com/gpu","operator":"Exists","effect":"NoSchedule"}]`)
 		stringFlag("allow-image", "", "image repository test setups may use (repeatable); nothing else runs")
 		stringFlag("allow-accelerator", "", "accelerator test setups may request (repeatable); default any")
 		stringFlag("eval-set", "", "a local eval set NAME=PATH for the answer check (repeatable); it never leaves this cluster")
+	case "start":
+		stringFlag("kind", "", "traffic: chat, agent, rag, or batch (default chat)")
+		intFlag("peak", 0, "most requests in flight at once (default 8)")
+		intFlag("input-tokens", 0, "typical prompt length in tokens (default 1024)")
+		intFlag("output-tokens", 0, "typical answer length in tokens (default 256)")
+		intFlag("ttft-p95-ms", 0, "latency target: p95 time to first token, in ms")
+		intFlag("tpot-p95-ms", 0, "latency target: p95 time between tokens, in ms")
+		floatFlag("budget", "monthly budget in US dollars")
+		stringFlag("closed-model", "", "the closed model you use today, such as gpt-4o-mini")
+		stringFlag("cloud", "", "cloud you deploy to: aws, gcp, runpod, or kubernetes")
+		stringFlag("region", "", "region in that cloud")
+		stringFlag("gpu", "", "only setups on this GPU")
+		stringFlag("spec", "", "write the suggested setup as a new DeploymentSpec file")
 	case "request":
 		stringFlag("message", "Say hello in one sentence.", "user message")
 		stringFlag("protocol", "chat", "chat, responses, embeddings, completions, or batch")
@@ -620,6 +686,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 		boolFlag("yes", "confirm destructive deletion")
 		boolFlag("wait", "follow provider cleanup")
 		stringFlag("idempotency-key", "", "stable safe-retry key")
+		boolFlag("forget-unreachable", "only after a delete failed with provider_backend_unavailable: remove replicas on a provider this control plane cannot reach from InferCrane's records, without touching the provider")
 	case "benchmark":
 		intFlag("requests", 100, "request count")
 		intFlag("concurrency", 10, "concurrent requests")
@@ -639,7 +706,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 		boolFlag("acknowledge-cost", "acknowledge that execution can consume provider capacity")
 		stringFlag("revision", "candidate", "revision used by explicit execution")
 	case "migrate":
-		stringFlag("binding", "", "the closed API's binding (capture)")
+		stringFlag("binding", "", "the baseline's binding (capture)")
 		stringFlag("window", "", "capture window (default 24h) or Release Guard window for primary (default 1h)")
 		intFlag("max-requests", 1000, "maximum captured requests")
 		stringFlag("authority", "", "list_price or contract (price)")
@@ -689,10 +756,10 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("region", "", "exact provider region")
 		stringFlag("gpu", "", "exact accelerator identity")
 		stringFlag("runtimes", "", "comma-separated runtime allowlist")
-		stringFlag("objective", "interactive", "interactive, latency, throughput, or cost-efficiency")
+		stringFlag("objective", "interactive", "interactive, latency, throughput, cost-efficiency, or useful-output")
 		stringFlag("profile", "", "benchmark workload profile")
 		stringFlag("source", "auto", "auto, catalog, or aiconfigurator")
-		stringFlag("target-concurrency", "", "observed or expected concurrent requests")
+		stringFlag("target-concurrency", "", "observed or expected concurrent requests; a run measures at this load, rounded up (1 to 512)")
 		stringFlag("workload-fingerprint", "", "content-free observed workload fingerprint")
 		stringFlag("aiconfigurator-python", "python3", "Python executable containing the pinned estimator tuple")
 		stringFlag("max-ttft-p95-ms", "", "required measured p95 TTFT")
@@ -711,9 +778,15 @@ func addHelpFlags(command *cobra.Command, name string) {
 		intFlag("max-candidates", 10, "maximum setups")
 		intFlag("limit", 20, "maximum runs to list")
 		boolFlag("include-simulated", "include simulated compatibility")
-		boolFlag("allow-model-metadata-network", "allow reading public model metadata from Hugging Face for estimates and --search recipes")
-		stringFlag("search", "", "find the best setup for your model by adding setups to measure; supported value: recipes")
-		stringFlag("model-config", "", "local copy of the pinned config.json, so --search recipes works offline")
+		boolFlag("allow-model-metadata-network", "allow reading the model's public config from Hugging Face to plan setups")
+		stringFlag("model-config", "", "local copy of the pinned config.json, to plan setups offline")
+		stringFlag("engine-version", "", "optimize upgrade: the engine release to prove, such as 0.34.0")
+		stringFlag("image", "", "optimize upgrade: the new release's image, for a setup that pins its own")
+		stringFlag("model", "", "optimize upgrade: the model to prove instead of the current one, as OWNER/NAME@COMMIT")
+		stringFlag("endpoint", "", "optimize upgrade: endpoint an InferCrane agent serves; its own server is the current setup")
+		stringFlag("eval-set", "", "eval set for the answer check: its digest, or for optimize upgrade its file")
+		stringFlag("wait", "", "optimize upgrade: also wait up to this long for the verdict")
+		boolFlag("plan", "optimize upgrade: show what the run would prove, without contacting the control plane")
 	case "passport":
 		stringFlag("revision", "", "revision ID; defaults to active")
 		stringFlag("file", "", "write the issued passport JSON to a file")
@@ -756,7 +829,7 @@ func addHelpFlags(command *cobra.Command, name string) {
 		stringFlag("file", "", "JSON manifest containing one immutable Model API contract")
 	case "rollout":
 		stringFlag("file", "", "candidate DeploymentSpec YAML")
-		boolFlag("wait", "follow durable progress to completion")
+		boolFlag("wait", "wait and show progress until it finishes")
 		stringFlag("wait-timeout", "", "stop watching locally without cancelling the operation")
 		stringFlag("idempotency-key", "", "stable safe-retry key")
 		stringFlag("reason", "", "persisted transition reason")
@@ -794,23 +867,25 @@ func addHelpFlags(command *cobra.Command, name string) {
 func completionFor(command string) func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 	flags := map[string][]string{
 		"workload":    {"--model", "--recipe", "--profile", "--name", "--runtime", "--cloud", "--gpu", "--region", "--tag", "--file", "--platform", "--push", "--force", "--wait", "--detach", "--port", "--output"},
-		"evaluation":  {"--file", "--result", "--key", "--suite", "--suite-version", "--evaluator", "--evaluator-version", "--score", "--passed", "--samples", "--artifact-digest", "--evaluated-at", "--attach", "--output"},
+		"evaluation":  {"--file", "--result", "--key", "--suite", "--suite-version", "--evaluator", "--evaluator-version", "--score", "--passed", "--samples", "--artifact-digest", "--evaluated-at", "--attach", "--traffic", "--grades", "--name", "--version", "--choices", "--max-tokens", "--no-instruction", "--location", "--train-location", "--expires-days", "--out", "--register", "--output"},
+		"data":        {"--with-upload", "--output"},
 		"artifact":    {"--provider", "--region", "--location", "--state", "--source", "--ttl", "--idempotency-key", "--output"},
-		"deploy":      {"--name", "--cloud", "--backend", "--provider-adapter", "--runtime", "--gpu", "--region", "--compute", "--min", "--max", "--model-secret", "--model-revision", "--adapter", "--wait", "--wait-timeout", "--idempotency-key", "--output"},
+		"deploy":      {"--name", "--cloud", "--backend", "--provider-adapter", "--runtime", "--gpu", "--max-model-len", "--region", "--compute", "--min", "--max", "--model-secret", "--model-revision", "--adapter", "--wait", "--wait-timeout", "--idempotency-key", "--output"},
 		"apply":       {"--name", "--cloud", "--backend", "--provider-adapter", "--runtime", "--gpu", "--region", "--compute", "--min", "--max", "--wait", "--wait-timeout", "--idempotency-key", "--output"},
 		"plan":        {"--name", "--targets", "--cloud", "--backend", "--provider-adapter", "--runtime", "--gpu", "--region", "--compute", "--min", "--max", "--output"},
 		"request":     {"--message", "--stream", "--output"},
 		"status":      {"--watch", "--output"},
 		"logs":        {"--follow", "--since", "--type", "--output"},
 		"events":      {"--output"},
-		"delete":      {"--plan", "--yes", "--wait", "--idempotency-key", "--output"},
+		"delete":      {"--plan", "--yes", "--wait", "--forget-unreachable", "--idempotency-key", "--output"},
 		"migrate":     {"--binding", "--window", "--max-requests", "--authority", "--input-usd", "--cached-input-usd", "--output-usd", "--valid-until", "--source", "--verdict", "--percent", "--output"},
 		"benchmark":   {"--requests", "--concurrency", "--input-tokens", "--output-tokens", "--random-seed", "--profile", "--revision", "--streaming", "--ttft-slo-ms", "--tpot-slo-ms", "--latency-slo-ms", "--output"},
 		"recipe":      {"--name", "--version", "--benchmark", "--output"},
 		"recipes":     {"--limit", "--output"},
 		"models":      {"--revision", "--secret", "--context-tokens", "--concurrency", "--spec", "--from", "--kind", "--base-model", "--output"},
+		"start":       {"--kind", "--peak", "--input-tokens", "--output-tokens", "--ttft-p95-ms", "--tpot-p95-ms", "--budget", "--closed-model", "--cloud", "--region", "--gpu", "--spec", "--output"},
 		"lab":         {"--objective", "--profile", "--max-ttft-p95-ms", "--workload-digest", "--output"},
-		"optimize":    {"--model-secret", "--adapter", "--provider", "--region", "--gpu", "--runtimes", "--objective", "--profile", "--source", "--target-concurrency", "--workload-fingerprint", "--aiconfigurator-python", "--allow-model-metadata-network", "--search", "--model-config", "--max-ttft-p95-ms", "--max-tpot-p95-ms", "--max-error-rate", "--min-goodput", "--min-output-tokens-second", "--max-hourly-cost", "--include-simulated", "--max-candidates", "--write-dir", "--file", "--idempotency-key", "--target-deployment", "--limit", "--max-cost-usd", "--expires-in", "--candidate", "--yes", "--output", "--once", "--html"},
+		"optimize":    {"--model-secret", "--adapter", "--provider", "--region", "--gpu", "--runtimes", "--objective", "--profile", "--source", "--target-concurrency", "--workload-fingerprint", "--aiconfigurator-python", "--allow-model-metadata-network", "--search", "--model-config", "--max-ttft-p95-ms", "--max-tpot-p95-ms", "--max-error-rate", "--min-goodput", "--min-output-tokens-second", "--max-hourly-cost", "--include-simulated", "--max-candidates", "--write-dir", "--file", "--idempotency-key", "--target-deployment", "--limit", "--max-cost-usd", "--expires-in", "--candidate", "--yes", "--output", "--once", "--html", "--engine-version", "--image", "--model", "--endpoint", "--eval-set", "--wait", "--plan"},
 		"passport":    {"--revision", "--file", "--output"},
 		"recommend":   {"--history", "--output"},
 		"slo":         {"--ttft-p95", "--latency-p95", "--error-rate", "--output-tokens-second", "--hourly-cost", "--output"},

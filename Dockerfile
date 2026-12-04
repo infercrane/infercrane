@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS builder
-ARG INFERCRANE_VERSION=1.0.0
+ARG INFERCRANE_VERSION=2.3.1
 WORKDIR /build
 COPY go.mod go.sum ./
 # Keep the module cache in the builder layer. The same builder image is used as
@@ -33,7 +33,7 @@ FROM builder AS test
 RUN --mount=type=cache,target=/go/pkg/mod go test -race -count=1 ./... \
     && go vet ./...
 
-FROM python:3.12-slim-bookworm@sha256:0f5b26b9518d002b6173fd61daad821fa340635ebfec5bba471013f9ca114579 AS runtime
+FROM python:3.12-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS runtime
 ARG TARGETARCH
 ARG VLLM_ROUTER_VERSION=0.1.15
 ARG SKYPILOT_VERSION=0.13.0
@@ -45,32 +45,50 @@ ARG SKYPILOT_VERSION=0.13.0
 ARG SKYPILOT_EXTRAS=runpod,vast
 ARG HUGGINGFACE_HUB_VERSION=1.24.0
 ARG AIPERF_VERSION=0.12.0
-ARG AWS_CLI_VERSION=2.27.41
-ARG AWS_CLI_AMD64_SHA256=15daae6cc803984064e3d4be9cfd07c4ae8ea703633c0a0b67acc6e321f706a3
-ARG AWS_CLI_ARM64_SHA256=2c6ed21cf7cff0a7d77118c69bee867128bf4c588db7b5c044ffba5faeb6ccde
+# AWS CLI v2 is installed from its source release into its own virtualenv on the image's Python,
+# not from AWS's prebuilt bundle, which ships its own Python interpreter that lags security fixes.
+ARG AWS_CLI_VERSION=2.42.1
+ARG AWS_CLI_SOURCE_SHA256=c2f83292f622e5ef8e2bafb8ecbd41c2ce0b57a7c1ea2a0c55ba25081837b3a5
+# The x86_64 Google Cloud CLI archive bundles its own Python, which lags security fixes. Remove it and
+# run gcloud on the image's Python.
+ENV CLOUDSDK_PYTHON=/usr/local/bin/python3
 ARG GCLOUD_CLI_VERSION=577.0.0
 ARG GCLOUD_CLI_AMD64_SHA256=0b32d330446ce7b0f57f253e7efab4636c18fb1f87a3ac31c6c3f2a2a697525e
 ARG GCLOUD_CLI_ARM64_SHA256=dbac26bdf80d72b5d13538e3a215dcbfe2781edfd2d69723effbeef3839cffb8
-ARG KUBECTL_VERSION=v1.36.0
-ARG KUBECTL_AMD64_SHA256=123d8c8844f46b1244c547fffb3c17180c0c26dac9890589fe7e67763298748e
-ARG KUBECTL_ARM64_SHA256=9f9d9c44a7b5264515ac9da5991584e2395bd50662e651132337e7b4d0c56f8f
+ARG KUBECTL_VERSION=v1.37.2
+ARG KUBECTL_AMD64_SHA256=c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4
+ARG KUBECTL_ARM64_SHA256=fcc16f63186659d9722014b7e02d5fdd2d4e669cb8c0ab66365d7d3b8ba03509
+# Two pinned tools hold vulnerable dependencies; replace them in place after the resolver runs.
+# AIPerf 0.12.0 pins Pillow 12.2 (critical advisories fixed in 13.0). AIPerf uses Pillow only to
+# synthesize image prompts, which InferCrane benchmarks never send. vastai 1.0.0 caps cryptography at
+# 46.0.4 (CVE-2026-39892, fixed in the 46.0.7 patch release). Drop each override when the AIPerf pin
+# moves to 0.14 or vastai-sdk resolves a newer vastai.
+ARG PILLOW_VERSION=13.0.0
+ARG CRYPTOGRAPHY_VERSION=46.0.7
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install --no-install-recommends -y build-essential ca-certificates curl git openssh-client rsync unzip \
+	&& python -m pip install --no-cache-dir --upgrade pip \
 	&& python -m pip install --no-cache-dir "vllm-router==${VLLM_ROUTER_VERSION}" "skypilot[${SKYPILOT_EXTRAS}]==${SKYPILOT_VERSION}" "fastapi<0.145" "vastai-sdk>=1.0,<2" "aiperf==${AIPERF_VERSION}" \
+	&& python -m pip install --no-cache-dir --no-deps "pillow==${PILLOW_VERSION}" "cryptography==${CRYPTOGRAPHY_VERSION}" \
+	&& python -c "import sky, cryptography, PIL" \
+	&& aiperf --version \
 	&& python -m venv /opt/infercrane-huggingface \
 	&& /opt/infercrane-huggingface/bin/pip install --no-cache-dir "huggingface_hub[hf_xet]==${HUGGINGFACE_HUB_VERSION}"
 RUN case "$TARGETARCH" in \
-	     amd64) aws_arch=x86_64; aws_sha="$AWS_CLI_AMD64_SHA256"; gcloud_arch=x86_64; gcloud_sha="$GCLOUD_CLI_AMD64_SHA256"; kubectl_sha="$KUBECTL_AMD64_SHA256" ;; \
-	     arm64) aws_arch=aarch64; aws_sha="$AWS_CLI_ARM64_SHA256"; gcloud_arch=arm; gcloud_sha="$GCLOUD_CLI_ARM64_SHA256"; kubectl_sha="$KUBECTL_ARM64_SHA256" ;; \
+	     amd64) gcloud_arch=x86_64; gcloud_sha="$GCLOUD_CLI_AMD64_SHA256"; kubectl_sha="$KUBECTL_AMD64_SHA256" ;; \
+	     arm64) gcloud_arch=arm; gcloud_sha="$GCLOUD_CLI_ARM64_SHA256"; kubectl_sha="$KUBECTL_ARM64_SHA256" ;; \
 	     *) echo "unsupported target architecture: $TARGETARCH" >&2; exit 1 ;; \
 	   esac \
-	&& curl -fsSLo /tmp/awscliv2.zip "https://awscli.amazonaws.com/awscli-exe-linux-${aws_arch}-${AWS_CLI_VERSION}.zip" \
-	&& printf '%s  %s\n' "$aws_sha" /tmp/awscliv2.zip | sha256sum -c - \
-	&& unzip -q /tmp/awscliv2.zip -d /tmp \
-	&& /tmp/aws/install --install-dir /usr/local/aws-cli --bin-dir /usr/local/bin \
+	&& curl -fsSLo /tmp/aws-cli.tar.gz "https://github.com/aws/aws-cli/archive/refs/tags/${AWS_CLI_VERSION}.tar.gz" \
+	&& printf '%s  %s\n' "$AWS_CLI_SOURCE_SHA256" /tmp/aws-cli.tar.gz | sha256sum -c - \
+	&& python -m venv /opt/aws-cli \
+	&& /opt/aws-cli/bin/pip install --no-cache-dir /tmp/aws-cli.tar.gz \
+	&& ln -s /opt/aws-cli/bin/aws /usr/local/bin/aws \
 	&& curl -fsSLo /tmp/google-cloud-cli.tar.gz "https://storage.googleapis.com/cloud-sdk-release/google-cloud-cli-${GCLOUD_CLI_VERSION}-linux-${gcloud_arch}.tar.gz" \
 	&& printf '%s  %s\n' "$gcloud_sha" /tmp/google-cloud-cli.tar.gz | sha256sum -c - \
 	&& tar -xzf /tmp/google-cloud-cli.tar.gz -C /usr/local \
+	&& rm -rf /usr/local/google-cloud-sdk/platform/bundledpythonunix \
 	&& ln -s /usr/local/google-cloud-sdk/bin/gcloud /usr/local/bin/gcloud \
 	&& curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" \
 	&& printf '%s  %s\n' "$kubectl_sha" /usr/local/bin/kubectl | sha256sum -c - \
@@ -78,7 +96,7 @@ RUN case "$TARGETARCH" in \
 	&& aws --version \
 	&& gcloud --version \
 	&& kubectl version --client=true \
-	&& rm -rf /tmp/aws /tmp/awscliv2.zip /tmp/google-cloud-cli.tar.gz \
+	&& rm -rf /tmp/aws-cli.tar.gz /tmp/google-cloud-cli.tar.gz \
 	&& apt-get purge -y build-essential curl unzip \
 	&& apt-get autoremove -y \
 	&& rm -rf /var/lib/apt/lists/* \

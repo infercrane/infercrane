@@ -78,6 +78,9 @@ deployments use `provider_account` billing on the account configured for the con
 - `*` is refused at startup when managed deployments, managed sandboxes, or hosted sign-up
   auto-provisioning is enabled. Name the workspaces there instead.
 - A provider that is not `ready` stays unavailable whatever the grant says.
+- Workers on these providers read the one worker credential you provisioned for the adapter, which
+  is `INFERCRANE_API_KEY`. A granted workspace can run its own image there, and that image can read
+  the credential. Grant only workspaces you trust as operators of this control plane.
 
 ## Data residency and production qualification
 
@@ -185,6 +188,11 @@ the actual launch or a provider-specific read-only probe supplies evidence.
 
 ## RunPod
 
+On the hosted service, connect your own RunPod account in the dashboard under **Settings →
+Connections**: create an API key in the RunPod console under **Settings → API Keys**, paste it, and
+deploy with `--compute-connection LABEL`. [Your first open model](/first-model) walks every step.
+The rest of this section is for a control plane you run yourself.
+
 Native RunPod Pods are the qualified self-serve BYOC path. Set
 `INFERCRANE_CREDENTIAL_ENCRYPTION_KEY` and `INFERCRANE_WORKER_CREDENTIAL_KEY` to separate random
 values of at least 32 bytes on the control plane, then create a tenant connection through
@@ -201,6 +209,11 @@ error before any provider call.
 InferCrane Cloud capacity. A tenant BYOC deployment never inherits it. Native RunPod Pods do not
 depend on a third-party catalog. Declare a SkyPilot provider manifest only when intentionally using
 its operator-managed long-tail execution path. Run `infercrane doctor --cloud` before provisioning.
+
+To let workspaces connect their own AWS account by IAM role, see
+[Connect your AWS account from the dashboard](/integrations/aws-ec2#connect-your-aws-account-from-the-dashboard). It
+checks access, launch permission, and GPU quota; starting GPU servers in a connected AWS account is
+not open yet.
 
 For Serverless, create a RunPod vLLM template with `MODEL_NAME`, immutable `MODEL_REVISION`, and `RAW_OPENAI_OUTPUT=1`, then set `INFERCRANE_RUNPOD_SERVERLESS_TEMPLATE_ID`. `infercrane doctor --serverless` reads and validates the template without creating an endpoint.
 

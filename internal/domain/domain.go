@@ -13,6 +13,25 @@ import (
 var ErrNotFound = errors.New("not found")
 var ErrConflict = errors.New("conflict")
 
+// ErrWorkspaceSuspended refuses a principal whose workspace an operator has
+// suspended.
+var ErrWorkspaceSuspended = errors.New("workspace suspended")
+
+// ErrRateLimited refuses work that would exceed a configured rate.
+var ErrRateLimited = errors.New("rate limited")
+
+// ErrIdentityUnavailable means a sign-in could not be checked, for example
+// because the store did not answer. It is not a refusal: the caller retries.
+var ErrIdentityUnavailable = errors.New("identity check unavailable")
+
+// WorkspaceSuspension is an operator's block on one workspace.
+type WorkspaceSuspension struct {
+	TenantID    string    `json:"workspace_id"`
+	Reason      string    `json:"reason"`
+	SuspendedBy string    `json:"suspended_by"`
+	SuspendedAt time.Time `json:"suspended_at"`
+}
+
 // ErrResidency refuses a binding, route, or request that would let request
 // content leave a customer-cloud endpoint. It is a conflict.
 var ErrResidency = fmt.Errorf("%w: endpoint residency customer-cloud allows only servers an InferCrane agent owns", ErrConflict)
@@ -74,6 +93,7 @@ type DeploymentRevisionSpec struct {
 	RuntimeVersion         string                   `json:"runtime_version,omitempty"`
 	RuntimeArgs            []string                 `json:"runtime_args,omitempty"`
 	RuntimeEnv             map[string]string        `json:"runtime_env,omitempty"`
+	KernelConfigs          *KernelConfigSet         `json:"kernel_configs,omitempty"`
 	RoutingStrategy        string                   `json:"routing_strategy"`
 	MinReplicas            int                      `json:"min_replicas"`
 	MaxReplicas            int                      `json:"max_replicas"`
@@ -112,6 +132,34 @@ type ModelAdapter struct {
 	Repository string `json:"repository" yaml:"repository"`
 	Revision   string `json:"revision" yaml:"revision"`
 	Rank       int    `json:"rank,omitempty" yaml:"rank,omitempty"`
+}
+
+// KernelConfigSet is the engine's own kernels tuned for one GPU and the
+// shapes of one workload, delivered as data the engine reads at start: for
+// vLLM, fused-MoE tile settings in the files its tuned-config folder holds.
+// It carries no code. The engine reads a file only when its name matches the
+// model's shape and the GPU, and keeps its own setting for every other shape,
+// so a set that does not apply changes nothing. internal/kerneltuning
+// validates it.
+type KernelConfigSet struct {
+	Operator       string `json:"operator" yaml:"operator"`
+	Runtime        string `json:"runtime" yaml:"runtime"`
+	RuntimeVersion string `json:"runtime_version" yaml:"runtime_version"`
+	// Device is the GPU name as the engine writes it in a file name, such as
+	// NVIDIA_H100_80GB_HBM3.
+	Device string             `json:"device" yaml:"device"`
+	Tuner  string             `json:"tuner" yaml:"tuner"`
+	Digest string             `json:"digest" yaml:"digest"`
+	Files  []KernelConfigFile `json:"files" yaml:"files"`
+}
+
+// KernelConfigFile is one file of a KernelConfigSet. Content holds the
+// file's exact bytes as a string, so storage that rewrites JSON objects (a
+// jsonb column) cannot change what the digest names.
+type KernelConfigFile struct {
+	Name    string `json:"name" yaml:"name"`
+	Content string `json:"content" yaml:"content"`
+	SHA256  string `json:"sha256" yaml:"sha256"`
 }
 
 // ModelImport is model weights or a LoRA adapter in a customer's own S3 or GCS
@@ -548,7 +596,12 @@ type ColdStartStats struct {
 // BenchmarkResult is the persisted, reproducible summary of one AIPerf run.
 // Raw prompts and generated content are intentionally not part of this schema.
 type BenchmarkResult struct {
-	ID, TenantID, DeploymentID, DeploymentName, RevisionID  string
+	ID, TenantID, DeploymentID, DeploymentName, RevisionID string
+	// AgentID is set for a setup an InferCrane agent measured in the
+	// customer's cluster. RevisionID then holds the setup's own identity
+	// (agentsetup-... or agentserver-...), DeploymentID is empty, and
+	// DeploymentName holds the endpoint's name.
+	AgentID                                                 string
 	ModelArtifactID, ModelIdentity, Runtime, RuntimeVersion string
 	RuntimeConfigJSON, Provider, Region, GPU, ComputeMode   string
 	GPUCount                                                *int
@@ -631,6 +684,10 @@ type InferenceRecord struct {
 	FallbackReason                                       string
 	SessionIDHash, ParentSessionIDHash, SharedPrefixHash string
 	ToolPauseMS                                          *float64
+	// FallbackFromBindingID and FallbackFromRevisionID name the first route a
+	// failed-over request left: the request counts as one request and one
+	// error of that revision, besides being a request of the one that served it.
+	FallbackFromBindingID, FallbackFromRevisionID string
 }
 
 type ReplayTrace struct {
@@ -754,6 +811,18 @@ type AdoptedWorkload struct {
 	CreatedAt, UpdatedAt                          time.Time
 }
 
+// HostedModelAPIRequest is what InferCrane records about one hosted Model API
+// call: its billing reservation, found by the gateway's request ID. It holds
+// no content and no supplier identity. Hosted calls have no request log row,
+// so routing, status code, latency, and time to first token are not recorded.
+type HostedModelAPIRequest struct {
+	RequestID, Model, State          string
+	InputTokens, OutputTokens        *int
+	ChargedMicrousd                  *int64
+	ReservedAt, UpdatedAt            time.Time
+	TransmittedAt, ResponseStartedAt *time.Time
+}
+
 type RequestInspection struct {
 	InferenceRecord
 	LogicalModel, Environment, Endpoint, ServingPlan, Binding string `json:"-"`
@@ -852,19 +921,23 @@ type RevisionMetrics struct {
 	// OutputTokensPerSecond is, for request telemetry, the median successful
 	// request's output tokens per second of request time, so revisions that
 	// serve different shares of traffic compare on speed, not demand.
-	OutputTokensPerSecond *float64  `json:"output_tokens_per_second"`
-	SourcedHourlyCost     *float64  `json:"sourced_hourly_cost,omitempty"`
-	Compatible            *bool     `json:"compatible,omitempty"`
-	CompatibilityEvidence string    `json:"compatibility_evidence,omitempty"`
-	SyntheticValidation   bool      `json:"synthetic_validation"`
-	QualityScore          *float64  `json:"quality_score,omitempty"`
-	QualityPassed         *bool     `json:"quality_passed,omitempty"`
-	QualityComparable     *bool     `json:"quality_comparable,omitempty"`
-	QualityEvidenceID     string    `json:"quality_evidence_id,omitempty"`
-	QualitySuite          string    `json:"quality_suite,omitempty"`
-	QualitySampleCount    int       `json:"quality_sample_count,omitempty"`
-	QualityPairingDigest  string    `json:"quality_pairing_digest,omitempty"`
-	QualityScores         []float64 `json:"quality_scores,omitempty"`
+	OutputTokensPerSecond *float64 `json:"output_tokens_per_second"`
+	SourcedHourlyCost     *float64 `json:"sourced_hourly_cost,omitempty"`
+	// SourcedHourlyCostOrigin is where that price came from (pricewithheld
+	// origins), so a reader that may not see InferCrane's rate is served only
+	// the tenant's own.
+	SourcedHourlyCostOrigin string    `json:"sourced_hourly_cost_origin,omitempty"`
+	Compatible              *bool     `json:"compatible,omitempty"`
+	CompatibilityEvidence   string    `json:"compatibility_evidence,omitempty"`
+	SyntheticValidation     bool      `json:"synthetic_validation"`
+	QualityScore            *float64  `json:"quality_score,omitempty"`
+	QualityPassed           *bool     `json:"quality_passed,omitempty"`
+	QualityComparable       *bool     `json:"quality_comparable,omitempty"`
+	QualityEvidenceID       string    `json:"quality_evidence_id,omitempty"`
+	QualitySuite            string    `json:"quality_suite,omitempty"`
+	QualitySampleCount      int       `json:"quality_sample_count,omitempty"`
+	QualityPairingDigest    string    `json:"quality_pairing_digest,omitempty"`
+	QualityScores           []float64 `json:"quality_scores,omitempty"`
 }
 
 // QualityEvalEvidence pairs the newest signed candidate evidence for one
@@ -897,7 +970,10 @@ type QualityEvalSide struct {
 // attached, and QualityEvidenceSourceInferCrane for InferCrane's built-in
 // answer check, which also records the revision it compared against.
 type QualityEvidence struct {
-	ID, TenantID, DeploymentID, RevisionID                     string
+	ID, TenantID, DeploymentID, RevisionID string
+	// AgentID is set for evidence an InferCrane agent's answers produced;
+	// RevisionID then holds the setup's identity and DeploymentID is empty.
+	AgentID                                                    string
 	Suite, SuiteVersion, Evaluator, EvaluatorVersion           string
 	ArtifactDigest, PayloadDigest, Signature, PublicKey, KeyID string
 	Algorithm                                                  string
@@ -922,10 +998,48 @@ type QualityEvalSet struct {
 	CreatedAt                                            time.Time
 }
 
+// MigrationBaseline is what a migration on an endpoint is measured against:
+// a closed API behind an external binding (Target), or an open model the
+// customer already serves behind a deployment binding (Deployment, and the
+// active revision's Spec).
+type MigrationBaseline struct {
+	Endpoint   ResolvedEndpoint
+	Binding    BackendBinding
+	Target     Target
+	Deployment Deployment
+	Spec       DeploymentRevisionSpec
+}
+
+// Dataset is a registered evaluation or training set: its manifest
+// (internal/dataset), never its text.
+type Dataset struct {
+	ID, TenantID, ContentDigest, Name, Kind string
+	Records                                 int
+	Manifest                                json.RawMessage
+	ManifestDigest, CreatedBy               string
+	ExpiresAt                               *time.Time
+	CreatedAt                               time.Time
+	// StoredByInferCrane is true when an eval set with the same digest was
+	// uploaded, so its text is in InferCrane's database too.
+	StoredByInferCrane bool
+}
+
 type EnvironmentPromotion struct {
 	ID, TenantID, SourceEndpointID, SourcePlanID             string
 	DestinationEndpointID, DestinationPlanID, IdempotencyKey string
 	CreatedAt                                                time.Time
+}
+
+// AgentReleaseGuardEvaluation is Release Guard's decision on a setup an
+// InferCrane agent measured, before any rollout: the setup's runs against
+// the endpoint's own server's runs in the same windows. Setups are named by
+// their agent identities (agentsetup-, agentserver-).
+type AgentReleaseGuardEvaluation struct {
+	ID, TenantID, AgentID, CampaignID, CandidateID string
+	ActiveSetupID, CandidateSetupID, BenchmarkID   string
+	Decision                                       string
+	ReasonCodesJSON, MetricsJSON, PolicyJSON       string
+	CreatedAt                                      time.Time
 }
 
 type ReleaseGuardEvaluation struct {
@@ -956,11 +1070,101 @@ type ReleaseGuardMonitor struct {
 	Deadline, CreatedAt, UpdatedAt                                     time.Time
 }
 
+// Rollout event types, as deployment_events records them.
+const (
+	RolloutEventPromoted       = "revision_promoted"
+	RolloutEventRejected       = "revision_rejected"
+	RolloutEventRolledBack     = "revision_rolled_back"
+	RolloutEventAutoRolledBack = "revision_auto_rolled_back"
+)
+
+// CampaignActivity is the latest moment, inside a time window, at which one
+// of an optimization run's setups entered a state.
+type CampaignActivity struct {
+	CampaignID string
+	At         time.Time
+}
+
+// RolloutEvent is one recorded rollout decision on a deployment. RevisionID
+// is the revision the decision is about: the one promoted, the one rejected,
+// or the one a rollback took out of service. RestoredRevisionID is the
+// revision a rollback put back; Reason is the recorded reason of a rejection
+// or a rollback.
+type RolloutEvent struct {
+	ID, DeploymentID, DeploymentName, Type string
+	RevisionID, RestoredRevisionID, Reason string
+	CreatedAt                              time.Time
+}
+
+// RevisionRollout is everything recorded about one deployment revision's
+// rollout: the revision row, the latest Release Guard evaluation that judged
+// it as a candidate, the monitor that watched it after promotion, and the
+// rollback that took it out of service. Each pointer is nil when no such row
+// exists.
+type RevisionRollout struct {
+	DeploymentName string
+	// DeploymentDeleted is true once the deployment was asked to be deleted;
+	// its revision rows keep the state they had.
+	DeploymentDeleted bool
+	Revision          DeploymentRevision
+	Evaluation        *ReleaseGuardEvaluation
+	Monitor           *ReleaseGuardMonitor
+	Undone            *RolloutEvent
+	// PromoteErrorCode is the error code of the operation that rolled the
+	// revision out, when Release Guard's watch rejected the revision and
+	// that operation failed. A failed automatic rollback is recorded there.
+	PromoteErrorCode string
+}
+
 type RouterGeneration struct {
 	ID, DeploymentID, OwnerID, Strategy, WorkerSetHash, InternalEndpoint, Status string
 	Generation                                                                   int
 	CreatedAt                                                                    time.Time
 }
+
+// ErrMigrationBaselineNotRouted: a migration's canary was refused because
+// its open-model baseline is not yet routed and ready on the endpoint. It is
+// transient; the canary can be taken once the baseline serves.
+var ErrMigrationBaselineNotRouted = errors.New("the migration's baseline is not routed and ready on the endpoint yet")
+
+// ErrDatasetNoUpload: a registration was to be deleted with its uploaded
+// copy, and the set has none. Nothing is deleted.
+var ErrDatasetNoUpload = errors.New("the set has no copy uploaded to InferCrane")
+
+// DatasetReferences counts what still names a set whose uploaded copy was
+// deleted: runs awaiting approval, runs in progress (approved, running, or
+// ranked with checks still to come), and Stay optimized policies. Each waits
+// until the set is uploaded again.
+type DatasetReferences struct {
+	RunsAwaitingApproval  int `json:"runs_awaiting_approval"`
+	RunsInProgress        int `json:"runs_in_progress"`
+	StayOptimizedPolicies int `json:"stay_optimized_policies"`
+}
+
+// ErrMigrationVerdictSuperseded: a migration step cited a PASS verdict that a
+// newer verdict for the same campaign, setup and revision (an UNKNOWN or a
+// BLOCK from later evidence) replaced. The newest verdict decides, so the
+// step is refused for good; a new Proof can pass again.
+var ErrMigrationVerdictSuperseded = errors.New("a newer migration verdict for this setup's revision is not PASS")
+
+// ErrMigrationPlanChanged: a migration step was prepared against a plan the
+// endpoint no longer serves, either the one the caller said it saw
+// (expected_plan_id) or the one the step read, because another step landed
+// first. Nothing changed; the caller reads the endpoint and decides again.
+var ErrMigrationPlanChanged = errors.New("the endpoint's serving plan changed")
+
+// ErrMigrationAbandonWouldCommit: abandon was asked from primary while the
+// baseline cannot serve, so it could only leave the new model alone, which is
+// finish. Nothing changed.
+var ErrMigrationAbandonWouldCommit = errors.New("the migration is on primary and its baseline cannot serve, so abandon would commit to the new model")
+
+// A migration campaign's baseline kind, recorded when the campaign is
+// created: a closed API behind an external binding, or an open model the
+// endpoint already serves through a deployment binding.
+const (
+	MigrationBaselineClosedAPI  = "closed_api"
+	MigrationBaselineDeployment = "deployment"
+)
 
 type Replica struct {
 	ID, TenantID, DeploymentID, RevisionID, ExternalKey, LifecycleState string
@@ -1019,9 +1223,18 @@ type OptimizationCampaign struct {
 	ID, TenantID, IdempotencyKey, InputDigest, ModelIdentity, Objective string
 	Source, Intent, TargetDeployment, State, ProposalJSON               string
 	ApprovedBy, FailureCode                                             string
+	// TargetEndpoint and AgentID name the endpoint an evolve_endpoint run
+	// improves when an InferCrane agent serves it; the agent measures every
+	// setup in the customer's cluster. TargetDeployment is then empty.
+	TargetEndpoint, AgentID string
 	// OriginJSON is continualoptimizer.Origin for a run a Stay optimized
 	// check proposed; empty for a run a person created.
-	OriginJSON                    string
+	OriginJSON string
+	// MigrationBaselineKind is MigrationBaselineClosedAPI or
+	// MigrationBaselineDeployment for a migration campaign, recorded when it
+	// was created; empty for any other campaign, and for a migration campaign
+	// created before it was recorded (its baseline kind is then unknown).
+	MigrationBaselineKind         string
 	MaxCandidates                 int
 	ApprovedMaxCostUSD            *float64
 	ApprovalExpiresAt, ApprovedAt *time.Time

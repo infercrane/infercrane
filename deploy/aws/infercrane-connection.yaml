@@ -1,0 +1,113 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  InferCrane AWS connection (v1). Creates one IAM role that InferCrane assumes,
+  only with your workspace's external ID, to check access and GPU quota and to
+  start and stop GPU servers it tags infercrane:managed=true. It creates no
+  servers, networks, or keys. Delete the stack to disconnect.
+
+Parameters:
+  InferCranePrincipalArn:
+    Type: String
+    Description: The InferCrane control plane identity that may assume the role. Filled in by the dashboard link.
+    AllowedPattern: "^arn:aws:iam::[0-9]{12}:(user|role)/[\\w+=,.@/-]+$"
+  ExternalId:
+    Type: String
+    Description: Your workspace's external ID. Filled in by the dashboard link; the role refuses InferCrane without it.
+    MinLength: 16
+    MaxLength: 128
+    AllowedPattern: "^[\\w+=,.@:/-]+$"
+
+Resources:
+  InferCraneRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Assumed by InferCrane with this workspace's external ID.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Ref InferCranePrincipalArn
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                sts:ExternalId: !Ref ExternalId
+      Tags:
+        - Key: infercrane:connection
+          Value: "v1"
+      Policies:
+        - PolicyName: InferCraneReadAccountForGPUs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadEC2
+                Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - ec2:DescribeInstanceTypes
+                  - ec2:DescribeInstanceTypeOfferings
+                  - ec2:DescribeImages
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeVpcs
+                  - ec2:DescribeVolumes
+                  - ec2:DescribeSnapshots
+                Resource: "*"
+              - Sid: ReadGPUQuota
+                Effect: Allow
+                Action:
+                  - servicequotas:GetServiceQuota
+                  - servicequotas:ListServiceQuotas
+                Resource: "*"
+              - Sid: ReadPublicGPUImageIDs
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:*::parameter/aws/service/deeplearning/*"
+        - PolicyName: InferCraneManageTaggedGPUServers
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # A launch is allowed only when the new server and its disks are
+              # tagged infercrane:managed=true at creation.
+              - Sid: LaunchOnlyTaggedServers
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:volume/*"
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/infercrane:managed: "true"
+              - Sid: LaunchIntoExistingNetworkAndImages
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:subnet/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:network-interface/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:*::image/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:*::snapshot/*"
+              - Sid: TagOnlyAtLaunch
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"
+                  - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:volume/*"
+                Condition:
+                  StringEquals:
+                    ec2:CreateAction: RunInstances
+              - Sid: StopOnlyTaggedServers
+                Effect: Allow
+                Action:
+                  - ec2:TerminateInstances
+                  - ec2:GetConsoleOutput
+                Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals:
+                    ec2:ResourceTag/infercrane:managed: "true"
+
+Outputs:
+  RoleArn:
+    Description: Paste this into the InferCrane dashboard.
+    Value: !GetAtt InferCraneRole.Arn

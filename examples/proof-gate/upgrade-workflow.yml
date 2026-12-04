@@ -1,0 +1,61 @@
+# Copy to .github/workflows/upgrade-proof.yml. When a pull request moves the
+# serving spec to a new engine release (runtime.version, or the image of a
+# setup that pins its own) or to another model, it proves the upgrade on your
+# own servers before it ships: the InferCrane agent that serves support-bot
+# runs the upgraded setup on its own server beside the endpoint's server, on
+# the same requests, confirms a gain on a fresh server, and checks the answers.
+# The check fails on BLOCK or UNKNOWN. A pull request that changes nothing the
+# run would measure is skipped and spends nothing. A new runtime.version on the
+# same image fails and says which image to name. One that changes anything
+# else, such as an engine argument, fails and says what it changes: prove it
+# with proof: change.
+name: upgrade proof
+on:
+  pull_request:
+    paths:
+      - deploy/support-bot.yaml
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: upgrade-proof-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Pin a release tag or full commit SHA that includes proof: upgrade.
+      - id: gate
+        uses: infercrane/infercrane/actions/infercrane@COMMIT_SHA
+        with:
+          mode: proof-gate
+          proof: upgrade
+          spec: deploy/support-bot.yaml
+          # The agent's endpoint: its own server is the current setup, as the
+          # spec on the base commit declares it. Remove it to prove the
+          # upgrade on fresh servers that InferCrane starts instead.
+          endpoint: support-bot
+          objective: throughput
+          # A model change is judged on a task set of at least 100 items: the
+          # digest of one kept beside the agent, or the path of its file here.
+          # eval-set: evals/support-tasks.json
+          max-cost-usd: "5"
+          proof-timeout: 3h
+          on-watch: neutral
+        env:
+          INFERCRANE_URL: ${{ secrets.INFERCRANE_URL }}
+          INFERCRANE_API_KEY: ${{ secrets.INFERCRANE_API_KEY }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: infercrane-upgrade-proof
+          path: |
+            infercrane-delivery.json
+            infercrane-proof-report.json

@@ -13,6 +13,7 @@ import (
 	"github.com/infercrane/infercrane/internal/optimizer"
 	"github.com/infercrane/infercrane/internal/performanceprofile"
 	"github.com/infercrane/infercrane/internal/pricing"
+	"github.com/infercrane/infercrane/internal/support"
 	"github.com/infercrane/infercrane/internal/workflows"
 )
 
@@ -325,7 +326,7 @@ func compositeFixture(t *testing.T, intent string, now time.Time) (*compositeSto
 	t.Helper()
 	draft := optimizer.DeploymentDraft{APIVersion: "infercrane.dev/v1", Kind: "Deployment", Name: "qwen-interactive"}
 	draft.Model.ID, draft.Model.Revision = "Qwen/Qwen3-8B", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	draft.Runtime.Engine, draft.Runtime.Version = "vllm", "0.8.5.post1"
+	draft.Runtime.Engine, draft.Runtime.Version = "vllm", support.DefaultRuntimeVersion
 	draft.Compute.Mode, draft.Resources.GPU = "elastic", "L40S"
 	draft.Provider.Cloud, draft.Provider.Adapter, draft.Provider.Region = "aws", "aws-ec2", "eu-central-1"
 	draft.Scaling.MinReplicas, draft.Scaling.MaxReplicas = 1, 1
@@ -392,5 +393,35 @@ func TestChildCompleteKeepsThePermanentChildFailureCode(t *testing.T) {
 	err = childComplete(domain.Operation{Status: "failed", ErrorCode: "unsupported_tuple", Retryable: true}, "candidate deployment")
 	if !errors.As(err, &failure) || !failure.Retryable || failure.Code != "optimization_child_retryable" {
 		t.Fatalf("a retryable child failure became permanent: %#v", err)
+	}
+}
+
+func TestCandidateSetupsGetTheContextBoundTheirGPUNeeds(t *testing.T) {
+	draft := optimizer.DeploymentDraft{Name: "qwen"}
+	draft.Model.ID = "Qwen/Qwen3-8B"
+	draft.Runtime.Engine = "vllm"
+	draft.Runtime.Args = []string{"--enable-prefix-caching", "--max-num-batched-tokens", "16384"}
+	draft.Resources.GPU = "L4"
+	var tenants []string
+	driver := CompositeDriver{FitContext: func(_ context.Context, tenant string, request *workflows.CloudRequest) {
+		tenants = append(tenants, tenant)
+		if request.GPU == "L4" {
+			request.RuntimeArgs = append(request.RuntimeArgs, "--max-model-len", "8192")
+		}
+	}}
+	args := driver.fittedArgs(t.Context(), "tenant-1", draft)
+	if strings.Join(args, " ") != "--enable-prefix-caching --max-num-batched-tokens 16384 --max-model-len 8192" || len(tenants) != 1 || tenants[0] != "tenant-1" {
+		t.Fatalf("fitted args=%v tenants=%v", args, tenants)
+	}
+	if len(draft.Runtime.Args) != 3 {
+		t.Fatalf("fitting changed the stored proposal's arguments: %v", draft.Runtime.Args)
+	}
+	revision := draftRevisionSpec(draft)
+	revision.RuntimeArgs = driver.fittedArgs(t.Context(), "tenant-1", draft)
+	if strings.Join(revision.RuntimeArgs, " ") != strings.Join(args, " ") {
+		t.Fatalf("an evolution revision must be bounded the same way: %v", revision.RuntimeArgs)
+	}
+	if got := (CompositeDriver{}).fittedArgs(t.Context(), "tenant-1", draft); strings.Join(got, " ") != "--enable-prefix-caching --max-num-batched-tokens 16384" {
+		t.Fatalf("without a fit the proposal's arguments stay: %v", got)
 	}
 }

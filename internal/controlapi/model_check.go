@@ -42,37 +42,10 @@ type modelCheckError struct {
 
 // runModelCheck reads one model from Hugging Face and evaluates it against
 // the pinned runtime registries and the GPUs this control plane can price.
-// A token, when named, is resolved here and never leaves this function.
 func (a API) runModelCheck(ctx context.Context, request modelCheckRequest) (*modelcheck.Report, *modelCheckError) {
-	if a.ModelCheck == nil {
-		return nil, &modelCheckError{Status: http.StatusNotImplemented, Code: codeMetadataAccessDisabled, Message: "Hugging Face metadata access is turned off on this control plane, so models outside the reviewed catalog cannot be checked."}
-	}
-	registries, err := modelcheck.Registries()
-	if err != nil {
-		return nil, &modelCheckError{Status: http.StatusInternalServerError, Code: "internal", Message: "runtime model registries could not be read"}
-	}
-	read := modelcheck.Request{Repository: request.Repository, Revision: request.Revision}
-	if request.ModelSecretReferenceID != "" {
-		token, failure := a.huggingFaceToken(ctx, request.Tenant, request.ModelSecretReferenceID)
-		if failure != nil {
-			return nil, failure
-		}
-		read.Token, read.Scope = token, request.Tenant+"/"+request.ModelSecretReferenceID
-	}
-	model, err := a.ModelCheck.Resolve(ctx, read)
-	if err != nil {
-		var checkErr *modelcheck.Error
-		if !errors.As(err, &checkErr) {
-			return nil, &modelCheckError{Status: http.StatusBadGateway, Code: modelcheck.CodeUnavailable, Message: "Hugging Face could not be read"}
-		}
-		status := map[string]int{modelcheck.CodeInvalidModel: http.StatusBadRequest, modelcheck.CodeModelNotFound: http.StatusNotFound, modelcheck.CodeRevisionNotFound: http.StatusNotFound, modelcheck.CodeTokenRejected: http.StatusUnprocessableEntity}[checkErr.Code]
-		if status == 0 {
-			status = http.StatusBadGateway
-			if checkErr.Timeout {
-				status = http.StatusGatewayTimeout
-			}
-		}
-		return nil, &modelCheckError{Status: status, Code: checkErr.Code, Message: checkErr.Message, Client: checkErr.Code == modelcheck.CodeInvalidModel}
+	model, registries, failure := a.readModel(ctx, request)
+	if failure != nil {
+		return nil, failure
 	}
 	now := time.Now().UTC()
 	var gpus []modelcheck.GPU
@@ -81,6 +54,43 @@ func (a API) runModelCheck(ctx context.Context, request modelCheckRequest) (*mod
 	}
 	report := modelcheck.Evaluate(model, modelcheck.EvaluateOptions{ContextTokens: request.ContextTokens, Concurrency: request.Concurrency, GPUs: gpus, Registries: registries, Now: now})
 	return &report, nil
+}
+
+// readModel reads one model from Hugging Face, with the pinned runtime
+// registries a check evaluates it against. A token, when named, is resolved
+// here and never leaves this function.
+func (a API) readModel(ctx context.Context, request modelCheckRequest) (modelcheck.Model, modelcheck.RegistrySnapshot, *modelCheckError) {
+	if a.ModelCheck == nil {
+		return modelcheck.Model{}, modelcheck.RegistrySnapshot{}, &modelCheckError{Status: http.StatusNotImplemented, Code: codeMetadataAccessDisabled, Message: "Hugging Face metadata access is turned off on this control plane, so models outside the reviewed catalog cannot be checked."}
+	}
+	registries, err := modelcheck.Registries()
+	if err != nil {
+		return modelcheck.Model{}, modelcheck.RegistrySnapshot{}, &modelCheckError{Status: http.StatusInternalServerError, Code: "internal", Message: "runtime model registries could not be read"}
+	}
+	read := modelcheck.Request{Repository: request.Repository, Revision: request.Revision}
+	if request.ModelSecretReferenceID != "" {
+		token, failure := a.huggingFaceToken(ctx, request.Tenant, request.ModelSecretReferenceID)
+		if failure != nil {
+			return modelcheck.Model{}, modelcheck.RegistrySnapshot{}, failure
+		}
+		read.Token, read.Scope = token, request.Tenant+"/"+request.ModelSecretReferenceID
+	}
+	model, err := a.ModelCheck.Resolve(ctx, read)
+	if err != nil {
+		var checkErr *modelcheck.Error
+		if !errors.As(err, &checkErr) {
+			return modelcheck.Model{}, modelcheck.RegistrySnapshot{}, &modelCheckError{Status: http.StatusBadGateway, Code: modelcheck.CodeUnavailable, Message: "Hugging Face could not be read"}
+		}
+		status := map[string]int{modelcheck.CodeInvalidModel: http.StatusBadRequest, modelcheck.CodeModelNotFound: http.StatusNotFound, modelcheck.CodeRevisionNotFound: http.StatusNotFound, modelcheck.CodeTokenRejected: http.StatusUnprocessableEntity}[checkErr.Code]
+		if status == 0 {
+			status = http.StatusBadGateway
+			if checkErr.Timeout {
+				status = http.StatusGatewayTimeout
+			}
+		}
+		return modelcheck.Model{}, modelcheck.RegistrySnapshot{}, &modelCheckError{Status: status, Code: checkErr.Code, Message: checkErr.Message, Client: checkErr.Code == modelcheck.CodeInvalidModel}
+	}
+	return model, registries, nil
 }
 
 // huggingFaceToken resolves the tenant's saved Hugging Face token reference.
@@ -170,7 +180,10 @@ func reviewedCatalogName(repository string) string {
 func (a API) unreviewedForPlan(ctx context.Context, tenant string, request intentplan.Request) (*intentplan.UnreviewedModel, *modelCheckError) {
 	repository := intentplan.UnreviewedRepository(request)
 	recipes := curatedrecipe.All()
-	if repository == "" || intentplan.ResolvesReviewed(recipes, request) {
+	// A Start request sizes a workload only against starting setups, which a
+	// model outside the catalog never has, so it reads nothing from Hugging
+	// Face.
+	if repository == "" || intentplan.ResolvesReviewed(recipes, request) || intentplan.StartRequested(request) {
 		return nil, nil
 	}
 	report, failure := a.runModelCheck(ctx, modelCheckRequest{Tenant: tenant, Repository: repository, Revision: intentplan.UnreviewedRevision(request), ModelSecretReferenceID: request.ModelSecretReferenceID, ContextTokens: request.ContextTokens, Concurrency: request.Concurrency})
@@ -221,5 +234,23 @@ func (a API) checkUncatalogedProposal(ctx context.Context, tenant string, reques
 	if request.MaxModelLen == 0 && report.Task == modelcheck.TaskChat {
 		request.MaxModelLen = report.Memory.ContextTokens
 	}
+	addModelMemory(request.Diagnosis, *report)
 	return nil
+}
+
+// addModelMemory gives a diagnosis the model's memory as the check read it:
+// the bytes its served weights take and the KV cache bytes one token takes.
+// The planner predicts from them how much cache room FP8 weights would free
+// and how much of each step's reads the KV cache is. A fact the check could
+// not read is left out, and the planner then predicts without it.
+func addModelMemory(diagnosis *optimizer.Diagnosis, report modelcheck.Report) {
+	weights, perToken := report.Memory.WeightsBytes, report.Config.KVCacheBytesPerToken
+	if diagnosis == nil || weights == nil || perToken == nil || *weights <= 0 || *perToken <= 0 {
+		return
+	}
+	if diagnosis.Signals == nil {
+		diagnosis.Signals = map[string]float64{}
+	}
+	diagnosis.Signals[optimizer.SignalModelWeightsBytes] = float64(*weights)
+	diagnosis.Signals[optimizer.SignalKVCacheBytesPerToken] = float64(*perToken)
 }

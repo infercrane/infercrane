@@ -152,7 +152,7 @@ func runCleanedCampaign(t *testing.T, ctx context.Context, s *Store, selected, r
 
 func loadCleanedReport(t *testing.T, ctx context.Context, s *Store, id string) optimizationreport.Report {
 	t.Helper()
-	report, err := optimizationreport.Load(ctx, s, "global", id)
+	report, err := optimizationreport.Load(ctx, s, "global", id, optimizationreport.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

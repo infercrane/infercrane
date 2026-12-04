@@ -391,6 +391,21 @@ func validateActiveActiveIdentities(identities []activeActiveIdentity) error {
 }
 
 func (s *Store) SetEndpointPlan(ctx context.Context, tenant, name, planID, slot string) error {
+	return s.setEndpointPlan(ctx, tenant, name, planID, slot, nil)
+}
+
+// errServingPlanAlreadyActive: the plan staged as the candidate is the one
+// the endpoint already serves.
+var errServingPlanAlreadyActive = fmt.Errorf("%w: the endpoint already serves this plan", ErrConflict)
+
+// errEndpointPlanChanged: another change to the endpoint's plans landed while
+// a migration step was being taken, so the step is refused, not applied to a
+// state it was not prepared for.
+var errEndpointPlanChanged = fmt.Errorf("%w: %w while this step was taken: another step landed first; read the endpoint and try again", ErrConflict, domain.ErrMigrationPlanChanged)
+
+// setEndpointPlan sets one of the endpoint's plan slots under the endpoint
+// row's lock. With expectedActive, the endpoint must still serve that plan.
+func (s *Store) setEndpointPlan(ctx context.Context, tenant, name, planID, slot string, expectedActive *string) error {
 	if slot != "active" && slot != "candidate" {
 		return errors.New("slot must be active or candidate")
 	}
@@ -405,14 +420,20 @@ func (s *Store) SetEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 	} else if err != nil {
 		return err
 	}
-	var planEndpoint string
-	if err = tx.QueryRowContext(ctx, `SELECT endpoint_id FROM serving_plans WHERE id=? AND tenant_id=?`, planID, tenant).Scan(&planEndpoint); errors.Is(err, sql.ErrNoRows) {
+	if expectedActive != nil && activePlanID != *expectedActive {
+		return errEndpointPlanChanged
+	}
+	var planEndpoint, migrationVerdictID, planSpec string
+	if err = tx.QueryRowContext(ctx, `SELECT endpoint_id,COALESCE(spec_json::jsonb->>'migration_verdict_id',''),spec_json::text FROM serving_plans WHERE id=? AND tenant_id=?`, planID, tenant).Scan(&planEndpoint, &migrationVerdictID, &planSpec); errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return err
 	}
 	if planEndpoint != endpointID {
 		return fmt.Errorf("%w: serving plan belongs to another endpoint", ErrConflict)
+	}
+	if slot == "candidate" && planID == activePlanID {
+		return errServingPlanAlreadyActive
 	}
 	if slot == "active" && activePlanID != "" {
 		if candidatePlanID != planID {
@@ -428,6 +449,26 @@ func (s *Store) SetEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 		}
 		if decision != "PASS" || evaluatedActive != activePlanID {
 			return fmt.Errorf("%w: current endpoint candidate lacks a PASS decision against the current active plan", ErrConflict)
+		}
+	}
+	if slot == "active" {
+		// Under the endpoint's lock, the PASS a step rests on is read again: a
+		// verdict recorded after the guard read them still supersedes it.
+		// Verdict writes take this lock too (RecordMigrationVerdict), so either
+		// this read sees the verdict, or the verdict is recorded after the step
+		// landed. Rollback and abandon to the baseline rest on no PASS.
+		restsOn, restErr := migrationPassRestedOn(ctx, tx, tenant, activePlanID, migrationVerdictID, planSpec)
+		if restErr != nil {
+			return restErr
+		}
+		if restsOn != nil {
+			newer, newerErr := supersedingMigrationVerdict(ctx, tx, tenant, *restsOn)
+			if newerErr != nil {
+				return newerErr
+			}
+			if newer != nil {
+				return &migrationSupersededError{by: *newer}
+			}
 		}
 	}
 	column := "candidate_serving_plan_id"
@@ -446,6 +487,55 @@ func (s *Store) SetEndpointPlan(ctx context.Context, tenant, name, planID, slot 
 		return err
 	}
 	return tx.Commit()
+}
+
+// migrationPassRestedOn is the migration PASS an activation rests on: the
+// verdict the new plan cites (canary, primary), or, for a plan that cites
+// none, the active plan's verdict when the new plan serves that verdict's
+// deployment without its baseline (finish, abandon to the new model). It is
+// nil for every other plan: rollback and abandon to the baseline, a plan to
+// another binding, and a verdict that is not found (validateMigrationPlan and
+// the guard refuse those).
+func migrationPassRestedOn(ctx context.Context, tx *tx, tenant, activePlanID, planVerdictID, planSpec string) (*domain.MigrationQualityVerdict, error) {
+	verdictID := planVerdictID
+	if verdictID == "" && activePlanID != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(spec_json::jsonb->>'migration_verdict_id','') FROM serving_plans WHERE id=? AND tenant_id=?`, activePlanID, tenant).Scan(&verdictID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if verdictID == "" {
+		return nil, nil
+	}
+	verdict, err := migrationVerdictRow(ctx, tx, tenant, verdictID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if planVerdictID == "" {
+		var plan canonicalPlan
+		if err = json.Unmarshal([]byte(planSpec), &plan); err != nil {
+			return nil, fmt.Errorf("read the serving plan: %w", err)
+		}
+		servesJudged := false
+		for _, planned := range plan.Bindings {
+			if planned.BindingID == verdict.BindingID {
+				// The plan keeps the baseline the verdict judged against.
+				return nil, nil
+			}
+			var deploymentID string
+			if err = tx.QueryRowContext(ctx, `SELECT COALESCE(deployment_id,'') FROM backend_bindings WHERE id=? AND tenant_id=?`, planned.BindingID, tenant).Scan(&deploymentID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			servesJudged = servesJudged || (deploymentID != "" && deploymentID == verdict.DeploymentID)
+		}
+		if !servesJudged {
+			// A plan to another binding does not rest on this PASS.
+			return nil, nil
+		}
+	}
+	return &verdict, nil
 }
 
 // StageEnvironmentPromotion atomically copies the source endpoint's active

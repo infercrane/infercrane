@@ -57,6 +57,9 @@ func useKeychain(t *testing.T, available bool) *memoryKeychain {
 	t.Setenv("INFERCRANE_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	t.Setenv("INFERCRANE_API_KEY", "")
 	t.Setenv("INFERCRANE_URL", "")
+	t.Setenv("INFERCRANE_CONTROL_URL", "")
+	t.Setenv("INFERCRANE_AGENT_KEY", "")
+	t.Setenv("INFERCRANE_DATABASE_URL", "")
 	t.Setenv("INFERCRANE_CONSOLE_URL", "")
 	t.Setenv("INFERCRANE_CREDENTIAL_STORE", "")
 	return fake
@@ -77,7 +80,11 @@ func TestLoginKeyGoesToTheKeychainAndNeverToTheConfigFile(t *testing.T) {
 	if strings.Contains(string(body), loginKey) || !strings.Contains(string(body), `"credential_store": "keychain"`) {
 		t.Fatalf("config file=%s", body)
 	}
-	if fake.items["work@127.0.0.1:8080"] != loginKey {
+	scope, err := configKeychainScope()
+	if err != nil || scope == "" {
+		t.Fatalf("a temporary config file must get a scope: %q %v", scope, err)
+	}
+	if fake.items["work@127.0.0.1:8080:"+scope] != loginKey {
 		t.Fatalf("keychain=%v", fake.items)
 	}
 	cfg, err := LoadClient()
@@ -190,5 +197,32 @@ func TestServerConsoleURLIsValidated(t *testing.T) {
 	t.Setenv("INFERCRANE_CONSOLE_URL", "javascript:alert(1)")
 	if _, err = Load(); err == nil {
 		t.Fatal("invalid console URL was accepted")
+	}
+}
+
+// A context saved for the hosted product keeps its dashboard. A run that
+// points the CLI at another control plane with INFERCRANE_URL, such as a
+// local stack, gets no link from it: the live L4 run of 26 Nov printed the
+// hosted dashboard for a workload on a laptop's control plane.
+func TestAnotherControlPlaneDoesNotInheritTheSavedDashboard(t *testing.T) {
+	useKeychain(t, true)
+	if _, err := SaveClientLogin(ClientLogin{Context: "hosted", ControlURL: "https://api.infercrane.com", ConsoleURL: HostedConsoleURL, APIKey: loginKey}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := LoadClient(); err != nil || cfg.ConsoleURL != HostedConsoleURL {
+		t.Fatalf("saved context: console=%q err=%v", cfg.ConsoleURL, err)
+	}
+	t.Setenv("INFERCRANE_URL", "https://api.infercrane.com/")
+	if cfg, err := LoadClient(); err != nil || cfg.ConsoleURL != HostedConsoleURL {
+		t.Fatalf("same control plane: console=%q err=%v", cfg.ConsoleURL, err)
+	}
+	t.Setenv("INFERCRANE_URL", "http://127.0.0.1:18081")
+	t.Setenv("INFERCRANE_API_KEY", "ic_from_environment_0000000000")
+	if cfg, err := LoadClient(); err != nil || cfg.ConsoleURL != "" || cfg.ControlURL != "http://127.0.0.1:18081" {
+		t.Fatalf("local control plane: console=%q control=%q err=%v", cfg.ConsoleURL, cfg.ControlURL, err)
+	}
+	t.Setenv("INFERCRANE_CONSOLE_URL", "http://127.0.0.1:3502")
+	if cfg, err := LoadClient(); err != nil || cfg.ConsoleURL != "http://127.0.0.1:3502" {
+		t.Fatalf("an explicit dashboard still applies: console=%q err=%v", cfg.ConsoleURL, err)
 	}
 }

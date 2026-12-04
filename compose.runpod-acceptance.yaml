@@ -47,6 +47,8 @@ services:
       target: runtime
     environment:
       INFERCRANE_API_KEY: infercrane-runpod-acceptance-key
+      # The CLI inside this container talks to its own control plane.
+      INFERCRANE_URL: http://127.0.0.1:8080
       INFERCRANE_DATABASE_URL: postgres://infercrane:infercrane@postgres:5432/infercrane_acceptance?sslmode=disable
       INFERCRANE_ENV: test
       INFERCRANE_INSTANCE_ID: runpod-acceptance

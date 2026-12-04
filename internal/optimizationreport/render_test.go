@@ -31,7 +31,7 @@ func TestTextLeadsWithOutcomesThenEvidence(t *testing.T) {
 		"Cost per 1M output tokens", "p95 time to first token", "Output tokens/s per user", "Output tokens/s per GPU", "Requests/s", "Answer quality · gsm8k", "Monthly cost at your traffic",
 		"How it was measured", "Noise band: ±3.0% on output throughput", "Load: a replay of your traffic",
 		"Every setup measured", "Bottleneck signals", "\nWinning setup\n", "\nYour current setup\n", "\nEvidence\n", "this report")
-	for _, want := range []string{"−23.1%", "better  noise ±3.0%", "no real difference  noise ±8.0%", "3 of the winner, taken in turns", "PASS", "730-hour month", "--max-num-seqs 256", "1 × H100 · aws eu-central-1 elastic · 1–2 replicas"} {
+	for _, want := range []string{"−23.1%", "better  noise ±3.0%", "no real difference  noise ±8.0%", "3 of the winner, each on its own server in the same time window", "PASS", "730-hour month", "--max-num-seqs 256", "1 × H100 · aws eu-central-1 elastic · 1–2 replicas"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("text lacks %q:\n%s", want, text)
 		}
@@ -194,5 +194,17 @@ func TestRenderersSayRunBaselineAndRollOut(t *testing.T) {
 	f.arms[2].state = optimizationcampaign.CandidateRejected
 	if text := Text(Document{Report: Assemble(f.evidence())}); !strings.Contains(text, "· rejected · ") {
 		t.Fatalf("a rejected setup lost its verdict:\n%s", text)
+	}
+}
+
+// A setup an agent refused says why in words, not as a code.
+func TestASetupAnAgentRefusedSaysWhy(t *testing.T) {
+	for code, want := range map[string]string{
+		optimizationcampaign.FailureAgentSetupNotPlainServer: "failed · the agent starts plain servers only, and this setup is another kind of server",
+		optimizationcampaign.FailureAgentSetupUnsupported:    "failed · the agent cannot start this setup yet",
+	} {
+		if words := statusWords(optimizationcampaign.CandidateFailed, code); words != want {
+			t.Fatalf("%s: %q", code, words)
+		}
 	}
 }

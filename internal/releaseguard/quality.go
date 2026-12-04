@@ -2,6 +2,7 @@ package releaseguard
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/infercrane/infercrane/internal/domain"
 )
@@ -15,6 +16,17 @@ const (
 	QualityWatch   = "WATCH"
 	QualityBlock   = "BLOCK"
 	QualityUnknown = "UNKNOWN"
+)
+
+// GradedEvaluator names InferCrane's graded check in evidence
+// (qualitycheck.GradedEvaluator). A graded row belongs to a migration, whose
+// signed verdict decides; Release Guard does not read that verdict, so it
+// reads such a row only as far as the row says it. From evaluator version
+// GradedPassedIsVerdictSince the candidate's row reads passed only for a PASS
+// verdict. Before it, the row read passed for an UNKNOWN verdict too.
+const (
+	GradedEvaluator            = "infercrane-graded"
+	GradedPassedIsVerdictSince = 3
 )
 
 // QualityEval is the verdict for one evaluation suite of the candidate against
@@ -118,7 +130,13 @@ func classifyQualityEval(policy domain.ReleaseGuardPolicy, mode string, eval dom
 		}
 	}
 	needsReference := policy.RequireQualityEvidence || policy.MaxQualityRegressionPercent != nil || mode == "bootstrap"
+	gradedVersion, versionErr := strconv.Atoi(eval.EvaluatorVersion)
+	graded := eval.Evaluator == GradedEvaluator
 	switch {
+	case graded && (versionErr != nil || gradedVersion < GradedPassedIsVerdictSince):
+		return qualityVerdict(out, QualityUnknown, "quality_graded_row_before_v3", nil, "A graded check row from evaluator version 2 or earlier reads passed for an UNKNOWN migration verdict too; the signed migration verdict decides")
+	case graded && !eval.Candidate.Passed:
+		return qualityVerdict(out, QualityUnknown, "quality_graded_verdict_not_pass", nil, "The graded check's migration verdict for this revision is not PASS; the signed verdict says which and why")
 	case !eval.Candidate.Passed:
 		return qualityVerdict(out, QualityBlock, "quality_evaluation_failed", nil, "Candidate failed its external semantic evaluation suite")
 	case policy.MinimumQualityScore != nil && eval.Candidate.Score < *policy.MinimumQualityScore:

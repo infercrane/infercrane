@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -54,12 +53,19 @@ func NewZAIAdapter(client *http.Client) *ZAIAdapter {
 
 func (*ZAIAdapter) Name() string { return ZAIAdapterName }
 
+func (*ZAIAdapter) ValidateRequest(request Request) error {
+	if err := validateZAIRequest(request); err != nil {
+		return refuseRequest(err)
+	}
+	return nil
+}
+
 func (a *ZAIAdapter) BuildRequest(ctx context.Context, target Target, request Request, credentials CredentialResolver) (*http.Request, error) {
 	if err := validateZAITarget(target); err != nil {
 		return nil, zaiInvalidRequest(err.Error())
 	}
 	if err := validateZAIRequest(request); err != nil {
-		return nil, zaiInvalidRequest(err.Error())
+		return nil, refuseRequest(err)
 	}
 	if credentials == nil {
 		return nil, zaiInternalBeforeTransmission("supplier credential resolver is unavailable", nil)
@@ -78,11 +84,16 @@ func (a *ZAIAdapter) BuildRequest(ctx context.Context, target Target, request Re
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
+	// Z.ai documents top_p and a single stop word. It has no seed or
+	// penalties: validateZAIRequest refuses non-zero penalties, and a seed is
+	// not sent because the OpenAI contract makes it best effort only.
 	payload := struct {
 		Model       string        `json:"model"`
 		Messages    []wireMessage `json:"messages"`
 		MaxTokens   int           `json:"max_tokens"`
 		Temperature *float64      `json:"temperature,omitempty"`
+		TopP        *float64      `json:"top_p,omitempty"`
+		Stop        []string      `json:"stop,omitempty"`
 		Stream      bool          `json:"stream"`
 		RequestID   string        `json:"request_id"`
 		Thinking    struct {
@@ -90,7 +101,8 @@ func (a *ZAIAdapter) BuildRequest(ctx context.Context, target Target, request Re
 		} `json:"thinking"`
 	}{
 		Model: target.SupplierModelID, Messages: make([]wireMessage, 0, len(request.Messages)),
-		MaxTokens: *request.MaxOutputTokens, Temperature: request.Temperature, Stream: request.Stream, RequestID: request.ID,
+		MaxTokens: *request.MaxOutputTokens, Temperature: request.Temperature, TopP: request.TopP, Stop: request.Stop,
+		Stream: request.Stream, RequestID: request.ID,
 	}
 	// Pin thinking instead of relying on a supplier default that can differ
 	// between endpoints or change independently of an InferCrane product.
@@ -310,35 +322,16 @@ func validateZAITarget(target Target) error {
 	return nil
 }
 
+// zaiTextChatLimits follows Z.ai's documented chat parameters: temperature
+// and top_p in [0.01, 1] style ranges, one stop word, and no penalties.
+var zaiTextChatLimits = textChatLimits{maxOutputTokens: ZAIMVPMaxOutputTokens, maxTemperature: 1, minTopP: 0.01, maxStop: 1}
+
 func validateZAIRequest(request Request) error {
-	if err := request.Validate(); err != nil {
+	if err := validateTextChatRequest(request, zaiTextChatLimits); err != nil {
 		return err
 	}
 	if !zaiSafeClientRequestID(request.ID) {
 		return errors.New("request id must contain 6 to 64 visible ASCII characters for Z.ai")
-	}
-	if request.Operation != OperationChatCompletions {
-		return errors.New("Z.ai MVP supports Chat Completions only")
-	}
-	if request.MaxOutputTokens == nil || *request.MaxOutputTokens > ZAIMVPMaxOutputTokens {
-		return fmt.Errorf("max output tokens must be set and cannot exceed %d for the MVP", ZAIMVPMaxOutputTokens)
-	}
-	if request.Temperature != nil && *request.Temperature > 1 {
-		return errors.New("temperature cannot exceed 1 for Z.ai")
-	}
-	if len(request.Messages) > 256 {
-		return errors.New("Z.ai MVP accepts at most 256 messages")
-	}
-	if len(request.Tools) != 0 || len(request.ResponseFormat) != 0 {
-		return errors.New("Z.ai MVP does not yet accept tools or response formats")
-	}
-	for index, message := range request.Messages {
-		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" {
-			return fmt.Errorf("message %d has an unsupported role", index)
-		}
-		if message.Name != "" || len(message.Content) != 1 || message.Content[0].Type != "text" || strings.TrimSpace(message.Content[0].Text) == "" || message.Content[0].ImageURL != "" {
-			return fmt.Errorf("message %d must contain exactly one non-empty text part and no name", index)
-		}
 	}
 	return nil
 }

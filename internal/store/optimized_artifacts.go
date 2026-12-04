@@ -8,7 +8,9 @@ import (
 	"fmt"
 
 	"github.com/infercrane/infercrane/internal/domain"
+	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/optimizedartifact"
+	"github.com/infercrane/infercrane/internal/releaseguard"
 )
 
 func (s *Store) CreateOptimizedArtifact(ctx context.Context, tenant, idempotencyKey string, plan optimizedartifact.Plan) (domain.OptimizedArtifact, bool, error) {
@@ -145,6 +147,9 @@ func (s *Store) QualifyOptimizedArtifact(ctx context.Context, tenant, id, candid
 	if candidateRunID == "" || qualityEvidenceID == "" {
 		return domain.OptimizedArtifact{}, errors.New("exact candidate run and passing signed quality evidence are required")
 	}
+	if err := s.gradedEvidenceQualifies(ctx, tenant, candidateRunID, qualityEvidenceID); err != nil {
+		return domain.OptimizedArtifact{}, err
+	}
 	result, err := s.ExecContext(ctx, `UPDATE optimized_artifacts artifact SET evidence_state='qualified',quality_evidence_id=?,updated_at=? FROM revision_quality_evidence evidence, optimization_candidate_runs candidate WHERE artifact.tenant_id=? AND artifact.id=? AND artifact.state='ready' AND artifact.evidence_state='measured' AND evidence.id=? AND evidence.tenant_id=artifact.tenant_id AND evidence.passed=TRUE AND candidate.id=? AND candidate.tenant_id=artifact.tenant_id AND candidate.optimized_artifact_id=artifact.id AND candidate.revision_id=evidence.revision_id`, qualityEvidenceID, now(), tenant, id, qualityEvidenceID, candidateRunID)
 	if err != nil {
 		return domain.OptimizedArtifact{}, err
@@ -162,4 +167,26 @@ func (s *Store) QualifyOptimizedArtifact(ctx context.Context, tenant, id, candid
 	}
 	row, _, err := s.OptimizedArtifact(ctx, tenant, id)
 	return row, err
+}
+
+// gradedEvidenceQualifies decides a graded check row by its migration
+// verdict, as every reader does (optimizationcampaign.ReadMigrationVerdict),
+// never by the row's passed flag: rows from evaluator version 2 and earlier
+// read passed for an UNKNOWN verdict too. Any other row is decided by the
+// qualification itself, on its passed flag.
+func (s *Store) gradedEvidenceQualifies(ctx context.Context, tenant, candidateRunID, qualityEvidenceID string) error {
+	var evaluator, campaignID, revisionID string
+	err := s.QueryRowContext(ctx, `SELECT evidence.evaluator,candidate.campaign_id,COALESCE(candidate.revision_id,'') FROM revision_quality_evidence evidence, optimization_candidate_runs candidate WHERE evidence.id=? AND evidence.tenant_id=? AND candidate.id=? AND candidate.tenant_id=?`, qualityEvidenceID, tenant, candidateRunID, tenant).Scan(&evaluator, &campaignID, &revisionID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && evaluator != releaseguard.GradedEvaluator) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	verdicts, readErr := s.MigrationVerdictsForCampaign(ctx, tenant, campaignID)
+	reading := optimizationcampaign.ReadMigrationVerdict(domain.OptimizationCandidateRun{ID: candidateRunID, TenantID: tenant, CampaignID: campaignID, RevisionID: revisionID}, optimizationcampaign.MigrationVerdicts{Rows: verdicts, Read: readErr == nil})
+	if !reading.Passed() {
+		return fmt.Errorf("%w: a graded check row qualifies an artifact only on its PASS migration verdict; %s", domain.ErrConflict, reading.Words)
+	}
+	return nil
 }

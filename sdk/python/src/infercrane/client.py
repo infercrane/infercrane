@@ -24,6 +24,13 @@ from .generated.api import ControlAPI
 from .generated.models import Deployment, Operation
 
 
+# The hosted service, used when api_key is passed and no control plane is
+# named with base_url, INFERCRANE_CONTROL_URL, or INFERCRANE_URL (in that
+# order, as in the CLI). A key from INFERCRANE_API_KEY needs one of them. The
+# gateway defaults to the control plane's host.
+DEFAULT_CONTROL_URL = "https://api.infercrane.com"
+
+
 def _control_url(value: str) -> str:
     value = value.rstrip("/")
     return value if value.endswith("/api/v1") else value + "/api/v1"
@@ -61,7 +68,7 @@ class _Transport:
         headers = {
             "Accept": "application/json",
             "Authorization": f"Bearer {self.api_key}",
-            "User-Agent": "infercrane-python/1.0.0",
+            "User-Agent": "infercrane-python/2.3.1",
         }
         if payload is not None:
             headers["Content-Type"] = "application/json"
@@ -121,9 +128,21 @@ class InferCrane:
         resolved_key = api_key or os.getenv("INFERCRANE_API_KEY", "")
         if not resolved_key:
             raise ValueError("api_key or INFERCRANE_API_KEY is required")
-        resolved_url = base_url or os.getenv(
-            "INFERCRANE_CONTROL_URL", "http://127.0.0.1:18000"
+        resolved_url = (
+            base_url
+            or os.getenv("INFERCRANE_CONTROL_URL", "")
+            or os.getenv("INFERCRANE_URL", "")
         )
+        if not resolved_url:
+            if not api_key:
+                # A key from the environment may be a server's own operator
+                # key; it is never sent to the hosted service unasked.
+                raise ValueError(
+                    "INFERCRANE_API_KEY is set but no control plane is named: "
+                    "set INFERCRANE_URL (https://api.infercrane.com for the "
+                    "hosted service) or pass base_url"
+                )
+            resolved_url = DEFAULT_CONTROL_URL
         if timeout <= 0 or poll_interval <= 0:
             raise ValueError("timeout and poll_interval must be positive")
         if bool(cert_file) != bool(key_file):
@@ -324,7 +343,7 @@ class InferCrane:
                 "Accept": "text/event-stream",
                 "Authorization": f"Bearer {self.api_key}",
                 "Content-Type": "application/json",
-                "User-Agent": "infercrane-python/1.0.0",
+                "User-Agent": "infercrane-python/2.3.1",
             },
             method="POST",
         )

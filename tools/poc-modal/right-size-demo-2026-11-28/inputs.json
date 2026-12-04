@@ -1,0 +1,16 @@
+{
+ "seed": 20261126,
+ "items": 500,
+ "source": {
+  "task_set": "sha256:088074313534a676c969790d7b1a525c398bfe16a467a34366bc4977b0294898",
+  "teacher_answers": "sha256:643ea2b56aa268adbd681a1b1536a467ff9649c79454a3a1797ca090b252cf4a"
+ },
+ "files": {
+  "requests.jsonl": "sha256:276809ef44658f2cf51bb6e0fa9c06c0801636c6d18198a011cde85e75f49b9b",
+  "grades.jsonl": "sha256:2a77c36a8c2ea6c2ec7577aa26fbd6eedf5de17b711b2b0995b166b50955391a",
+  "items.json": "sha256:34fd13a1e9190e2363c4d52a982e5721e0092247f4871741c73b60bea0e8f327",
+  "teacher-answers.json": "sha256:c251760e25bbe49a4d94272b59bb8f5795ab34ff922b0200f22e752a682a7cfa",
+  "reference-reading.json": "sha256:5cc0974694dd7d1a88c35c4fedc2585527c4c319e25703537744b8a67d563c10"
+ },
+ "reference_share_right": 0.914
+}

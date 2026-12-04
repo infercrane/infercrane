@@ -105,6 +105,12 @@ func (f *fakeCloudStore) SetReplicaProviderIdentity(_ context.Context, id, reque
 	return nil
 }
 func (f *fakeCloudStore) ObserveReplica(_ context.Context, id, lifecycle, endpoint, health, details string, observed time.Time) error {
+	// The store keeps replica details in a JSONB column, and PostgreSQL
+	// refuses anything else. The fake refuses it too, so a caller that passes
+	// a plain sentence fails here instead of only against a real database.
+	if details != "" && !json.Valid([]byte(details)) {
+		return fmt.Errorf("ERROR: invalid input syntax for type json (SQLSTATE 22P02): %q", details)
+	}
 	if replica, ok := f.replicas[id]; ok {
 		f.replica = replica
 	}
@@ -625,6 +631,41 @@ func (s *capacityRecordingStore) RecordCapacityOperation(_ context.Context, row 
 	return row, nil
 }
 
+// Operator compute is resolved per deployment when the adapter can start each
+// deployment's workers with their own credential, so the worker key that
+// comes back is the one those workers hold.
+func TestReplicaBackendResolvesOperatorComputePerDeployment(t *testing.T) {
+	shared, scoped, tenantOwned := &fakeReplicaProvider{}, &fakeReplicaProvider{}, &fakeReplicaProvider{}
+	backend := ReplicaBackend{Provider: shared}
+	if provider, _, key, err := backend.resolveProvider(context.Background(), "tenant-a", "", "deployment-a"); err != nil || provider != ReplicaProvider(shared) || key != "" {
+		t.Fatalf("adapter without per-deployment credentials: provider=%v key=%q err=%v", provider, key, err)
+	}
+
+	var seenTenant, seenDeployment string
+	backend.ResolveOperatorProvider = func(_ context.Context, tenant, deploymentID string) (ReplicaProvider, CapacityAdvisor, string, error) {
+		seenTenant, seenDeployment = tenant, deploymentID
+		return scoped, nil, "key-of-" + tenant + "-" + deploymentID, nil
+	}
+	backend.ResolveProvider = func(context.Context, string, string, string) (ReplicaProvider, CapacityAdvisor, string, error) {
+		return tenantOwned, nil, "tenant-account-key", nil
+	}
+	provider, _, key, err := backend.resolveProvider(context.Background(), "tenant-a", "", "deployment-a")
+	if err != nil || provider != ReplicaProvider(scoped) || key != "key-of-tenant-a-deployment-a" || seenTenant != "tenant-a" || seenDeployment != "deployment-a" {
+		t.Fatalf("operator compute: provider=%v key=%q err=%v seen=%q/%q", provider, key, err, seenTenant, seenDeployment)
+	}
+	if provider, _, key, err = backend.resolveProvider(context.Background(), "tenant-a", "connection-a", "deployment-a"); err != nil || provider != ReplicaProvider(tenantOwned) || key != "tenant-account-key" {
+		t.Fatalf("tenant compute connection: provider=%v key=%q err=%v", provider, key, err)
+	}
+
+	refused := errors.New("no scoped credential can be derived")
+	backend.ResolveOperatorProvider = func(context.Context, string, string) (ReplicaProvider, CapacityAdvisor, string, error) {
+		return nil, nil, "", refused
+	}
+	if provider, _, _, err = backend.resolveProvider(context.Background(), "tenant-a", "", "deployment-a"); !errors.Is(err, refused) || provider != nil {
+		t.Fatalf("a refused deployment fell back to the shared provider: provider=%v err=%v", provider, err)
+	}
+}
+
 func TestReplicaBackendsResolveByCloudRuntimeAndDurableName(t *testing.T) {
 	first, second := &fakeReplicaProvider{}, &fakeReplicaProvider{}
 	registry, err := NewReplicaBackends(
@@ -793,6 +834,45 @@ func TestTenantComputeConnectionOwnsProviderAndWorkerCredential(t *testing.T) {
 	}
 	if endpoint != "http://tenant-gpu:8000" || inspector.endpoint != endpoint || inspector.credential != "tenant-worker-key" {
 		t.Fatalf("endpoint=%q inspected=%q credential=%q", endpoint, inspector.endpoint, inspector.credential)
+	}
+}
+
+// Managed capacity puts a workspace's own workload on the operator's account.
+// An adapter whose workers all share the operator's credential must never
+// serve it, whichever path submitted the deployment.
+func TestManagedCapacityNeedsAnAdapterThatScopesWorkerCredentials(t *testing.T) {
+	request := CloudRequest{TenantID: "tenant-a", DeploymentID: "deployment-1", RevisionID: "revision-1", Name: "qwen", Model: "Qwen/Qwen3-8B", Cloud: "runpod", GPU: "L40S", GPUCount: 1, BillingMode: "customer_wallet"}
+	shared := &fakeReplicaProvider{}
+	_, _, _, err := ensureCloudReplica(context.Background(), &fakeCloudStore{}, ReplicaBackend{Name: "sky", Cloud: "runpod", Runtime: "vllm", Provider: shared}, fakeInspector{}, domain.Operation{ID: "operation-1"}, request, 0)
+	var failure operations.Failure
+	if !errors.As(err, &failure) || failure.Code != "managed_worker_credential_unavailable" || failure.Retryable || shared.ensureCalls != 0 {
+		t.Fatalf("a shared-credential adapter served managed capacity: err=%v ensure_calls=%d", err, shared.ensureCalls)
+	}
+
+	// The same adapter still serves the operator's own provider-account work.
+	request.BillingMode = "provider_account"
+	if _, _, _, err = ensureCloudReplica(context.Background(), &fakeCloudStore{}, ReplicaBackend{Name: "sky", Cloud: "runpod", Runtime: "vllm", Provider: shared}, fakeInspector{}, domain.Operation{ID: "operation-1"}, request, 0); errors.As(err, &failure) && failure.Code == "managed_worker_credential_unavailable" {
+		t.Fatalf("provider-account work was refused as managed capacity: %v", err)
+	}
+	if shared.ensureCalls == 0 {
+		t.Fatal("provider-account work never reached the provider")
+	}
+
+	// An adapter that scopes credentials serves managed capacity through its hook.
+	scoped := &fakeReplicaProvider{}
+	request.BillingMode = "customer_wallet"
+	backend := ReplicaBackend{Name: "runpod-pods", Cloud: "runpod", Runtime: "vllm", Provider: shared, ResolveOperatorProvider: func(_ context.Context, tenant, deploymentID string) (ReplicaProvider, CapacityAdvisor, string, error) {
+		if tenant != "tenant-a" || deploymentID != "deployment-1" {
+			t.Fatalf("credential scope=%q/%q", tenant, deploymentID)
+		}
+		return scoped, nil, "scoped-key", nil
+	}}
+	before := shared.ensureCalls
+	if _, _, _, err = ensureCloudReplica(context.Background(), &fakeCloudStore{}, backend, fakeInspector{}, domain.Operation{ID: "operation-1"}, request, 0); errors.As(err, &failure) && failure.Code == "managed_worker_credential_unavailable" {
+		t.Fatalf("a scoping adapter was refused: %v", err)
+	}
+	if scoped.ensureCalls == 0 || shared.ensureCalls != before {
+		t.Fatalf("managed work ran on the shared provider: scoped=%d shared=%d", scoped.ensureCalls, shared.ensureCalls-before)
 	}
 }
 
@@ -1030,5 +1110,55 @@ func TestStartupStageDurationsPreserveOnlyObservedBoundaries(t *testing.T) {
 	}
 	if _, exists := stages["artifact_cache_attach"]; exists {
 		t.Fatalf("unobserved stage was fabricated: %#v", stages)
+	}
+}
+
+func TestDeleteOfReplicaOnUnregisteredProviderSaysNothingWasTouched(t *testing.T) {
+	store := &fakeCloudStore{deployment: domain.Deployment{ID: "deployment-1", Name: "qwen"}, replica: domain.Replica{ID: "replica-1", DeploymentID: "deployment-1", Provider: "retired-adapter", ExternalKey: "deployment-1-r0", ProviderResourceID: "cluster-r0", LifecycleState: "running"}}
+	provider := &fakeReplicaProvider{}
+	operation := domain.Operation{ID: "operation-1", LeaseOwner: "worker", LeaseGeneration: 1, RequestJSON: `{"deployment_id":"deployment-1","name":"qwen","tenant_id":"global"}`}
+	handler := QualifiedCloudHandlers(store, provider, fakeInspector{})[DeleteKind]
+	_, err := handler(context.Background(), operation)
+	var failure operations.Failure
+	if !errors.As(err, &failure) || failure.Code != "provider_backend_unavailable" || failure.Retryable {
+		t.Fatalf("failure=%+v err=%v", failure, err)
+	}
+	for _, want := range []string{"Nothing at the provider was touched", "infercrane delete qwen --forget-unreachable --yes"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not say %q", err, want)
+		}
+	}
+	if provider.deleteCalls != 0 || store.replica.LifecycleState == "deleted" || store.deleted {
+		t.Fatalf("refused delete changed state: delete_calls=%d replica=%#v deleted=%t", provider.deleteCalls, store.replica, store.deleted)
+	}
+
+	operation.RequestJSON = `{"deployment_id":"deployment-1","name":"qwen","tenant_id":"global","forget_unreachable":true}`
+	result, err := handler(context.Background(), operation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider.deleteCalls != 0 || store.replica.LifecycleState != "deleted" || !store.deleted {
+		t.Fatalf("records-only delete: delete_calls=%d replica=%#v deleted=%t", provider.deleteCalls, store.replica, store.deleted)
+	}
+	var decoded struct {
+		Deleted           bool               `json:"deleted"`
+		RecordsOnly       []ForgottenReplica `json:"records_only"`
+		ProviderUntouched string             `json:"provider_untouched"`
+	}
+	if err = json.Unmarshal([]byte(result), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.Deleted || len(decoded.RecordsOnly) != 1 || decoded.RecordsOnly[0] != (ForgottenReplica{Ordinal: 0, Provider: "retired-adapter", ProviderResourceID: "cluster-r0", ExternalKey: "deployment-1-r0"}) || !strings.Contains(decoded.ProviderUntouched, "nothing at the provider was touched") {
+		t.Fatalf("result=%s", result)
+	}
+}
+
+func TestForgetUnreachableStillDeletesReplicasOnARegisteredProvider(t *testing.T) {
+	store := &fakeCloudStore{deployment: domain.Deployment{ID: "deployment-1", Name: "qwen"}, replica: domain.Replica{ID: "replica-1", DeploymentID: "deployment-1", ExternalKey: "deployment-1-r0", ProviderResourceID: "infercrane-deployment-1-r0", LifecycleState: "running"}}
+	provider := &fakeReplicaProvider{observation: provision.Observation{Exists: true, State: "running"}}
+	operation := domain.Operation{ID: "operation-1", LeaseOwner: "worker", LeaseGeneration: 1, RequestJSON: `{"deployment_id":"deployment-1","name":"qwen","tenant_id":"global","forget_unreachable":true}`}
+	result, err := QualifiedCloudHandlers(store, provider, fakeInspector{})[DeleteKind](context.Background(), operation)
+	if err != nil || provider.deleteCalls != 1 || store.replica.LifecycleState != "deleted" || !store.deleted || result != `{"deleted":true}` {
+		t.Fatalf("delete_calls=%d replica=%#v deleted=%t result=%s err=%v", provider.deleteCalls, store.replica, store.deleted, result, err)
 	}
 }

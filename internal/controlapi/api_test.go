@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,6 +42,7 @@ import (
 	"github.com/infercrane/infercrane/internal/store"
 	"github.com/infercrane/infercrane/internal/support"
 	"github.com/infercrane/infercrane/internal/trainingartifact"
+	"github.com/infercrane/infercrane/internal/workercredential"
 	"github.com/infercrane/infercrane/internal/workloadprofile"
 )
 
@@ -82,6 +84,14 @@ type fakeStore struct {
 	sandboxFleetErr            error
 	trainingRows               []domain.TrainingArtifactHandoff
 	operationSteps             []domain.OperationStep
+	// deleteCancelled is the operation a deletion cancelled first,
+	// deleteErr what the deletion returns instead, and deleteCancelKinds
+	// the kinds the API asked it to cancel.
+	deleteCancelled   *domain.Operation
+	deleteErr         error
+	deleteCancelKinds []string
+	auditMu           sync.Mutex
+	audited           []domain.AuditEvent
 }
 
 type fakeOptimizationCosts struct{}
@@ -535,6 +545,8 @@ type fakeOptimizationStore struct {
 type fakeOptimizationCampaignStore struct {
 	*fakeStore
 	campaign domain.OptimizationCampaign
+	// createErr is what CreateOptimizationCampaign answers, as the store would.
+	createErr error
 }
 
 type fakeOptimizedArtifactStore struct {
@@ -585,6 +597,9 @@ func (f *fakeOptimizedArtifactStore) QualifyOptimizedArtifact(_ context.Context,
 }
 
 func (f *fakeOptimizationCampaignStore) CreateOptimizationCampaign(_ context.Context, campaign domain.OptimizationCampaign, candidates []domain.OptimizationCandidateRun) (domain.OptimizationCampaign, bool, error) {
+	if f.createErr != nil {
+		return campaign, false, f.createErr
+	}
 	if f.campaign.ID != "" {
 		return f.campaign, false, f.err
 	}
@@ -980,23 +995,36 @@ func TestHuggingFaceCatalogIncludesReviewedAndUnmeasuredPublisherCandidates(t *t
 				HardwareVendor   string `json:"hardware_vendor"`
 			} `json:"optimization"`
 			PublisherBuilds []struct {
-				HardwareVendor string `json:"hardware_vendor"`
-				Eligibility    string `json:"eligibility"`
+				HardwareVendor   string `json:"hardware_vendor"`
+				Eligibility      string `json:"eligibility"`
+				ProductSupport   string `json:"product_support"`
+				OutputRepository string `json:"repository"`
 			} `json:"publisher_builds"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &snapshot); err != nil {
 		t.Fatal(err)
 	}
+	amdCandidates := 0
 	for _, model := range snapshot.Models {
+		// The model-level optimization names no GPU, so it is never an AMD
+		// build; an AMD candidate is proposed only on a matching AMD GPU.
 		if model.Optimization != nil && model.Optimization.HardwareVendor != "nvidia" {
 			t.Fatalf("non-NVIDIA build was offered as the optimization: %+v", model.Optimization)
 		}
 		for _, build := range model.PublisherBuilds {
 			if build.HardwareVendor != "nvidia" && build.Eligibility == "candidate" {
-				t.Fatalf("non-NVIDIA build is a candidate: %+v", build)
+				if build.HardwareVendor != "amd" || build.ProductSupport != "runnable" {
+					t.Fatalf("a build for hardware the product cannot run is a candidate: %+v", build)
+				}
+				amdCandidates++
 			}
 		}
+	}
+	// With vLLM 0.34.0 pinned, AMD LLM Compressor builds meet their engine
+	// requirement and can seed setups on their own targets.
+	if amdCandidates == 0 {
+		t.Fatal("no AMD build is a candidate under the vLLM 0.34.0 pin")
 	}
 }
 
@@ -2826,10 +2854,14 @@ func (f *fakeStore) SubmitCloudDeployment(_ context.Context, deployment domain.D
 	f.deployment = deployment
 	return deployment, operation, f.created, f.err
 }
-func (f *fakeStore) SubmitDeploymentDelete(_ context.Context, _, name, _ string, operation domain.Operation) (domain.Operation, bool, error) {
+func (f *fakeStore) SubmitDeploymentDeleteCancelling(_ context.Context, _, name, _ string, operation domain.Operation, cancelKinds []string) (store.DeploymentDeletion, error) {
+	f.deleteCancelKinds = cancelKinds
+	if err := errors.Join(f.err, f.deleteErr); err != nil {
+		return store.DeploymentDeletion{}, err
+	}
 	operation.ID, operation.Status, operation.ResourceName = "queued", "pending", name
 	f.operation = operation
-	return operation, f.created, f.err
+	return store.DeploymentDeletion{Operation: operation, Created: f.created, Cancelled: f.deleteCancelled}, nil
 }
 func (f *fakeStore) ResolveForTenant(context.Context, string, string) (domain.ResolvedDeployment, error) {
 	if f.err != nil {
@@ -2897,7 +2929,12 @@ func (f *fakeStore) DeploymentsForTenant(context.Context, string) ([]domain.Depl
 func (f *fakeStore) OrphanedTargetsForTenant(context.Context, string) ([]domain.Orphan, error) {
 	return nil, f.err
 }
-func (f *fakeStore) Audit(context.Context, domain.AuditEvent) error { return nil }
+func (f *fakeStore) Audit(_ context.Context, event domain.AuditEvent) error {
+	f.auditMu.Lock()
+	defer f.auditMu.Unlock()
+	f.audited = append(f.audited, event)
+	return nil
+}
 func (f *fakeStore) AuditEventsForTenant(_ context.Context, _ string, before domain.AuditCursor, limit int) ([]domain.AuditEvent, error) {
 	f.auditBefore, f.auditLimit = before, limit
 	if f.auditEvents != nil {
@@ -3480,10 +3517,18 @@ func TestIntegrationsReturnsVersionedCapabilityEvidence(t *testing.T) {
 	}
 }
 
-func TestRecommendationAPIUsesPersistedQualifiedEvidenceAndDisclosesCapacity(t *testing.T) {
+// recommendationStore holds one deployment with one qualified, measured
+// benchmark and a first-token limit, as a recommendation reads it.
+func recommendationStore(t *testing.T) *fakeStore {
+	t.Helper()
 	maxTTFT, measured := 250.0, 200.0
 	observed := time.Now().UTC()
 	store := &fakeStore{resolved: domain.ResolvedDeployment{Deployment: domain.Deployment{ID: "deployment-1", TenantID: "global", Name: "qwen", ActiveRevisionID: "revision-1"}}, artifact: domain.ModelArtifact{ID: "artifact-1", ModelIdentity: "Qwen/Qwen3-8B@commit"}, capacity: domain.CapacityEvidence{ID: "capacity-1", State: "available", Source: "provider.stock", ObservedAt: observed, ExpiresAt: observed.Add(time.Minute)}, sloPolicy: domain.SLOPolicy{DeploymentID: "deployment-1", MaxTTFTP95MS: &maxTTFT}, benchmarks: []domain.BenchmarkResult{{ID: "benchmark-1", DeploymentID: "deployment-1", ModelIdentity: "Qwen/Qwen3-8B@commit", Runtime: "vllm", RuntimeVersion: support.DefaultRuntimeVersion, Provider: "runpod", GPU: "L40S", ComputeMode: "elastic", WorkloadJSON: `{"requests":100,"concurrency":1}`, RequestCount: 100, Succeeded: 100, TTFTP95MS: &measured, CostMetadataJSON: `{"available":false}`}}}
+	return store
+}
+
+func TestRecommendationAPIUsesPersistedQualifiedEvidenceAndDisclosesCapacity(t *testing.T) {
+	store := recommendationStore(t)
 	registry, err := integration.PortableCatalog()
 	if err != nil {
 		t.Fatal(err)
@@ -3772,6 +3817,43 @@ func TestBenchmarkNormalizesQualifiedRuntimeCloudAndObservedRegion(t *testing.T)
 	}
 }
 
+// A candidate benchmark calls the replica's own address. The control-plane API
+// key must never be what it presents there.
+func TestCandidateBenchmarkSendsTheReplicaOnlyTheCredentialItWasStartedWith(t *testing.T) {
+	const master = "worker-credential-master-0123456789ab"
+	spec := `{"model":"Qwen/Qwen3-8B","runtime":"vllm","compute_mode":"elastic","gpu":"L40S"}`
+	scoped := `{"provider":"runpod-pods","worker_credential_version":"` + workercredential.Version + `"}`
+	run := func(connection, details string) (*httptest.ResponseRecorder, *fakeBenchmarkRunner) {
+		store := &fakeStore{
+			resolved:  domain.ResolvedDeployment{Deployment: domain.Deployment{ID: "dep", TenantID: "global", Name: "qwen", ActiveRevisionID: "rev-active", CandidateRevisionID: "rev-candidate", ComputeConnectionID: connection}},
+			revisions: []domain.DeploymentRevision{{ID: "rev-active", SpecJSON: spec}, {ID: "rev-candidate", SpecJSON: spec}},
+			replicas:  []domain.Replica{{RevisionID: "rev-candidate", Ordinal: 0, Provider: "runpod-pods", LifecycleState: "ready", Health: "healthy", Endpoint: "https://candidate.invalid", ProviderDetails: details}},
+			artifact:  domain.ModelArtifact{ID: "artifact", Repository: "Qwen/Qwen3-8B", ModelIdentity: "Qwen/Qwen3-8B@commit"},
+		}
+		runner := &fakeBenchmarkRunner{}
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/qwen/benchmarks", strings.NewReader(`{"requests":10,"concurrency":2,"random_seed":42,"revision":"candidate"}`))
+		request.Header.Set("Authorization", "Bearer bootstrap-api-key")
+		response := httptest.NewRecorder()
+		(API{Store: store, APIKey: "bootstrap-api-key", BenchmarkRunner: runner, Backends: map[string]BackendMetadata{"runpod-pods": {APIKey: "bootstrap-api-key", APIKeyEnv: "INFERCRANE_WORKER_API_KEY", WorkerMaster: master}}, GatewayURL: "http://gateway", AIPerfBinary: "aiperf"}).Handler().ServeHTTP(response, request)
+		return response, runner
+	}
+
+	response, runner := run("", scoped)
+	if want := workercredential.Derive(master, "global", "dep"); response.Code != http.StatusCreated || runner.config.APIKey != want || runner.config.APIKey == "bootstrap-api-key" {
+		t.Fatalf("scoped replica: response=%d %s credential=%q want %q", response.Code, response.Body.String(), runner.config.APIKey, want)
+	}
+	response, runner = run("connection-a", scoped)
+	if want := workercredential.Derive(master, "global", "dep"); response.Code != http.StatusCreated || runner.config.APIKey != want {
+		t.Fatalf("scoped replica in a tenant account: response=%d credential=%q", response.Code, runner.config.APIKey)
+	}
+	// A replica in a tenant's own account that records no scoped credential is
+	// not benchmarked at all: nothing the control plane holds may be sent to it.
+	response, runner = run("connection-a", `{"provider":"runpod-pods","worker_credential_version":""}`)
+	if response.Code != http.StatusServiceUnavailable || runner.config.Endpoint != "" || runner.config.APIKey != "" {
+		t.Fatalf("unscoped replica in a tenant account was benchmarked: response=%d config=%#v", response.Code, runner.config)
+	}
+}
+
 func TestCandidateBenchmarkUsesExplicitHealthyRevisionEndpoint(t *testing.T) {
 	spec := `{"model":"Qwen/Qwen3-8B","runtime":"vllm","compute_mode":"elastic","gpu":"L40S"}`
 	store := &fakeStore{
@@ -3902,7 +3984,9 @@ func TestPortableRuntimeDeployValidationAndPersistence(t *testing.T) {
 		status     int
 		contains   string
 	}{
-		{"sglang-default", `{"name":"sg","model":"org/model","runtime":"sglang","cloud":"aws","region":"eu-central-1","gpu":"L40S"}`, http.StatusAccepted, `"image":"lmsysorg/sglang:v0.5.12@sha256:`},
+		{"sglang-default", `{"name":"sg","model":"org/model","runtime":"sglang","cloud":"aws","region":"eu-central-1","gpu":"L40S"}`, http.StatusAccepted, `"image":"lmsysorg/sglang:v0.5.23@sha256:`},
+		{"sglang-legacy", `{"name":"sg","model":"org/model","runtime":"sglang","runtime_version":"0.5.12","cloud":"aws","region":"eu-central-1","gpu":"L40S"}`, http.StatusAccepted, `"image":"lmsysorg/sglang:v0.5.12@sha256:`},
+		{"sglang-unpinned", `{"name":"sg","model":"org/model","runtime":"sglang","runtime_version":"0.5.30","cloud":"aws","region":"eu-central-1","gpu":"L40S"}`, http.StatusUnprocessableEntity, `runtime sglang 0.5.30 is not pinned`},
 		{"kubernetes-vllm", `{"name":"kube","model":"org/model","runtime":"vllm","cloud":"kubernetes","gpu":"NVIDIA-L40S"}`, http.StatusAccepted, `"cloud":"kubernetes"`},
 		{"custom", `{"name":"custom","model":"org/model","runtime":"custom-oci","cloud":"aws","region":"eu-central-1","gpu":"L40S","workload":` + validWorkload + `}`, http.StatusAccepted, `"runtime":"custom-oci"`},
 		{"mutable", `{"name":"bad","model":"org/model","runtime":"custom-oci","cloud":"aws","region":"eu-central-1","gpu":"L40S","workload":` + strings.Replace(validWorkload, "@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ":latest", 1) + `}`, http.StatusUnprocessableEntity, `pinned by @sha256`},
@@ -4728,5 +4812,37 @@ func TestErrorEnvelopeCarriesActionableTaxonomy(t *testing.T) {
 	}
 	if response.Code != http.StatusNotFound || envelope.Error.Code != "not_found" || envelope.Error.Category != "not_found" || envelope.Error.Retryable || envelope.Error.Remediation == "" {
 		t.Fatalf("status=%d envelope=%#v", response.Code, envelope)
+	}
+}
+
+func TestOptimizationCampaignExplainsATargetModelMismatchInsteadOfAStorageFailure(t *testing.T) {
+	registry, err := integration.V1Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := optimizer.NewCatalogSource(curatedrecipe.All(), registry.Snapshot()).Propose(context.Background(), optimizer.Request{ModelIdentity: "llama-3.1-8b-instruct", Provider: "aws", Region: "eu-central-1", GPU: "L40S", Objective: "interactive", MaxCandidates: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		storeErr error
+		status   int
+		code     string
+	}{
+		{fmt.Errorf("%w: the deployment serves Qwen/Qwen3-8B@b968826d, the run names llama-3.1-8b-instruct", optimizationcampaign.ErrTargetModelMismatch), http.StatusUnprocessableEntity, "optimization_target_model_mismatch"},
+		{fmt.Errorf("%w: target deployment", domain.ErrNotFound), http.StatusUnprocessableEntity, "optimization_target_not_found"},
+		{errors.New("connection reset"), http.StatusInternalServerError, "could not be persisted"},
+	} {
+		store := &fakeOptimizationCampaignStore{fakeStore: &fakeStore{}, createErr: tc.storeErr}
+		handler := (API{Store: store, APIKey: "secret", OptimizationCosts: fakeOptimizationCosts{}, Integrations: registry.Snapshot()}).Handler()
+		body, _ := json.Marshal(map[string]any{"proposal": proposal, "intent": "evolve_endpoint", "target_deployment": "qwen3-8b"})
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/campaigns", strings.NewReader(string(body)))
+		request.Header.Set("Authorization", "Bearer secret")
+		request.Header.Set("Idempotency-Key", "campaign-evolve-mismatch")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.code) {
+			t.Fatalf("store err %v: status=%d body=%s", tc.storeErr, response.Code, response.Body.String())
+		}
 	}
 }

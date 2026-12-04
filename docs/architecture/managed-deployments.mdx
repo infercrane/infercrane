@@ -5,6 +5,12 @@ description: What you pay, what is held up front, and what is metered when Infer
 
 # Managed deployments
 
+<Note>
+Prepaid GPUs are not open on the hosted service yet. There, a deployment needs your own RunPod
+account, or a control plane you run yourself; see [Your first open model](/first-model). This page
+describes how the path works on a control plane that has turned it on.
+</Note>
+
 InferCrane Cloud is the MVP path for customers who want InferCrane to operate a model deployment.
 It is deliberately time-boxed and prepaid. BYOC remains a separate path in which the customer pays
 their cloud directly.
@@ -74,8 +80,12 @@ The background expiry worker finds:
 - activated reservations past their time limit; and
 - terminal failed or cancelled launches that never activated and have no live replica.
 
-It queues the ordinary durable delete workflow rather than mutating wallet state directly. Provider
-uncertainty remains visible and credit stays reserved until cleanup is proven.
+It queues the ordinary durable delete workflow rather than mutating wallet state directly. Like
+`infercrane delete`, it first cancels a deploy that never finished, such as a redeploy waiting between
+attempts, when no worker holds it, and records an `operation.cancel` audit entry. A deploy a worker
+is running, or another unfinished operation such as a scale, blocks the delete; the worker tries
+again on its next pass, once a minute by default. Provider uncertainty remains visible and credit
+stays reserved until cleanup is proven.
 
 ## Operator enablement
 
@@ -86,10 +96,13 @@ qualified:
 ```sh
 INFERCRANE_MANAGED_DEPLOYMENTS_ENABLED=true
 RUNPOD_API_KEY_FILE=/run/secrets/runpod-api-key
+INFERCRANE_WORKER_CREDENTIAL_KEY=...   # at least 32 random bytes
 ```
 
 The entrypoint reads the owner-restricted file and exports the key only inside the control-plane
-process. Stripe test mode should remain enabled until checkout, signed webhook replay, wallet
+process. A managed Pod runs a customer's workload on the platform's RunPod account, so it is started
+with a credential derived for that workspace and deployment and never with the control-plane API
+key. Startup fails when the flag is set and `INFERCRANE_WORKER_CREDENTIAL_KEY` is not. Stripe test mode should remain enabled until checkout, signed webhook replay, wallet
 credit, deployment hold, settlement, and refund behavior pass together.
 
 Fly.io hosts the CPU control plane and stable public gateway. It does not supply GPUs. Customer

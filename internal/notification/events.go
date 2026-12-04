@@ -20,13 +20,17 @@ const (
 	EventDecided               = "decided"
 	EventFailed                = "failed"
 	EventRolledOut             = "rolled_out"
+	// EventDeploymentHeld: a managed deployment's prepaid time has ended,
+	// but it keeps running because an endpoint's migration can still roll
+	// back to it. It is queued once per deployment and endpoint.
+	EventDeploymentHeld = "deployment_held"
 
 	// EventTest is sent only on request and cannot be subscribed to.
 	EventTest = "test"
 )
 
 // CampaignEvents is every subscribable event, in the order people read them.
-var CampaignEvents = []string{EventApprovalNeeded, EventApprovalExpiring, EventQualityEvidenceNeeded, EventDecided, EventFailed, EventRolledOut}
+var CampaignEvents = []string{EventApprovalNeeded, EventApprovalExpiring, EventQualityEvidenceNeeded, EventDecided, EventFailed, EventRolledOut, EventDeploymentHeld}
 
 // Decision outcomes carried by EventDecided. They follow the outcome report:
 // winner_selected, baseline_kept, and no_winner. When the report cannot be

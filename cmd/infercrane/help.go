@@ -12,6 +12,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/infercrane/infercrane/internal/config"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // Help reads like a short menu: a few everyday sections first, and every
@@ -20,7 +21,7 @@ import (
 // and plain for scripts, pipes, NO_COLOR, and coding agents.
 
 const (
-	rootTagline = "Run open models in your own cloud at the lowest cost that still meets\nyour speed and quality targets."
+	rootTagline = "Same model. Less compute. Proven on your own traffic.\nInferCrane proves every serving change on your traffic before it ships."
 	cliDocsURL  = "https://docs.infercrane.com/cli"
 )
 
@@ -38,6 +39,7 @@ var helpSections = []helpSection{
 	{id: "serving", title: "More serving tools"},
 	{id: "evidence", title: "Evidence and measurement"},
 	{id: "platform", title: "Platform administration"},
+	{id: "legacy", title: "Older commands"},
 }
 
 // helpTheme styles help written to stdout. Help never prints JSON, and its
@@ -149,7 +151,7 @@ func accountLine(t theme) string {
 	}
 	selected, known := settings.Contexts[name]
 	controlURL := selected.URL
-	if value := os.Getenv("INFERCRANE_URL"); value != "" {
+	if value, _ := config.ClientURLFromEnvironment(); value != "" {
 		controlURL = value
 	}
 	hasKey := os.Getenv("INFERCRANE_API_KEY") != "" || selected.APIKey != "" || selected.CredentialStore != ""
@@ -161,7 +163,8 @@ func accountLine(t theme) string {
 		host = parsed.Host
 	}
 	if host == "" {
-		host = "127.0.0.1:8080"
+		// A key with no control plane named is never sent anywhere.
+		return t.tone(toneUnknown, "○") + " A key is set but no control plane is named. Set INFERCRANE_URL (https://api.infercrane.com for the hosted service)."
 	}
 	label := "Using " + host
 	if known && name != "" {
@@ -174,7 +177,10 @@ func accountLine(t theme) string {
 // template functions read the help theme when help is rendered.
 const usageTemplate = `{{heading "Usage"}}{{if .Runnable}}
   {{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
-  {{.CommandPath}} [command]{{end}}{{if gt (len .Aliases) 0}}
+  {{.CommandPath}} [command]{{end}}{{with actions .}}
+
+{{heading "Actions"}}
+{{.}}{{end}}{{if gt (len .Aliases) 0}}
 
 {{heading "Aliases"}}
   {{.NameAndAliases}}{{end}}{{if .HasExample}}
@@ -186,10 +192,10 @@ const usageTemplate = `{{heading "Usage"}}{{if .Runnable}}
   {{rpad .Name .NamePadding }} {{muted .Short}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
 
 {{heading "Options"}}
-{{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}
+{{flagUsages .LocalFlags | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}
 
 {{heading "Global options"}}
-{{.InheritedFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}
+{{flagUsages .InheritedFlags | trimTrailingWhitespaces}}{{end}}
 
 Docs: ` + cliDocsURL + `
 `
@@ -198,6 +204,10 @@ func init() {
 	cobra.AddTemplateFuncs(map[string]any{
 		"heading": func(text string) string { return helpTheme().heading(text) },
 		"muted":   func(text string) string { return helpTheme().muted(text) },
+		"actions": func(cmd *cobra.Command) string { return renderActions(helpTheme(), cmd.Name()) },
+		// Option descriptions wrap to the help width, so a long one continues
+		// under its own column instead of breaking mid-word at the edge.
+		"flagUsages": func(flags *pflag.FlagSet) string { return flags.FlagUsagesWrapped(helpTheme().width) },
 		"examples": func(text string) string {
 			t := helpTheme()
 			lines := strings.Split(text, "\n")
@@ -334,6 +344,9 @@ func humanError(err error) (string, []string) {
 			}
 			hints = append(hints, code)
 		}
+		if controlErr.RequestID != "" {
+			hints = append(hints, "Request ID: "+controlErr.RequestID)
+		}
 		return message, hints
 	}
 	return err.Error(), nil
@@ -356,4 +369,49 @@ func highlightCommands(t theme, text string) string {
 		b.WriteString(part)
 	}
 	return b.String()
+}
+
+// renderActions lists a command's actions as two aligned columns.
+func renderActions(t theme, name string) string {
+	actions := commandActions[name]
+	if len(actions) == 0 {
+		return ""
+	}
+	width := 0
+	for _, action := range actions {
+		width = max(width, lipgloss.Width(action[0]))
+	}
+	lines := make([]string, 0, len(actions))
+	for _, action := range actions {
+		lines = append(lines, "  "+action[0]+strings.Repeat(" ", width-lipgloss.Width(action[0])+3)+t.muted(action[1]))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// legacyLong is the help for an older command: what it does and what to use.
+func legacyLong(short, replacement string) string {
+	if replacement == "" {
+		return short + ".\n\nThis is an older command. It still works, and nothing replaces it yet."
+	}
+	return short + ".\n\nThis is an older command. It still works; use " + replacement + " instead."
+}
+
+// noteLegacyCommand tells a person at a terminal that a command is older and
+// what replaces it. Scripts, pipes, and JSON output never see the note.
+func noteLegacyCommand(name string, args []string) {
+	replacement, legacy := legacyReplacements[name]
+	if !legacy || replacement == "" || outputIsJSON(args) || !styleAllowed(os.Stderr) {
+		return
+	}
+	t := themeFor(os.Stderr, "")
+	fmt.Fprintln(os.Stderr, t.muted("Note: infercrane "+name+" is an older command; use "+replacement+"."))
+}
+
+func outputIsJSON(args []string) bool {
+	for index, arg := range args {
+		if arg == "--output=json" || arg == "-output=json" || ((arg == "--output" || arg == "-output") && index+1 < len(args) && args[index+1] == "json") {
+			return true
+		}
+	}
+	return false
 }
