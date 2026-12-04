@@ -33,7 +33,7 @@
 </p>
 
 <p align="center">
-  <img alt="The InferCrane dashboard: Home with First steps (demo workspace)" src="docs/images/product/dashboard-first-steps.png" width="960">
+  <img alt="The InferCrane dashboard: First steps on Home, a starting setup from a described workload, the model picker and the Workbench (demo workspace)" src="docs/images/product/dashboard.gif" width="960">
   <br>
   <sub>The hosted dashboard (private beta), in a demo workspace. The control plane, CLI and SDKs in this repository are open source.</sub>
 </p>
@@ -70,6 +70,10 @@ git clone https://github.com/infercrane/infercrane.git
 cd infercrane
 make demo
 ```
+
+<p align="center">
+  <img alt="make demo in a terminal: a request through the local control plane, then Release Guard rejecting an unready candidate while the active revision stays" src="docs/images/product/cli-local-tour.gif" width="860">
+</p>
 
 The tour starts a local control plane with a fake engine, sends a request through it, has Release
 Guard refuse an unready candidate, checks that production traffic didn't move, and removes
