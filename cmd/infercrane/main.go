@@ -378,6 +378,10 @@ func runLegacy(ctx context.Context, args []string) error {
 	if args[0] == "report" {
 		return reportCommand(ctx, args[1:])
 	}
+	if args[0] == "proof" {
+		// Runs on this machine against endpoints you run: no sign-in.
+		return proofCommand(ctx, args[1:])
+	}
 	if args[0] == "discover" {
 		return discoverCommand(ctx, args[1:])
 	}
@@ -5038,10 +5042,17 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 				"runpod": func(credential string) optimizationcampaign.CostAuthority {
 					catalog := pricing.NewDynamicCatalog(nil)
 					feed := priceingest.RunPodFeed{APIKey: credential, ValidFor: 2 * time.Minute}
+					// RunPod keys can be limited to some APIs: a key that deploys
+					// may be refused on the price query. RunPod's secure-cloud
+					// list price is public and the same for every account, so a
+					// refused key reads the public list, and each price says so.
+					// The launch itself still proves the key.
+					public := priceingest.RunPodFeed{ValidFor: 2 * time.Minute, SourceNote: "public-list-price;account-key-refused-for-price-reads"}
 					return optimizationcampaign.RefreshingPricingAuthority{
-						Refresh: func(refreshCtx context.Context) error {
-							return feed.Refresh(refreshCtx, catalog)
-						},
+						Refresh: optimizationcampaign.PublicPriceFallback(
+							func(refreshCtx context.Context) error { return feed.Refresh(refreshCtx, catalog) },
+							func(refreshCtx context.Context) error { return public.Refresh(refreshCtx, catalog) },
+						),
 						Delegate: optimizationcampaign.PricingAuthority{Provider: pricing.ReplicaScalingProvider{Delegate: catalog}},
 					}
 				},
@@ -5362,7 +5373,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	}
 	qualityCheck := optimizationcampaign.BuiltinQualityCheck{Store: s, Backends: candidateBackends, Completer: qualitycheck.HTTPCompleter{}, Signer: qualitySigner}
 	migrationCheck := optimizationcampaign.MigrationQualityCheck{Store: s, Backends: candidateBackends, Completer: qualitycheck.HTTPCompleter{}, Credentials: closedAPICredentials{upstreamCredentials}, Signer: qualitySigner}
-	composite := optimizationcampaign.CompositeDriver{Store: s, Costs: optimizationCosts, Benchmark: candidateBenchmark, Ranker: optimizationcampaign.PersistedRanker{Store: s}, Quality: qualityCheck, Migration: migrationCheck, Replays: s, PromptCorpus: promptCorpus}
+	composite := optimizationcampaign.CompositeDriver{Store: s, Costs: optimizationCosts, Benchmark: candidateBenchmark, Ranker: optimizationcampaign.PersistedRanker{Store: s}, Quality: qualityCheck, Migration: migrationCheck, Replays: s, PromptCorpus: promptCorpus, FitContext: controlAPI.FitCandidateContext}
 	// A run on an agent's endpoint is measured by its agent in the customer's
 	// cluster; the control plane only judges the numbers it reports.
 	providerProfiles := integrationRegistry.Snapshot().Providers

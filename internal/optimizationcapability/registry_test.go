@@ -161,3 +161,20 @@ func TestSGLangTuplesCompileOnlyTheirReviewedFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestV1CompilesSchedulerMechanismsOnA100ButNoFP8(t *testing.T) {
+	registry, err := V1()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 3 Dec 2026: an Optimize run for Qwen3 8B on RunPod A100-80GB was refused
+	// with "no capability descriptor matches continuous-batching … A100-80GB".
+	for _, gpu := range []string{"A100-80GB", "A100-40GB", "L4", "H100"} {
+		if _, err := registry.Compile(Request{Mechanism: ContinuousBatching, Runtime: "vllm", RuntimeVersion: support.DefaultRuntimeVersion, Model: "Qwen/Qwen3-8B", ArtifactPrecision: "bf16", Accelerator: gpu}); err != nil {
+			t.Fatalf("continuous batching on %s: %v", gpu, err)
+		}
+	}
+	if _, err := registry.Compile(Request{Mechanism: KVCachePrecision, Runtime: "vllm", RuntimeVersion: support.DefaultRuntimeVersion, Model: "Qwen/Qwen3-8B", ArtifactPrecision: "fp8", Accelerator: "A100-80GB", Parameters: map[string]string{"kv_cache_dtype": "fp8"}}); err == nil {
+		t.Fatal("A100 has no FP8 tensor cores; an FP8 KV cache must stay refused")
+	}
+}

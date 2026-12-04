@@ -26,6 +26,9 @@ type RunPodFeed struct {
 	Client          *http.Client
 	ValidFor        time.Duration
 	Now             func() time.Time
+	// SourceNote is added to each price's source, for example to record that
+	// the public list was read because the account's key could not read prices.
+	SourceNote string
 }
 
 func (f RunPodFeed) Refresh(ctx context.Context, catalog *pricing.DynamicCatalog) error {
@@ -71,6 +74,9 @@ func (f RunPodFeed) Refresh(ctx context.Context, catalog *pricing.DynamicCatalog
 			return fmt.Errorf("read RunPod prices: %w", err)
 		}
 	}
+	if strings.TrimSpace(f.APIKey) != "" && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
+		return fmt.Errorf("%w: RunPod prices returned HTTP %d", pricing.ErrCredentialRejected, response.StatusCode)
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return fmt.Errorf("RunPod prices returned HTTP %d", response.StatusCode)
 	}
@@ -89,6 +95,9 @@ func (f RunPodFeed) Refresh(ctx context.Context, catalog *pricing.DynamicCatalog
 		return fmt.Errorf("decode RunPod prices: %w", err)
 	}
 	if len(payload.Errors) > 0 {
+		if strings.TrimSpace(f.APIKey) != "" {
+			return fmt.Errorf("%w: RunPod price query was rejected", pricing.ErrCredentialRejected)
+		}
 		return errors.New("RunPod price query was rejected")
 	}
 	now := time.Now().UTC()
@@ -113,7 +122,7 @@ func (f RunPodFeed) Refresh(ctx context.Context, catalog *pricing.DynamicCatalog
 			CostScope:               pricing.CostScopeInstanceTotal,
 			Authority:               pricing.PriceAuthorityProviderAPI,
 			ScalesLinearlyByReplica: true,
-			Source:                  "https://api.runpod.io/graphql#gpuTypes.lowestPrice.secureCloud",
+			Source:                  f.source(),
 			ObservedAt:              now, StaleAfter: validFor,
 		}
 	}
@@ -122,6 +131,13 @@ func (f RunPodFeed) Refresh(ctx context.Context, catalog *pricing.DynamicCatalog
 	}
 	catalog.ReplaceProvider("runpod", prices)
 	return nil
+}
+
+func (f RunPodFeed) source() string {
+	if f.SourceNote != "" {
+		return "https://api.runpod.io/graphql#gpuTypes.lowestPrice.secureCloud;" + f.SourceNote
+	}
+	return "https://api.runpod.io/graphql#gpuTypes.lowestPrice.secureCloud"
 }
 
 func (f RunPodFeed) request(ctx context.Context, client *http.Client, endpoint *url.URL, body []byte, bearer bool) (*http.Response, error) {
