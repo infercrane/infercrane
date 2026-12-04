@@ -36,14 +36,42 @@ integration ownership matrix.
 | Data | Files | License | Source |
 | --- | --- | --- | --- |
 | GSM8K, 500 items of the test split | `tools/poc-modal/right-size-demo-2026-11-28/requests.jsonl` (questions) and `grades.jsonl` (final answers) | MIT | https://github.com/openai/grade-school-math |
+| GSM8K, 500 items of the test split, and MMLU, 500 items of the test split | `examples/evaluation/gsm8k-mmlu-1000.task-set.json` and its first 200 items, `examples/evaluation/gsm8k-mmlu-200.task-set.json` | MIT | https://huggingface.co/datasets/openai/gsm8k and https://huggingface.co/datasets/cais/mmlu (revisions in `examples/evaluation/README.md`) |
 
-The GSM8K items are copied verbatim, with an instruction line appended to each question. Their
-license and copyright notice:
+The GSM8K and MMLU items are copied verbatim, with an instruction placed before each question and
+the gold answer (the GSM8K final number, the MMLU letter) as its expected answer. GSM8K's license
+and copyright notice:
 
 ```text
 MIT License
 
 Copyright (c) 2021 OpenAI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+MMLU's license and copyright notice:
+
+```text
+MIT License
+
+Copyright (c) 2020 Dan Hendrycks
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

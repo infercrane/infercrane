@@ -17,6 +17,7 @@ import (
 	"github.com/infercrane/infercrane/internal/optimizationcampaign"
 	"github.com/infercrane/infercrane/internal/passport"
 	"github.com/infercrane/infercrane/internal/qualitycheck"
+	"github.com/infercrane/infercrane/internal/releaseguard"
 )
 
 // chatServer answers like an OpenAI-compatible model server. answer maps a
@@ -273,6 +274,12 @@ func TestDecideReadsUnknownAboveWatchAndBlockAboveUnknown(t *testing.T) {
 	void := &Speed{Window: Window{Void: "control runs were not clean"}}
 	if verdict, _ := Decide(rules, Load{}, void, &Answers{Failure: "x"}); verdict != VerdictUnknown {
 		t.Fatal(verdict)
+	}
+	// Answers that were reasoning with no text measure the server's reasoning
+	// switch, not the setup: unknown, even with a verdict that would block.
+	reasoning := &Answers{Eval: &releaseguard.QualityEval{Verdict: releaseguard.QualityBlock, Message: "dropped"}, ReasoningOnly: &qualitycheck.ReasoningOnly{Candidate: 3}}
+	if verdict, reasons := Decide(Rules{CheckAnswers: true}, Load{}, nil, reasoning); verdict != VerdictUnknown || !strings.Contains(strings.Join(reasons, "; "), "3 of the candidate's answers were reasoning with no text") {
+		t.Fatalf("%s %v", verdict, reasons)
 	}
 	regressed := &Speed{Window: Window{Comparison: map[string]optimizationcampaign.MetricComparison{"output_token_throughput": {Delta: -0.2, NoiseFloor: 0.02, Decision: optimizationcampaign.DecisionRegressed}}}}
 	if verdict, reasons := Decide(rules, Load{}, regressed, nil); verdict != VerdictBlock || !strings.Contains(reasons[0], "-20.0% (noise ±2.0%), worse") {
