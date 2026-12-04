@@ -44,7 +44,11 @@
    fail as upstream errors instead of being refused for want of a route.
 3. Healthy membership and routing policy produce a deterministic worker-set hash.
 4. If local state differs, the replica replaces its supervised router process and records an
-   instance-owned generation.
+   instance-owned generation. The new router counts as ready when a model list sent through it,
+   with the worker key, names the deployment's model within 10 seconds (2 seconds a request). A
+   model list waits for no generation slot, so a router started while its worker runs a full
+   batch becomes ready; a one-token completion, the earlier check, could not answer in time then,
+   and a route withdrawn under load stayed away until the load fell.
 5. A complete route snapshot is published atomically; the previous valid snapshot survives
    temporary database or reconciliation failures.
 
