@@ -183,6 +183,7 @@
               "testing/qwen38-27b-fp8-h100-campaign-2026-11-23",
               "testing/qwen3-8b-fp8-l4-confirmation-2026-11-26",
               "testing/qwen3-8b-fp8-checkpoints-l4-2026-11-26",
+              "testing/qwen3-8b-fp8-rtx4090-2026-12-03",
               "testing/qwen3-8b-to-4b-migration-l4-2026-11-29",
               "testing/scaleway-brezel-real-evidence",
               "testing/feature-qualification-matrix",
