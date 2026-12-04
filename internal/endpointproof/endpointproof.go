@@ -205,6 +205,10 @@ type Answers struct {
 	ToolCalls     *qualityevidence.ToolCallScores `json:"tool_calls,omitempty"`
 	ResultDigest  string                          `json:"result_digest,omitempty"`
 	Failure       string                          `json:"failure,omitempty"`
+	// ReasoningOnly counts answers that were reasoning with no text although
+	// the server was asked to turn reasoning off. With any, the answers were
+	// not compared and the verdict is UNKNOWN.
+	ReasoningOnly *qualitycheck.ReasoningOnly `json:"reasoning_only,omitempty"`
 	// Divergence is evidence only: it passes and blocks nothing.
 	Divergence        *qualityevidence.Divergence `json:"divergence,omitempty"`
 	DivergenceUnknown string                      `json:"divergence_unknown,omitempty"`

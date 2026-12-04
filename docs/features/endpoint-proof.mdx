@@ -13,9 +13,17 @@ plane, and it starts nothing on your GPUs.
 infercrane evaluation keygen --file proof.key
 infercrane proof compare \
   --baseline http://gpu-a:8000 --candidate http://gpu-b:8000 --model Qwen/Qwen3-8B \
-  --eval-set tasks.json --key proof.key --out proof.json
+  --key proof.key --out proof.json
 infercrane proof verify proof.json
 ```
+
+<Note>
+  The speed part needs [AIPerf](https://github.com/ai-dynamo/aiperf) **exactly 0.12.0** on this
+  machine. A plain `pip install aiperf` installs a newer version, which the command refuses.
+  Install the pinned one with `pip install aiperf==0.12.0` or
+  `uv tool install --python 3.12 aiperf==0.12.0` (AIPerf 0.12.0 needs Python 3.11 to 3.13).
+  `--skip-speed` checks answers alone without AIPerf. See [What you need](#what-you-need).
+</Note>
 
 <Warning>
   The command sends load to both servers: by default five runs of 100 requests to the current setup
@@ -81,13 +89,31 @@ gain smaller than what two servers of one setup differ by becomes no measurable 
 ## A new checkpoint or precision
 
 For a setup that serves other weights or another precision, a quantized checkpoint or a checkpoint
-trained elsewhere, pass `--changes-answers` with a task set:
+trained elsewhere, pass `--changes-answers` with a task set. The repository ships two ready ones in
+[`examples/evaluation`](https://github.com/infercrane/infercrane/tree/main/examples/evaluation):
+`gsm8k-mmlu-1000.task-set.json`, 500 GSM8K math problems and 500 MMLU multiple-choice questions
+(both MIT; sources and licences in that folder's README), and `gsm8k-mmlu-200.task-set.json`, its
+first 200 items for a quicker first run. Each item asks for worked answers of up to 1,024 tokens, so
+a run takes longer than the built-in check. Download one and pass it:
 
 ```bash
+curl -fsSLO https://raw.githubusercontent.com/infercrane/infercrane/main/examples/evaluation/gsm8k-mmlu-1000.task-set.json
 infercrane proof compare --baseline http://gpu-a:8000 --candidate http://gpu-b:8000 \
   --model Qwen/Qwen3-8B --candidate-model Qwen/Qwen3-8B-FP8 \
-  --eval-set support-tasks.task-set.json --changes-answers --divergence
+  --eval-set gsm8k-mmlu-1000.task-set.json --changes-answers --divergence
 ```
+
+Two quantizations of one GGUF model in two `llama-server` processes, each started with the same
+`--alias`:
+
+```bash
+infercrane proof compare --baseline http://127.0.0.1:8080 --candidate http://127.0.0.1:8081 \
+  --model my-model --eval-set gsm8k-mmlu-1000.task-set.json --changes-answers
+```
+
+One pair of servers answering 1,000 items gives an interval about ±1.5 points wide, and 200 items
+a wider one, so answers held within 1 point often cannot be shown either way; the verdict is then
+`UNKNOWN`, never a pass.
 
 `--divergence` also reads the [KL divergence](/features/semantic-quality#divergence-of-a-precision-change)
 of the new setup's next-token distribution from the current setup's. It is evidence and decides
@@ -128,7 +154,7 @@ keeps scores and a digest of them. It holds:
 | `rules`, `rules_digest` | The objective and the rules, fixed before measuring. |
 | `load` | Requests, requests at once, input and output tokens, pairs, and limits. |
 | `speed` | Every run, the paired comparison of each metric (change, noise floor, decision), the copy's window, the allowance and where it came from, the guards, and any limit missed. |
-| `answers` | The eval set and its digest, the rule, the verdict with its message, the task comparison, tool-call scores, and the divergence. |
+| `answers` | The eval set and its digest, the rule, the verdict with its message, the task comparison, tool-call scores, the divergence, and `reasoning_only`: how many of each side's answers were reasoning with no text although the server was asked to turn reasoning off. With any, the answers are not compared and the verdict is `UNKNOWN`. |
 | `verdict`, `reasons` | The verdict and every finding, blocking ones first. |
 | `not_controlled` | What the proof could not control. |
 | `rerun` | The command that measures the same plan again, without the key or the output file. |
@@ -140,11 +166,13 @@ signer's public key. Whitespace does not matter; any other change fails.
 
 ## What you need
 
-- Two OpenAI-compatible servers (vLLM, SGLang, or another server with `/v1/chat/completions`) that
-  you run, each serving its setup.
+- Two OpenAI-compatible servers (vLLM, SGLang, llama.cpp's `llama-server`, Ollama, or another
+  server with `/v1/chat/completions`) that you run, each serving its setup.
 - [AIPerf](https://github.com/ai-dynamo/aiperf) 0.12.0 on this machine, as `aiperf` or named by
-  `--aiperf`, for the speed part. `--skip-speed` checks answers alone, and the verdict is then
-  `UNKNOWN`.
+  `--aiperf`, for the speed part. Install exactly that version with `pip install aiperf==0.12.0`
+  or `uv tool install --python 3.12 aiperf==0.12.0` (Python 3.11 to 3.13); a plain
+  `pip install aiperf` gets a newer one, which the command refuses.
+  `--skip-speed` checks answers alone, and the verdict is then `UNKNOWN`.
 - A key both servers accept in a variable named by `--api-key-env`, or one per server with
   `--baseline-key-env` and `--candidate-key-env`. Keys go to the servers only.
 
