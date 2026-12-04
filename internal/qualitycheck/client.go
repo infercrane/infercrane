@@ -107,33 +107,58 @@ type HTTPCompleter struct {
 }
 
 // Complete asks once, and again after an HTTP 429 (see RateLimitTries).
+//
+// A model server whose answer is reasoning with no text and no tool call
+// ignored chat_template_kwargs (Ollama's OpenAI endpoint does). Complete then
+// asks once more with reasoning_effort "none", which Ollama honors. Servers
+// that honor chat_template_kwargs (vLLM, SGLang, llama.cpp) answer with text
+// the first time and never see that field. If the second request fails for
+// any reason other than a rate limit or a refused credential, the first
+// answer stands.
 func (c HTTPCompleter) Complete(ctx context.Context, target Target, set EvalSet, prompt Prompt) (Answer, error) {
+	answer, reasoned, err := c.ask(ctx, target, set, prompt, false)
+	if err != nil || !reasoned || target.Dialect != DialectModelServer || answer.Content != "" || len(answer.ToolCalls) > 0 {
+		return answer, err
+	}
+	direct, _, err := c.ask(ctx, target, set, prompt, true)
+	switch {
+	case errors.Is(err, ErrRateLimited), errors.Is(err, ErrRetryAfterTooLong), errors.Is(err, ErrCredentialRefused):
+		return Answer{}, err
+	case err != nil:
+		return answer, nil
+	}
+	return direct, nil
+}
+
+// ask sends one prompt until it is not answered HTTP 429 (see
+// RateLimitTries). It also reports whether the answer carried reasoning.
+func (c HTTPCompleter) ask(ctx context.Context, target Target, set EvalSet, prompt Prompt, reasoningOff bool) (Answer, bool, error) {
 	for try := 1; ; try++ {
-		answer, retryAfter, err := c.complete(ctx, target, set, prompt)
+		answer, reasoned, retryAfter, err := c.complete(ctx, target, set, prompt, reasoningOff)
 		if !errors.Is(err, errHTTP429) {
-			return answer, err
+			return answer, reasoned, err
 		}
 		if try == RateLimitTries {
-			return Answer{}, fmt.Errorf("prompt %s: server returned HTTP 429 to %d tries: %w", prompt.ID, try, ErrRateLimited)
+			return Answer{}, false, fmt.Errorf("prompt %s: server returned HTTP 429 to %d tries: %w", prompt.ID, try, ErrRateLimited)
 		}
 		wait := rateLimitWaits[try-1]
 		if retryAfter >= 0 {
 			wait = retryAfter
 		}
 		if wait > maxRetryAfter {
-			return Answer{}, fmt.Errorf("prompt %s: server returned HTTP 429 asking for a wait of %s, longer than the %s the check waits: %w", prompt.ID, wait.Round(time.Second), maxRetryAfter, ErrRetryAfterTooLong)
+			return Answer{}, false, fmt.Errorf("prompt %s: server returned HTTP 429 asking for a wait of %s, longer than the %s the check waits: %w", prompt.ID, wait.Round(time.Second), maxRetryAfter, ErrRetryAfterTooLong)
 		}
 		if deadline, bounded := ctx.Deadline(); bounded && time.Until(deadline) <= wait {
 			// Not a lasting refusal: the check itself is out of time, and
 			// is tried again as any other failure.
-			return Answer{}, fmt.Errorf("prompt %s: server returned HTTP 429 asking for a wait of %s, more than the check has left", prompt.ID, wait.Round(time.Second))
+			return Answer{}, false, fmt.Errorf("prompt %s: server returned HTTP 429 asking for a wait of %s, more than the check has left", prompt.ID, wait.Round(time.Second))
 		}
 		sleep := c.wait
 		if sleep == nil {
 			sleep = sleepFor
 		}
 		if err := sleep(ctx, wait); err != nil {
-			return Answer{}, fmt.Errorf("prompt %s: %w", prompt.ID, err)
+			return Answer{}, false, fmt.Errorf("prompt %s: %w", prompt.ID, err)
 		}
 	}
 }
@@ -153,22 +178,23 @@ func sleepFor(ctx context.Context, wait time.Duration) error {
 	}
 }
 
-// complete sends one request. After an HTTP 429 it also returns how long the
-// server asked to wait, or -1 when it named no time.
-func (c HTTPCompleter) complete(ctx context.Context, target Target, set EvalSet, prompt Prompt) (Answer, time.Duration, error) {
+// complete sends one request, with reasoning_effort "none" when reasoningOff
+// is set. It reports whether the answer carried reasoning, and after an HTTP
+// 429 how long the server asked to wait, or -1 when it named no time.
+func (c HTTPCompleter) complete(ctx context.Context, target Target, set EvalSet, prompt Prompt, reasoningOff bool) (Answer, bool, time.Duration, error) {
 	url, err := openaicompat.Endpoint(target.Endpoint, "chat/completions")
 	if err != nil {
-		return Answer{}, -1, err
+		return Answer{}, false, -1, err
 	}
-	body, err := json.Marshal(requestBody(target, set, prompt))
+	body, err := json.Marshal(requestBody(target, set, prompt, reasoningOff))
 	if err != nil {
-		return Answer{}, -1, err
+		return Answer{}, false, -1, err
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	httpRequest, err := http.NewRequestWithContext(requestCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return Answer{}, -1, err
+		return Answer{}, false, -1, err
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
 	if target.APIKey != "" {
@@ -176,35 +202,39 @@ func (c HTTPCompleter) complete(ctx context.Context, target Target, set EvalSet,
 	}
 	response, err := c.client().Do(httpRequest)
 	if err != nil {
-		return Answer{}, -1, fmt.Errorf("prompt %s: %w", prompt.ID, err)
+		return Answer{}, false, -1, fmt.Errorf("prompt %s: %w", prompt.ID, err)
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
-		return Answer{}, -1, fmt.Errorf("prompt %s: read answer: %w", prompt.ID, err)
+		return Answer{}, false, -1, fmt.Errorf("prompt %s: read answer: %w", prompt.ID, err)
 	}
 	if len(data) > maxResponseBytes {
-		return Answer{}, -1, fmt.Errorf("prompt %s: answer exceeds 1 MiB", prompt.ID)
+		return Answer{}, false, -1, fmt.Errorf("prompt %s: answer exceeds 1 MiB", prompt.ID)
 	}
 	switch response.StatusCode {
 	case http.StatusTooManyRequests:
-		return Answer{}, retryAfter(response.Header.Get("Retry-After")), fmt.Errorf("prompt %s: %w", prompt.ID, errHTTP429)
+		return Answer{}, false, retryAfter(response.Header.Get("Retry-After")), fmt.Errorf("prompt %s: %w", prompt.ID, errHTTP429)
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return Answer{}, -1, fmt.Errorf("prompt %s: server returned HTTP %d: %w", prompt.ID, response.StatusCode, ErrCredentialRefused)
+		return Answer{}, false, -1, fmt.Errorf("prompt %s: server returned HTTP %d: %w", prompt.ID, response.StatusCode, ErrCredentialRefused)
 	}
 	if response.StatusCode == http.StatusBadRequest && prompt.HasTools() {
 		// vLLM refuses tools unless it was started with
 		// --enable-auto-tool-choice and a --tool-call-parser.
-		return Answer{}, -1, fmt.Errorf("prompt %s: server returned HTTP 400 to a request with tools; the server may not accept tool calls", prompt.ID)
+		return Answer{}, false, -1, fmt.Errorf("prompt %s: server returned HTTP 400 to a request with tools; the server may not accept tool calls", prompt.ID)
 	}
 	if response.StatusCode != http.StatusOK {
-		return Answer{}, -1, fmt.Errorf("prompt %s: server returned HTTP %d", prompt.ID, response.StatusCode)
+		return Answer{}, false, -1, fmt.Errorf("prompt %s: server returned HTTP %d", prompt.ID, response.StatusCode)
 	}
 	var decoded struct {
 		Choices []struct {
 			Message struct {
-				Content   *string `json:"content"`
-				ToolCalls []struct {
+				Content *string `json:"content"`
+				// vLLM and SGLang name the split-out reasoning
+				// reasoning_content; Ollama and newer vLLM name it reasoning.
+				Reasoning        string `json:"reasoning"`
+				ReasoningContent string `json:"reasoning_content"`
+				ToolCalls        []struct {
 					ID       string `json:"id"`
 					Type     string `json:"type"`
 					Function struct {
@@ -216,7 +246,7 @@ func (c HTTPCompleter) complete(ctx context.Context, target Target, set EvalSet,
 		} `json:"choices"`
 	}
 	if err = json.Unmarshal(data, &decoded); err != nil || len(decoded.Choices) == 0 {
-		return Answer{}, -1, fmt.Errorf("prompt %s: server returned no answer", prompt.ID)
+		return Answer{}, false, -1, fmt.Errorf("prompt %s: server returned no answer", prompt.ID)
 	}
 	message := decoded.Choices[0].Message
 	var answer Answer
@@ -229,7 +259,8 @@ func (c HTTPCompleter) complete(ctx context.Context, target Target, set EvalSet,
 	for _, made := range message.ToolCalls {
 		answer.ToolCalls = append(answer.ToolCalls, ToolCall{ID: made.ID, Type: made.Type, Function: ToolCallFunction{Name: made.Function.Name, Arguments: argumentText(made.Function.Arguments)}})
 	}
-	return answer, -1, nil
+	reasoned := strings.TrimSpace(message.Reasoning) != "" || strings.TrimSpace(message.ReasoningContent) != ""
+	return answer, reasoned, -1, nil
 }
 
 // retryAfter reads a Retry-After header: seconds, or an HTTP date. It
@@ -264,7 +295,7 @@ func argumentText(raw json.RawMessage) string {
 	return string(raw)
 }
 
-func requestBody(target Target, set EvalSet, prompt Prompt) map[string]any {
+func requestBody(target Target, set EvalSet, prompt Prompt, reasoningOff bool) map[string]any {
 	body := map[string]any{
 		"model": target.Model, "messages": prompt.requestMessages(), "temperature": 0, "top_p": 1,
 		"seed": Seed, "n": 1, "stream": false,
@@ -286,6 +317,9 @@ func requestBody(target Target, set EvalSet, prompt Prompt) map[string]any {
 		// template supports this switch; templates without it ignore it. A
 		// reasoning trace rarely finishes inside the check's token limit.
 		body["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+		if reasoningOff {
+			body["reasoning_effort"] = "none"
+		}
 	}
 	return body
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,6 +207,9 @@ func TestHTTPCompleterSendsGreedyBoundedRequest(t *testing.T) {
 	if kwargs, _ := seen["chat_template_kwargs"].(map[string]any); kwargs["enable_thinking"] != false {
 		t.Fatalf("chat_template_kwargs = %v, want reasoning turned off", seen["chat_template_kwargs"])
 	}
+	if _, sent := seen["reasoning_effort"]; sent {
+		t.Fatalf("a server that answered with text was sent reasoning_effort: %v", seen)
+	}
 }
 
 // A rate-limited server is asked again after its Retry-After, or after 5, 20
@@ -306,13 +310,98 @@ func TestHTTPCompleterRetriesARateLimitAndNamesARefusal(t *testing.T) {
 }
 
 func TestHTTPCompleterReturnsNoTextWhenOnlyReasoningCameBack(t *testing.T) {
+	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":null,"reasoning_content":"Let me add 487"},"finish_reason":"length"}]}`))
 	}))
 	defer server.Close()
 	answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, SubjectID: "r"}, testSet(t), Prompt{ID: "a", Prompt: "x"})
 	if err != nil || answer.Content != "" || answer.answered() {
 		t.Fatalf("answer = %q, %v; want no text and no error", answer, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want the first request and one with reasoning_effort none", calls.Load())
+	}
+}
+
+// reasoningServer answers like Ollama's OpenAI endpoint: it ignores
+// chat_template_kwargs and returns reasoning with empty content, unless the
+// request sets reasoning_effort, which it answers with second.
+func reasoningServer(t *testing.T, second func(http.ResponseWriter)) (*httptest.Server, *[]map[string]any) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		data, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(data, &body)
+		mu.Lock()
+		seen = append(seen, body)
+		mu.Unlock()
+		if _, set := body["reasoning_effort"]; set {
+			second(w)
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"","reasoning":"Okay, let's see. 17 plus"},"finish_reason":"length"}]}`))
+	}))
+	t.Cleanup(server.Close)
+	return server, &seen
+}
+
+// Ollama ignores chat_template_kwargs on /v1 and honors reasoning_effort
+// "none". The completer asks again with it only after an answer that was
+// reasoning with no text, so vLLM, SGLang and llama.cpp never see the field.
+func TestHTTPCompleterAsksAgainWithReasoningOffAfterReasoningOnly(t *testing.T) {
+	server, seen := reasoningServer(t, func(w http.ResponseWriter) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"17 + 25 = 42"},"finish_reason":"stop"}]}`))
+	})
+	answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, Model: "qwen3:0.6b", SubjectID: "r"}, testSet(t), Prompt{ID: "a", Prompt: "What is 17 + 25?"})
+	if err != nil || answer.Content != "17 + 25 = 42" {
+		t.Fatalf("answer = %q, %v", answer, err)
+	}
+	if len(*seen) != 2 {
+		t.Fatalf("requests = %d, want 2", len(*seen))
+	}
+	if _, sent := (*seen)[0]["reasoning_effort"]; sent {
+		t.Fatalf("first request sent reasoning_effort: %v", (*seen)[0])
+	}
+	second := (*seen)[1]
+	if second["reasoning_effort"] != "none" || second["max_tokens"] != float64(64) || second["temperature"] != float64(0) {
+		t.Fatalf("second request = %v", second)
+	}
+	if kwargs, _ := second["chat_template_kwargs"].(map[string]any); kwargs["enable_thinking"] != false {
+		t.Fatalf("second request dropped chat_template_kwargs: %v", second)
+	}
+}
+
+// A server that refuses reasoning_effort (vLLM validates it for some models)
+// keeps the first answer: no text, not an error. A refused credential or a
+// rate limit on the second request still stops the check.
+func TestHTTPCompleterKeepsTheFirstAnswerWhenReasoningOffIsRefused(t *testing.T) {
+	server, _ := reasoningServer(t, func(w http.ResponseWriter) {
+		http.Error(w, `{"error":{"message":"reasoning_effort: invalid value"}}`, http.StatusBadRequest)
+	})
+	answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, SubjectID: "r"}, testSet(t), Prompt{ID: "a", Prompt: "x"})
+	if err != nil || answer.answered() {
+		t.Fatalf("answer = %q, %v; want the first answer, with no text and no error", answer, err)
+	}
+	refused, _ := reasoningServer(t, func(w http.ResponseWriter) { http.Error(w, "no", http.StatusUnauthorized) })
+	if _, err := (HTTPCompleter{}).Complete(context.Background(), Target{Endpoint: refused.URL, SubjectID: "r"}, testSet(t), Prompt{ID: "a", Prompt: "x"}); !errors.Is(err, ErrCredentialRefused) {
+		t.Fatalf("err = %v, want ErrCredentialRefused", err)
+	}
+}
+
+// Closed APIs are asked once: the second request is for model servers only.
+func TestHTTPCompleterAsksAClosedAPIOnce(t *testing.T) {
+	for _, dialect := range []Dialect{DialectOpenAI, DialectOpenAICompatible} {
+		server, seen := reasoningServer(t, func(w http.ResponseWriter) {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"42"}}]}`))
+		})
+		answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, SubjectID: "r", Dialect: dialect}, testSet(t), Prompt{ID: "a", Prompt: "x"})
+		if err != nil || answer.answered() || len(*seen) != 1 {
+			t.Fatalf("%s: answer = %q, %v, requests = %d; want one request and no text", dialect, answer, err, len(*seen))
+		}
 	}
 }
 

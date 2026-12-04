@@ -210,11 +210,11 @@ func run(ctx context.Context, cfg Config, commands commandRunner) (Result, error
 	command := portableReproductionCommand(shellCommand(cfg.Binary, args, cfg.APIKey, cfg.APIKeyEnv), dir)
 	versionOutput, versionErr := commands.Run(ctx, cfg.Binary, "--version")
 	if versionErr != nil {
-		return Result{}, fmt.Errorf("AIPerf is unavailable (install with pipx install aiperf): %w", versionErr)
+		return Result{}, fmt.Errorf("AIPerf is unavailable; install it with: pip install aiperf==%s: %w", AIPerfVersion, versionErr)
 	}
 	version, versionErr := aiperfVersion(string(versionOutput))
 	if versionErr != nil || version != AIPerfVersion {
-		return Result{}, fmt.Errorf("AIPerf %s is required; found %q", AIPerfVersion, strings.TrimSpace(string(versionOutput)))
+		return Result{}, fmt.Errorf("AIPerf %s is required; found %q. Install it with: pip install aiperf==%s", AIPerfVersion, strings.TrimSpace(string(versionOutput)), AIPerfVersion)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()

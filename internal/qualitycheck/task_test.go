@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -297,6 +298,27 @@ func TestASetupThatChangesAnswersMustShowThemHeldWithinOnePoint(t *testing.T) {
 	} {
 		if got := RequireHeld(test.task).Verdict; got != test.want {
 			t.Errorf("%s: %s, want %s", name, got, test.want)
+		}
+	}
+}
+
+// The task sets shipped in examples/evaluation decode as task sets within the
+// limits, hold 100 or more items, and keep each item's licence in the version.
+func TestExampleTaskSetsDecode(t *testing.T) {
+	for name, items := range map[string]int{"gsm8k-mmlu-200": 200, "gsm8k-mmlu-1000": 1000} {
+		body, err := os.ReadFile("../../examples/evaluation/" + name + ".task-set.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		set, err := DecodeEvalSet(body)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !set.Task() || set.Name != name || len(set.Prompts) != items || len(set.Prompts) > MaxTaskPrompts || len(body) > MaxEvalSetBytes {
+			t.Fatalf("%s: task %t, name %q, %d items, %d bytes", name, set.Task(), set.Name, len(set.Prompts), len(body))
+		}
+		if !strings.Contains(set.Version, "gsm8k (MIT)") || !strings.Contains(set.Version, "mmlu (MIT)") {
+			t.Fatalf("%s: version %q does not name the sources' licences", name, set.Version)
 		}
 	}
 }

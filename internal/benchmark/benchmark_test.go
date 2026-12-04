@@ -265,6 +265,21 @@ func TestRunSelectsStreamingAndBufferedAIPerfModes(t *testing.T) {
 
 func benchmarkBool(value bool) *bool { return &value }
 
+// A plain `pip install aiperf` gets a newer AIPerf than the pinned one. The
+// refusal names the version found and the command that installs the pinned one.
+func TestRunNamesTheInstallCommandForAnotherAIPerfVersion(t *testing.T) {
+	_, err := run(context.Background(), Config{Endpoint: "http://example", Model: "m", Requests: 1, Concurrency: 1}, versionRunner{output: "0.13.0"})
+	if err == nil || !strings.Contains(err.Error(), `found "0.13.0". Install it with: pip install aiperf==`+AIPerfVersion) {
+		t.Fatalf("err = %v, want the version found and the install command", err)
+	}
+}
+
+type versionRunner struct{ output string }
+
+func (r versionRunner) Run(context.Context, string, ...string) ([]byte, error) {
+	return []byte(r.output), nil
+}
+
 type capturingRunner struct{ profileArgs []string }
 
 func (r *capturingRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -386,7 +401,7 @@ func (missingRunner) Run(context.Context, string, ...string) ([]byte, error) {
 }
 func TestRunReportsMissingAIPerf(t *testing.T) {
 	_, err := run(context.Background(), Config{Endpoint: "http://example", Model: "m", Requests: 1, Concurrency: 1}, missingRunner{})
-	if err == nil || !strings.Contains(err.Error(), "pipx install aiperf") {
+	if err == nil || !strings.Contains(err.Error(), "pip install aiperf=="+AIPerfVersion) {
 		t.Fatalf("err=%v", err)
 	}
 }

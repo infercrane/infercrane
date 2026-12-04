@@ -26,7 +26,7 @@ steps.
 | Property | Built-in answer check |
 |---|---|
 | Prompts | `infercrane-default` version 1: 24 short prompts with short answers (arithmetic, facts, extraction, code, translation, summaries), pinned by SHA-256 digest in the product. Print it with `infercrane evaluation set default`. |
-| Requests | One prompt at a time, `temperature 0`, `top_p 1`, seed 17, at most 64 output tokens unless the eval set sets `max_tokens`. Each request also sends `chat_template_kwargs: {"enable_thinking": false}`, so hybrid reasoning models such as Qwen3 and GLM answer directly; chat templates without that switch ignore it. A case from your eval set also sends its conversation, `tools`, and `tool_choice`. Sent directly to one ready replica of each exact revision. |
+| Requests | One prompt at a time, `temperature 0`, `top_p 1`, seed 17, at most 64 output tokens unless the eval set sets `max_tokens`. Each request also sends `chat_template_kwargs: {"enable_thinking": false}`, so hybrid reasoning models such as Qwen3 and GLM answer directly; chat templates without that switch ignore it. A model server that ignores it and answers with reasoning and no text (Ollama's OpenAI endpoint does) is asked that prompt once more with `reasoning_effort: "none"` added, which Ollama honors. Servers that honor the switch (vLLM, SGLang, llama.cpp) never receive that field; if a server refuses it, the first answer stands. A case from your eval set also sends its conversation, `tools`, and `tool_choice`. Sent directly to one ready replica of each exact revision. |
 | Score per prompt | Token-level F1 of the candidate's answer against the reference's answer, ignoring case, punctuation, and reasoning: `<think>` blocks, and any text before a `</think>` that the chat template opened in the prompt. A case that declares tools is scored on its tool calls; see [Tool calls](#tool-calls). |
 | Answers with no text | If the reference gives no answer text and makes no tool call to any prompt within the token limit, for example because a reasoning model was cut off mid-reasoning or its server returned only reasoning, the check stops without a score. The candidate ends `inconclusive` with `quality_reference_unanswered`. Use an eval set with a larger `max_tokens`. |
 | Score | The mean over prompts. The reference's own row records 1. |
@@ -191,7 +191,9 @@ not been tested in the product yet. The evidence records the concurrency in its 
 (`items_at_once`). A 1,000-item set takes about 12 minutes of each server on an L4. A check on a
 task set may run 45 minutes; other checks 30. The reference's row records its own share right, and the
 candidate's row its share right and the verdict. `tools/task-set/from_fast_track.py` turns the
-fast-track map's 1,000-item task set (GSM8K and MMLU items, both MIT) into one.
+fast-track map's 1,000-item task set (GSM8K and MMLU items, both MIT) into one; the converted set
+and its first 200 items are in `examples/evaluation` (`gsm8k-mmlu-1000.task-set.json`,
+`gsm8k-mmlu-200.task-set.json`).
 
 Setups the optimizer plans carry a risk class. Lower numeric precision, other kernels, and
 speculation can change what the model writes, so their `required_evidence` asks for a task score

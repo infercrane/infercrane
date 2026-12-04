@@ -89,6 +89,23 @@ infercrane proof compare --baseline http://gpu-a:8000 --candidate http://gpu-b:8
   --eval-set support-tasks.task-set.json --changes-answers --divergence
 ```
 
+The repository ships two ready task sets in
+[`examples/evaluation`](https://github.com/infercrane/infercrane/tree/main/examples/evaluation):
+`gsm8k-mmlu-1000.task-set.json`, 500 GSM8K math problems and 500 MMLU multiple-choice questions
+(both MIT), and `gsm8k-mmlu-200.task-set.json`, its first 200 items for a quicker first run. Each
+item asks for worked answers of up to 1,024 tokens, so a run takes longer than the built-in check.
+Two quantizations of one model in `llama-server`:
+
+```bash
+infercrane proof compare --baseline http://127.0.0.1:8080 --candidate http://127.0.0.1:8081 \
+  --model my-model \
+  --eval-set examples/evaluation/gsm8k-mmlu-1000.task-set.json --changes-answers
+```
+
+One pair of servers answering 1,000 items gives an interval about ±1.5 points wide, and 200 items
+a wider one, so answers held within 1 point often cannot be shown either way; the verdict is then
+`UNKNOWN`, never a pass.
+
 `--divergence` also reads the [KL divergence](/features/semantic-quality#divergence-of-a-precision-change)
 of the new setup's next-token distribution from the current setup's. It is evidence and decides
 nothing. It is read only when both endpoints serve the same model name, because only then are they
@@ -140,11 +157,12 @@ signer's public key. Whitespace does not matter; any other change fails.
 
 ## What you need
 
-- Two OpenAI-compatible servers (vLLM, SGLang, or another server with `/v1/chat/completions`) that
-  you run, each serving its setup.
+- Two OpenAI-compatible servers (vLLM, SGLang, llama.cpp's `llama-server`, Ollama, or another
+  server with `/v1/chat/completions`) that you run, each serving its setup.
 - [AIPerf](https://github.com/ai-dynamo/aiperf) 0.12.0 on this machine, as `aiperf` or named by
-  `--aiperf`, for the speed part. `--skip-speed` checks answers alone, and the verdict is then
-  `UNKNOWN`.
+  `--aiperf`, for the speed part. Install exactly that version with `pip install aiperf==0.12.0`
+  (Python 3.11 to 3.13); a plain `pip install aiperf` gets a newer one, which the command refuses.
+  `--skip-speed` checks answers alone, and the verdict is then `UNKNOWN`.
 - A key both servers accept in a variable named by `--api-key-env`, or one per server with
   `--baseline-key-env` and `--candidate-key-env`. Keys go to the servers only.
 
