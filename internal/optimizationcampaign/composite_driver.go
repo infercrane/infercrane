@@ -92,6 +92,12 @@ type CompositeDriver struct {
 	// PromptCorpus is the same corpus the benchmark executor renders with, so
 	// a trace it cannot render fails here too.
 	PromptCorpus *replay.PromptCorpus
+	// FitContext bounds a setup's context length to its GPU, as a plain deploy
+	// does: vLLM and SGLang refuse to start when one request at the model's own
+	// maximum does not fit beside the weights. It appends the bound to the
+	// request's runtime arguments only when they set none. Nil leaves the
+	// arguments as proposed.
+	FitContext func(ctx context.Context, tenant string, request *workflows.CloudRequest)
 	// Migration decides the candidates of a migration campaign against the
 	// closed API they would replace.
 	Migration MigrationChecker
@@ -388,6 +394,7 @@ func (d CompositeDriver) provisionNewEndpoint(ctx context.Context, campaign doma
 	request := draftCloudRequest(draft)
 	request.Name = candidateDeploymentName(draft.Name, candidate.ID)
 	request.TenantID, request.Actor = candidate.TenantID, "optimization-campaign"
+	request.RuntimeArgs = d.fittedArgs(ctx, candidate.TenantID, draft)
 	// A candidate is measured directly against its replicas, so converge
 	// publishes no endpoint for it. The endpoint row the deployment trigger
 	// creates is left out of the customer's endpoint list; the customer sees
@@ -413,7 +420,9 @@ func (d CompositeDriver) provisionNewEndpoint(ctx context.Context, campaign doma
 }
 
 func (d CompositeDriver) provisionEvolution(ctx context.Context, campaign domain.OptimizationCampaign, candidate domain.OptimizationCandidateRun, draft optimizer.DeploymentDraft) (ProvisionResult, error) {
-	spec, _ := json.Marshal(draftRevisionSpec(draft))
+	revision := draftRevisionSpec(draft)
+	revision.RuntimeArgs = d.fittedArgs(ctx, candidate.TenantID, draft)
+	spec, _ := json.Marshal(revision)
 	createRequest, _ := json.Marshal(workflows.RolloutRequest{Name: campaign.TargetDeployment, Spec: spec, TenantID: candidate.TenantID, Actor: "optimization-campaign"})
 	create, _, err := d.Store.EnqueueOperation(ctx, domain.Operation{TenantID: candidate.TenantID, Kind: workflows.RolloutCreateKind, ResourceType: "deployment", ResourceName: campaign.TargetDeployment, IdempotencyKey: childKey(candidate.ID, "create-revision"), RequestJSON: string(createRequest), MaxAttempts: 5})
 	if err != nil {
@@ -596,6 +605,19 @@ func draftCloudRequest(draft optimizer.DeploymentDraft) workflows.CloudRequest {
 
 func draftRevisionSpec(draft optimizer.DeploymentDraft) domain.DeploymentRevisionSpec {
 	return domain.DeploymentRevisionSpec{Model: draft.Model.ID, ModelRevision: draft.Model.Revision, ModelSecretReferenceID: draft.ModelSecretReferenceID, ModelAdapters: draft.Model.Adapters, Runtime: draft.Runtime.Engine, RuntimeVersion: draft.Runtime.Version, RuntimeArgs: draft.Runtime.Args, RuntimeEnv: draft.Runtime.Env, KernelConfigs: draft.Runtime.KernelConfigs, Workload: draft.Runtime.Workload, RoutingStrategy: draft.Routing.Strategy, MinReplicas: draft.Scaling.MinReplicas, MaxReplicas: draft.Scaling.MaxReplicas, AutoscalingEnabled: draft.Scaling.MaxReplicas > draft.Scaling.MinReplicas, ComputeMode: draft.Compute.Mode, Cloud: draft.Provider.Cloud, ProviderAdapter: draft.Provider.Adapter, ComputeConnectionID: draft.ComputeConnectionID, GPU: draft.Resources.GPU, GPUCount: draft.Resources.GPUCount, Region: draft.Provider.Region, Serving: draft.Serving}
+}
+
+// fittedArgs is a setup's runtime arguments with the context bound its GPU
+// needs. 3 Dec 2026: a Qwen3 8B setup on a RunPod L4 ran vLLM at the model's
+// 40960-token context and never started, while the plain deploy of the same
+// model on the same card was bounded to 8192 and served.
+func (d CompositeDriver) fittedArgs(ctx context.Context, tenant string, draft optimizer.DeploymentDraft) []string {
+	request := draftCloudRequest(draft)
+	request.RuntimeArgs = append([]string(nil), draft.Runtime.Args...)
+	if d.FitContext != nil {
+		d.FitContext(ctx, tenant, &request)
+	}
+	return request.RuntimeArgs
 }
 
 func childKey(candidateID, step string) string { return "optimization:" + candidateID + ":" + step }
