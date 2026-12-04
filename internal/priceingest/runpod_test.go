@@ -3,6 +3,7 @@ package priceingest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -151,6 +152,36 @@ func TestRunPodFeedRejectsInvalidCredentialWithoutLeakingIt(t *testing.T) {
 	err := (RunPodFeed{APIKey: "tenant-secret", Client: client}).Refresh(t.Context(), pricing.NewDynamicCatalog(nil))
 	if err == nil || !strings.Contains(err.Error(), "HTTP 403") || strings.Contains(err.Error(), "tenant-secret") {
 		t.Fatalf("invalid credential result was not safe: %v", err)
+	}
+	if !errors.Is(err, pricing.ErrCredentialRejected) {
+		t.Fatalf("a refused key must be told apart from an outage: %v", err)
+	}
+}
+
+func TestRunPodFeedTellsARefusedQueryFromAnOutageAndNotesThePublicList(t *testing.T) {
+	rejected := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewBufferString(`{"errors":[{"message":"not allowed"}]}`))}, nil
+	})}
+	err := (RunPodFeed{APIKey: "tenant-secret", Client: rejected}).Refresh(t.Context(), pricing.NewDynamicCatalog(nil))
+	if !errors.Is(err, pricing.ErrCredentialRejected) {
+		t.Fatalf("a query refused for a key: %v", err)
+	}
+	outage := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header), Body: io.NopCloser(bytes.NewBufferString(`bad gateway`))}, nil
+	})}
+	if err = (RunPodFeed{APIKey: "tenant-secret", Client: outage}).Refresh(t.Context(), pricing.NewDynamicCatalog(nil)); err == nil || errors.Is(err, pricing.ErrCredentialRejected) {
+		t.Fatalf("an outage is not a refused key: %v", err)
+	}
+	priced := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewBufferString(`{"data":{"gpuTypes":[{"id":"NVIDIA L40S","lowestPrice":{"uninterruptablePrice":1.09}}]}}`))}, nil
+	})}
+	catalog := pricing.NewDynamicCatalog(nil)
+	if err = (RunPodFeed{Client: priced, SourceNote: "public-list-price"}).Refresh(t.Context(), catalog); err != nil {
+		t.Fatal(err)
+	}
+	estimate, err := catalog.Estimate(t.Context(), pricing.Request{Cloud: "runpod", Region: "global", GPU: "NVIDIA L40S", GPUCount: 1, Replicas: 1})
+	if err != nil || estimate.Hourly != 1.09 || !strings.HasSuffix(estimate.Source, ";public-list-price") {
+		t.Fatalf("public list price estimate=%+v err=%v", estimate, err)
 	}
 }
 

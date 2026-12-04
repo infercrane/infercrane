@@ -45,6 +45,7 @@ import (
 	"github.com/infercrane/infercrane/internal/brezelexecutor"
 	"github.com/infercrane/infercrane/internal/brezelsandbox"
 	"github.com/infercrane/infercrane/internal/clilogin"
+	"github.com/infercrane/infercrane/internal/computeconnection"
 	"github.com/infercrane/infercrane/internal/config"
 	"github.com/infercrane/infercrane/internal/contextpassport"
 	"github.com/infercrane/infercrane/internal/controlapi"
@@ -376,6 +377,10 @@ func runLegacy(ctx context.Context, args []string) error {
 	}
 	if args[0] == "report" {
 		return reportCommand(ctx, args[1:])
+	}
+	if args[0] == "proof" {
+		// Runs on this machine against endpoints you run: no sign-in.
+		return proofCommand(ctx, args[1:])
 	}
 	if args[0] == "discover" {
 		return discoverCommand(ctx, args[1:])
@@ -5037,10 +5042,17 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 				"runpod": func(credential string) optimizationcampaign.CostAuthority {
 					catalog := pricing.NewDynamicCatalog(nil)
 					feed := priceingest.RunPodFeed{APIKey: credential, ValidFor: 2 * time.Minute}
+					// RunPod keys can be limited to some APIs: a key that deploys
+					// may be refused on the price query. RunPod's secure-cloud
+					// list price is public and the same for every account, so a
+					// refused key reads the public list, and each price says so.
+					// The launch itself still proves the key.
+					public := priceingest.RunPodFeed{ValidFor: 2 * time.Minute, SourceNote: "public-list-price;account-key-refused-for-price-reads"}
 					return optimizationcampaign.RefreshingPricingAuthority{
-						Refresh: func(refreshCtx context.Context) error {
-							return feed.Refresh(refreshCtx, catalog)
-						},
+						Refresh: optimizationcampaign.PublicPriceFallback(
+							func(refreshCtx context.Context) error { return feed.Refresh(refreshCtx, catalog) },
+							func(refreshCtx context.Context) error { return public.Refresh(refreshCtx, catalog) },
+						),
 						Delegate: optimizationcampaign.PricingAuthority{Provider: pricing.ReplicaScalingProvider{Delegate: catalog}},
 					}
 				},
@@ -5064,6 +5076,15 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		"runpod": func(credential string) provision.LaunchProber {
 			return provision.RunPodAvailability{APIKey: credential}
 		},
+	}
+	if cfg.AWSConnectionPrincipalARN != "" {
+		credentialLaunchProbers["aws"] = func(credential string) provision.LaunchProber {
+			access, decodeErr := computeconnection.DecodeAWSAccess(credential)
+			if decodeErr != nil {
+				return nil
+			}
+			return provision.AWSLaunchProbe{Access: access}
+		}
 	}
 	if cfg.GCPEnabled() {
 		launchProbers["gcp"] = gcpProvider
@@ -5140,7 +5161,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 		Store: s, Resolver: modelAPIUsageResolvers, Logger: logger, Telemetry: modelAPIUsageTelemetry,
 		Limit: 100, InFlightGrace: 10 * time.Minute, HoldExpiry: reconcile.DefaultModelAPIUsageHoldExpiry,
 	}, 30*time.Second, reconcileModelAPIUsageNow, logger)
-	controlAPI := controlapi.API{Store: s, APIKey: cfg.APIKey, Authenticator: authn.SuspensionGuard{Next: controlAuthenticator, Suspensions: workspaceSuspensions}, SuspensionRefresh: workspaceSuspensions.Refresh, BenchmarkRunner: benchmark.Runner{}, Diagnostics: diagnostics, Backends: benchmarkBackends, Integrations: integrationRegistry.Snapshot(), GatewayURL: cfg.ControlURL, AIPerfBinary: cfg.AIPerfBinary, PassportPrivateKey: passportKey, EndpointRefresh: rec.RefreshEndpoints, CredentialRefresh: credentialCache.Refresh, DiscoveryClient: nil, Secrets: secretResolvers, SealedSecrets: secretResolvers.Sealed, AlertDeliverer: alert.Deliverer{Store: s, Secrets: secretResolvers}, ContextPassports: contextPassports, ArtifactCacheAdapters: artifactCacheAdapters, ProductVersion: version, GatewayInstanceID: cfg.InstanceID, AdmissionState: admissionPool, OptimizationCosts: optimizationCosts, AcceleratorLabEnabled: acceleratorEngine != nil, AcceleratorLabCatalog: acceleratorCatalog, ModelAPICatalog: modelAPICatalog, ModelAPIProducts: s, SandboxProvider: nativeSandboxProvider, SandboxBilling: cfg.ManagedSandboxPolicy(), SandboxProjectID: cfg.BrezelSandboxProjectID, SandboxPreviews: controlapi.NewSandboxPreviewBroker(), SandboxDefaultTemplate: cfg.BrezelSandboxDefaultTemplate, SandboxModelConnectors: cfg.BrezelSandboxModelConnectors, ModelAPIOperatorTenantID: cfg.ModelAPIOperatorTenantID, ComputeProviders: computeProviders, GPUPriceCatalog: priceCatalog, LaunchProbers: launchProbers, CredentialLaunchProbers: credentialLaunchProbers, DefaultProviderAdapters: defaultProviderAdapters, ManagedDeployments: managedbilling.DeploymentPolicy{Enabled: cfg.ManagedDeploymentsEnabled, Provider: "runpod"}, ConsoleURL: cfg.ConsoleURL, CLISessionUsage: &controlapi.CLISessionUsage{Store: s}, OperatorComputeTenants: cfg.OperatorComputeTenants}
+	controlAPI := controlapi.API{AWSConnectionPrincipalARN: cfg.AWSConnectionPrincipalARN, AWSConnectionTemplateURL: cfg.AWSConnectionTemplateURL, Store: s, APIKey: cfg.APIKey, Authenticator: authn.SuspensionGuard{Next: controlAuthenticator, Suspensions: workspaceSuspensions}, SuspensionRefresh: workspaceSuspensions.Refresh, BenchmarkRunner: benchmark.Runner{}, Diagnostics: diagnostics, Backends: benchmarkBackends, Integrations: integrationRegistry.Snapshot(), GatewayURL: cfg.ControlURL, AIPerfBinary: cfg.AIPerfBinary, PassportPrivateKey: passportKey, EndpointRefresh: rec.RefreshEndpoints, CredentialRefresh: credentialCache.Refresh, DiscoveryClient: nil, Secrets: secretResolvers, SealedSecrets: secretResolvers.Sealed, AlertDeliverer: alert.Deliverer{Store: s, Secrets: secretResolvers}, ContextPassports: contextPassports, ArtifactCacheAdapters: artifactCacheAdapters, ProductVersion: version, GatewayInstanceID: cfg.InstanceID, AdmissionState: admissionPool, OptimizationCosts: optimizationCosts, AcceleratorLabEnabled: acceleratorEngine != nil, AcceleratorLabCatalog: acceleratorCatalog, ModelAPICatalog: modelAPICatalog, ModelAPIProducts: s, SandboxProvider: nativeSandboxProvider, SandboxBilling: cfg.ManagedSandboxPolicy(), SandboxProjectID: cfg.BrezelSandboxProjectID, SandboxPreviews: controlapi.NewSandboxPreviewBroker(), SandboxDefaultTemplate: cfg.BrezelSandboxDefaultTemplate, SandboxModelConnectors: cfg.BrezelSandboxModelConnectors, ModelAPIOperatorTenantID: cfg.ModelAPIOperatorTenantID, ComputeProviders: computeProviders, GPUPriceCatalog: priceCatalog, LaunchProbers: launchProbers, CredentialLaunchProbers: credentialLaunchProbers, DefaultProviderAdapters: defaultProviderAdapters, ManagedDeployments: managedbilling.DeploymentPolicy{Enabled: cfg.ManagedDeploymentsEnabled, Provider: "runpod"}, ConsoleURL: cfg.ConsoleURL, CLISessionUsage: &controlapi.CLISessionUsage{Store: s}, OperatorComputeTenants: cfg.OperatorComputeTenants}
 	controlAPI.ResultReports = &controlapi.ResultReports{}
 	huggingFaceSearch, huggingFaceSearchErr := huggingfacesearch.New(huggingfacesearch.Options{})
 	if huggingFaceSearchErr != nil {
@@ -5352,7 +5373,7 @@ func serve(parent context.Context, cfg config.Config, s *store.Store) error {
 	}
 	qualityCheck := optimizationcampaign.BuiltinQualityCheck{Store: s, Backends: candidateBackends, Completer: qualitycheck.HTTPCompleter{}, Signer: qualitySigner}
 	migrationCheck := optimizationcampaign.MigrationQualityCheck{Store: s, Backends: candidateBackends, Completer: qualitycheck.HTTPCompleter{}, Credentials: closedAPICredentials{upstreamCredentials}, Signer: qualitySigner}
-	composite := optimizationcampaign.CompositeDriver{Store: s, Costs: optimizationCosts, Benchmark: candidateBenchmark, Ranker: optimizationcampaign.PersistedRanker{Store: s}, Quality: qualityCheck, Migration: migrationCheck, Replays: s, PromptCorpus: promptCorpus}
+	composite := optimizationcampaign.CompositeDriver{Store: s, Costs: optimizationCosts, Benchmark: candidateBenchmark, Ranker: optimizationcampaign.PersistedRanker{Store: s}, Quality: qualityCheck, Migration: migrationCheck, Replays: s, PromptCorpus: promptCorpus, FitContext: controlAPI.FitCandidateContext}
 	// A run on an agent's endpoint is measured by its agent in the customer's
 	// cluster; the control plane only judges the numbers it reports.
 	providerProfiles := integrationRegistry.Snapshot().Providers
@@ -5916,6 +5937,21 @@ func purgeRequests(ctx context.Context, s *store.Store, retention time.Duration,
 				break
 			}
 			if deleted < 10000 {
+				break
+			}
+		}
+		// Async jobs carry their own retention (expires_at); this pass runs
+		// whether or not async inference is configured, so content stored
+		// before the key was removed is still deleted.
+		for {
+			deleted, err := s.PurgeExpiredAsyncInferenceJobs(ctx, 100)
+			if err != nil {
+				if ctx.Err() == nil {
+					logger.Error("purge expired async inference jobs", "error", err)
+				}
+				break
+			}
+			if deleted < 100 {
 				break
 			}
 		}

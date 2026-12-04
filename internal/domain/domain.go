@@ -20,6 +20,10 @@ var ErrWorkspaceSuspended = errors.New("workspace suspended")
 // ErrRateLimited refuses work that would exceed a configured rate.
 var ErrRateLimited = errors.New("rate limited")
 
+// ErrIdentityUnavailable means a sign-in could not be checked, for example
+// because the store did not answer. It is not a refusal: the caller retries.
+var ErrIdentityUnavailable = errors.New("identity check unavailable")
+
 // WorkspaceSuspension is an operator's block on one workspace.
 type WorkspaceSuspension struct {
 	TenantID    string    `json:"workspace_id"`

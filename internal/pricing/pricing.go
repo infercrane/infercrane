@@ -14,6 +14,11 @@ import (
 
 var ErrUnavailable = errors.New("pricing unavailable")
 
+// ErrCredentialRejected means a provider refused the credential a price was
+// read with. The credential may still be able to launch: RunPod keys can be
+// limited to some APIs, and its GPU price list is public.
+var ErrCredentialRejected = errors.New("provider refused the credential for price reads")
+
 type CostScope string
 
 const (

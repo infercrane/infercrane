@@ -19,6 +19,16 @@ shown once, stored only as SHA-256 digests, and support rotation and revocation.
 Existing legacy principals are migrated to their previous explicit action set; new secret and
 external-capacity permissions are never granted implicitly during upgrade.
 
+A hosted dashboard session is a Clerk session token, verified on every control API request against
+the configured issuer, public key, authorized parties and audience. The control plane accepts a
+token up to 5 seconds before its start or after its expiry, the same clock leeway Clerk's own SDKs
+allow; Clerk session tokens live 60 seconds. A sign-in the control plane could not check, for
+example because PostgreSQL did not answer, is refused with `503 identity_unavailable` and
+`Retry-After`, never with `401`, so the dashboard offers a retry instead of saying the workspace is
+not enabled. Refused hosted sign-ins are logged with a reason (invalid or expired token, issuer,
+audience, no organization, no membership, or a failed lookup with its error), at most one line per
+reason a minute; tokens and identities are never logged.
+
 `infercrane login` issues a CLI key only after a person approves the sign-in in the dashboard
 ([Sign in the CLI](/features/cli-login)). The two sign-in endpoints that the CLI calls before it
 has a key are unauthenticated and bounded: at most 500 sign-ins wait for approval at once, each
@@ -90,6 +100,26 @@ workspace or is `*`. The wildcard is refused when the control plane sells manage
 auto-provisions workspaces at sign-up. The grant never extends to InferCrane-managed prepaid
 capacity or the RunPod supply key. See
 [Let workspaces use operator compute](/provider-setup#let-workspaces-use-operator-compute).
+
+### Workspace AWS connections
+
+A workspace connects its AWS account through an IAM role it creates from
+`deploy/aws/infercrane-connection.yaml`; InferCrane never takes an AWS access key. The role trusts
+only the control plane's AWS identity (`INFERCRANE_AWS_CONNECTION_PRINCIPAL_ARN`) and only with the
+workspace's external ID. The external ID is an HMAC of the workspace ID under a key derived from
+`INFERCRANE_CREDENTIAL_ENCRYPTION_KEY`, so a workspace cannot choose it or name another workspace's,
+and one customer cannot point InferCrane at a role another customer created. InferCrane refuses to
+store a role that can be assumed without the external ID. The role ARN, region, external ID, subnets,
+and security groups are stored encrypted like a RunPod key. Rotating the encryption key changes the
+external ID offered for new connections; stored connections keep theirs.
+
+The role's permissions are least privilege for GPU servers InferCrane owns: describe calls, Service
+Quotas reads, and the public Deep Learning AMI parameter; `ec2:RunInstances` only when the new
+instance and volumes carry `infercrane:managed=true`; `ec2:CreateTags` only at launch; and
+`ec2:TerminateInstances` and `ec2:GetConsoleOutput` only on instances with that tag. It has no IAM,
+S3, or network-changing permission. Verification uses only reads and an EC2 dry run, assumes the role
+for 15 minutes, and keeps only the AWS error code from a failed call, never the raw output. Deleting
+the stack disconnects the account.
 
 A worker is started with one bearer credential. A worker's address belongs to its workload, which
 can be a workspace's own image, so whatever the control plane sends there is readable by that
@@ -260,7 +290,10 @@ Durable async inference is the explicit exception. It remains disabled until an 
 Request and result bodies are stored only as AES-256-GCM ciphertext bound to tenant and job identity.
 Completion webhooks are signed, HTTPS-only, redirect-free and resolved through an SSRF-hardened
 transport. Webhook payloads contain results, so their destinations are part of the application data
-boundary. Synchronous inference remains content-free by default.
+boundary. A job is unreadable once its retention ends (24 hours by default, at most seven days),
+and the control plane deletes it with its ciphertext within the hour. Synchronous inference remains
+content-free by default. [What happens to your prompts](/data-handling) lists every path in one
+place.
 
 Tenant compute credentials are a second explicit encrypted boundary. Self-serve BYOC remains
 disabled until the operator injects separate `INFERCRANE_CREDENTIAL_ENCRYPTION_KEY` and

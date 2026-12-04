@@ -618,6 +618,25 @@ measured. `workload` is absent when the stored proposal cannot be read or record
 it states what the run was asked to replay, not what was measured. Each setup's measured
 workload evidence records what actually ran.
 
+A run that improves an existing deployment must name the model that deployment serves. A reviewed
+catalog name such as `qwen3-8b` matches a deployment of the exact repository and commit it pins
+(`Qwen/Qwen3-8B@b968826d…`); any other model, revision, or a repository without a commit is refused
+with `422 optimization_target_model_mismatch`, which names both models. A deployment or agent that no
+longer exists answers `422 optimization_target_not_found`.
+
+Approving a run on your own compute connection reads a fresh price with that connection's key. If
+RunPod refuses the key for price reads (`401`, `403`, or a rejected price query: RunPod keys can be
+limited to some APIs, so a key that deploys may not read prices), the approval uses RunPod's public
+secure-cloud list price, which is the same for every account, and each such price's source ends in
+`public-list-price;account-key-refused-for-price-reads`. Any other price failure still refuses the
+approval. Launching a setup proves the key either way.
+
+Each setup's server gets the same context bound a plain deploy gets: when one request at the
+model's own maximum context does not fit the setup's GPU beside the weights, InferCrane adds
+`--max-model-len` (vLLM) or `--context-length` (SGLang) at the length its model check sizes GPUs
+for, after the setup's own arguments. Qwen3 8B on a 24 GB L4 or A10G runs at 8192 tokens; on an
+H100 it keeps its 40960. A setup whose arguments set the context keeps them.
+
 Use `propose` for a completely offline preview. Use `create` to persist the same immutable proposal
 without provisioning anything:
 

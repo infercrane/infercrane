@@ -210,6 +210,11 @@ InferCrane Cloud capacity. A tenant BYOC deployment never inherits it. Native Ru
 depend on a third-party catalog. Declare a SkyPilot provider manifest only when intentionally using
 its operator-managed long-tail execution path. Run `infercrane doctor --cloud` before provisioning.
 
+To let workspaces connect their own AWS account by IAM role, see
+[Connect your AWS account from the dashboard](/integrations/aws-ec2#connect-your-aws-account-from-the-dashboard). It
+checks access, launch permission, and GPU quota; starting GPU servers in a connected AWS account is
+not open yet.
+
 For Serverless, create a RunPod vLLM template with `MODEL_NAME`, immutable `MODEL_REVISION`, and `RAW_OPENAI_OUTPUT=1`, then set `INFERCRANE_RUNPOD_SERVERLESS_TEMPLATE_ID`. `infercrane doctor --serverless` reads and validates the template without creating an endpoint.
 
 Set `INFERCRANE_URL` to a URL reachable from AIPerf and clients. Keep provider and InferCrane credentials out of specifications, logs, issue reports, and benchmark artifacts. Always inspect existing pods/endpoints before retrying manual acceptance and delete paid resources after the test.

@@ -233,6 +233,16 @@ export class ControlApi {
     return this.transport.request('POST', requestPath, { body }) as Promise<Record<string, JsonValue>>;
   }
 
+  getAWSConnectionSetup(): Promise<Record<string, JsonValue>> {
+    const requestPath = '/compute/connections/aws-setup';
+    return this.transport.request('GET', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
+  verifyComputeConnection(id: string): Promise<Record<string, JsonValue>> {
+    const requestPath = `/compute/connections/${encodeURIComponent(id)}/verify`;
+    return this.transport.request('POST', requestPath) as Promise<Record<string, JsonValue>>;
+  }
+
   deleteComputeConnection(id: string): Promise<void> {
     const requestPath = `/compute/connections/${encodeURIComponent(id)}`;
     return this.transport.request('DELETE', requestPath) as Promise<void>;

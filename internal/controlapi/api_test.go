@@ -545,6 +545,8 @@ type fakeOptimizationStore struct {
 type fakeOptimizationCampaignStore struct {
 	*fakeStore
 	campaign domain.OptimizationCampaign
+	// createErr is what CreateOptimizationCampaign answers, as the store would.
+	createErr error
 }
 
 type fakeOptimizedArtifactStore struct {
@@ -595,6 +597,9 @@ func (f *fakeOptimizedArtifactStore) QualifyOptimizedArtifact(_ context.Context,
 }
 
 func (f *fakeOptimizationCampaignStore) CreateOptimizationCampaign(_ context.Context, campaign domain.OptimizationCampaign, candidates []domain.OptimizationCandidateRun) (domain.OptimizationCampaign, bool, error) {
+	if f.createErr != nil {
+		return campaign, false, f.createErr
+	}
 	if f.campaign.ID != "" {
 		return f.campaign, false, f.err
 	}
@@ -4807,5 +4812,37 @@ func TestErrorEnvelopeCarriesActionableTaxonomy(t *testing.T) {
 	}
 	if response.Code != http.StatusNotFound || envelope.Error.Code != "not_found" || envelope.Error.Category != "not_found" || envelope.Error.Retryable || envelope.Error.Remediation == "" {
 		t.Fatalf("status=%d envelope=%#v", response.Code, envelope)
+	}
+}
+
+func TestOptimizationCampaignExplainsATargetModelMismatchInsteadOfAStorageFailure(t *testing.T) {
+	registry, err := integration.V1Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := optimizer.NewCatalogSource(curatedrecipe.All(), registry.Snapshot()).Propose(context.Background(), optimizer.Request{ModelIdentity: "llama-3.1-8b-instruct", Provider: "aws", Region: "eu-central-1", GPU: "L40S", Objective: "interactive", MaxCandidates: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		storeErr error
+		status   int
+		code     string
+	}{
+		{fmt.Errorf("%w: the deployment serves Qwen/Qwen3-8B@b968826d, the run names llama-3.1-8b-instruct", optimizationcampaign.ErrTargetModelMismatch), http.StatusUnprocessableEntity, "optimization_target_model_mismatch"},
+		{fmt.Errorf("%w: target deployment", domain.ErrNotFound), http.StatusUnprocessableEntity, "optimization_target_not_found"},
+		{errors.New("connection reset"), http.StatusInternalServerError, "could not be persisted"},
+	} {
+		store := &fakeOptimizationCampaignStore{fakeStore: &fakeStore{}, createErr: tc.storeErr}
+		handler := (API{Store: store, APIKey: "secret", OptimizationCosts: fakeOptimizationCosts{}, Integrations: registry.Snapshot()}).Handler()
+		body, _ := json.Marshal(map[string]any{"proposal": proposal, "intent": "evolve_endpoint", "target_deployment": "qwen3-8b"})
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/optimization/campaigns", strings.NewReader(string(body)))
+		request.Header.Set("Authorization", "Bearer secret")
+		request.Header.Set("Idempotency-Key", "campaign-evolve-mismatch")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.code) {
+			t.Fatalf("store err %v: status=%d body=%s", tc.storeErr, response.Code, response.Body.String())
+		}
 	}
 }

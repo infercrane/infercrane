@@ -112,6 +112,12 @@ func (a API) fitContextLength(ctx context.Context, tenant string, request *workf
 	return &contextLength{Tokens: &tokens, ModelTokens: &modelTokens, SetBy: contextSetByInferCrane, Reason: fmt.Sprintf("%s, one request at the model's own maximum of %d tokens does not fit %s next to the weights, and the runtime would not start. InferCrane set %s %d, the request length its model check sizes GPUs for. Set your own context length to change it.", estimate, modelTokens, gpuLabel, flag, tokens)}
 }
 
+// FitCandidateContext bounds an optimization setup's context length the way
+// a plain deploy's is bounded, so a setup on a small GPU starts.
+func (a API) FitCandidateContext(ctx context.Context, tenant string, request *workflows.CloudRequest) {
+	a.fitContextLength(ctx, tenant, request, request.Workload.Empty())
+}
+
 // contextModel reads the model a deploy's context is sized from: from
 // Hugging Face when this control plane reads it, and otherwise from the sizes
 // the reviewed catalog records for the model's pinned commit. It returns how
