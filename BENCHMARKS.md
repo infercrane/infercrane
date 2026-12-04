@@ -119,5 +119,5 @@ public repeated evidence. Only comparable measurements can be ranked. Missing id
 cost, or workload evidence produces `WAIT` or `REJECT`; it is never converted into a successful
 release.
 
-See [compatibility policy](docs/compatibility.md), [benchmarking](docs/features/benchmarking.mdx),
+See [compatibility policy](docs/compatibility.md), [benchmarking](docs/features/benchmarking.md),
 and the [optimization evidence contract](schemas/optimization-evidence-v1.schema.json).
