@@ -7,7 +7,7 @@ package has no runtime dependencies and supports Python 3.10 or newer.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install 'infercrane==2.3.1'
+.venv/bin/python -m pip install 'infercrane==2.4.0'
 ```
 
 Run your code with `.venv/bin/python`, or `source .venv/bin/activate` first. A stock Mac has no

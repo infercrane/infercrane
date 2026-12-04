@@ -1,6 +1,6 @@
 {
   "name": "@infercrane/sdk",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "description": "Typed TypeScript client for the InferCrane inference control plane",
   "type": "module",
   "main": "./dist/index.js",
