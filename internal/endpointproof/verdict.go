@@ -61,6 +61,10 @@ func Decide(rules Rules, load Load, speed *Speed, answers *Answers) (string, []s
 			unknown = append(unknown, "the answers could not be compared: "+answers.Failure)
 		case answers.Eval == nil:
 			unknown = append(unknown, "the answer check gave no verdict")
+		case answers.ReasoningOnly != nil:
+			// An answer with no text is scored as wrong or empty: the score
+			// measures the server's reasoning switch, not the setup.
+			unknown = append(unknown, "the answers were not compared: "+answers.ReasoningOnly.Words())
 		default:
 			message := "answers: " + strings.TrimSuffix(answers.Eval.Message, ".")
 			switch answers.Eval.Verdict {

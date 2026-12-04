@@ -67,6 +67,8 @@ func Text(document Document) string {
 		switch {
 		case answers.Failure != "":
 			fmt.Fprintf(&b, "         not compared: %s\n", answers.Failure)
+		case answers.ReasoningOnly != nil:
+			fmt.Fprintf(&b, "         not compared: %s\n", answers.ReasoningOnly.Words())
 		case answers.Eval != nil:
 			fmt.Fprintf(&b, "         %s %s\n", answers.Eval.Verdict, answers.Eval.Message)
 		}

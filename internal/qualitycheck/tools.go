@@ -56,6 +56,10 @@ type ToolCallFunction struct {
 type Answer struct {
 	Content   string
 	ToolCalls []ToolCall
+	// reasoningOnly marks a model server's answer that came back as
+	// reasoning with no text and no tool call, after it was asked to turn
+	// reasoning off (HTTPCompleter.Complete).
+	reasoningOnly bool
 }
 
 // answered reports whether the reply holds answer text or a tool call.

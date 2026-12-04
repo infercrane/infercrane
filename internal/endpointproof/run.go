@@ -286,6 +286,10 @@ func checkAnswers(ctx context.Context, plan Plan, deps Deps) (*Answers, error) {
 	} else {
 		eval := comparison.Eval
 		answers.Eval, answers.Task, answers.ToolCalls, answers.ResultDigest = &eval, comparison.Task, comparison.ToolCalls, comparison.ResultDigest
+		if comparison.ReasoningOnly.Any() {
+			counted := comparison.ReasoningOnly
+			answers.ReasoningOnly = &counted
+		}
 	}
 	if plan.Rules.Divergence {
 		deps.Progress("reading the divergence")

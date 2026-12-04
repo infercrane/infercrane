@@ -83,6 +83,31 @@ type Comparison struct {
 	ResultDigest string
 	Eval         releaseguard.QualityEval
 	EvaluatedAt  time.Time
+	// ReasoningOnly counts answers that came back as reasoning with no text
+	// although the server was asked to turn reasoning off. They are scored
+	// as empty answers, so a check with any is not a comparison of answers.
+	ReasoningOnly ReasoningOnly
+}
+
+// ReasoningOnly counts each side's answers that were reasoning with no text.
+type ReasoningOnly struct {
+	Reference int `json:"reference"`
+	Candidate int `json:"candidate"`
+}
+
+// Any reports whether either side gave such an answer.
+func (r ReasoningOnly) Any() bool { return r.Reference > 0 || r.Candidate > 0 }
+
+// Words says what the counts mean, for a report.
+func (r ReasoningOnly) Words() string {
+	var sides []string
+	if r.Reference > 0 {
+		sides = append(sides, fmt.Sprintf("%d of the reference's", r.Reference))
+	}
+	if r.Candidate > 0 {
+		sides = append(sides, fmt.Sprintf("%d of the candidate's", r.Candidate))
+	}
+	return strings.Join(sides, " and ") + ` answers were reasoning with no text: the server kept reasoning on although asked to turn it off (chat_template_kwargs enable_thinking false, then reasoning_effort "none")`
 }
 
 // Compare asks the reference and the candidate every prompt in turn and
@@ -113,6 +138,11 @@ func Compare(ctx context.Context, completer Completer, set EvalSet, reference, c
 	if completer == nil || len(set.Prompts) == 0 || !ValidDigest(set.Digest) || reference.SubjectID == "" || candidate.SubjectID == "" {
 		return Comparison{}, errors.New("quality check requires a completer, a decoded eval set, and both revisions")
 	}
+	for _, target := range []*Target{&reference, &candidate} {
+		if target.reasoningOff == nil {
+			target.reasoningOff = new(atomic.Bool)
+		}
+	}
 	if set.Task() {
 		return compareTask(ctx, completer, set, reference, candidate, now, chosen)
 	}
@@ -121,6 +151,7 @@ func Compare(ctx context.Context, completer Completer, set EvalSet, reference, c
 	referenceAnswers := make([]string, 0, len(set.Prompts))
 	candidateAnswers := make([]string, 0, len(set.Prompts))
 	var unanswered []string
+	var reasoningOnly ReasoningOnly
 	var toolScores []float64
 	broken, referenceInvalid := 0, 0
 	var candidateKinds, referenceKinds qualityevidence.ToolCallFailures
@@ -128,6 +159,9 @@ func Compare(ctx context.Context, completer Completer, set EvalSet, reference, c
 		referenceAnswer, err := completer.Complete(ctx, reference, set, prompt)
 		if err != nil {
 			return Comparison{}, fmt.Errorf("reference revision: %w", err)
+		}
+		if referenceAnswer.reasoningOnly {
+			reasoningOnly.Reference++
 		}
 		if !referenceAnswer.answered() {
 			// Scoring this prompt would compare nothing with nothing.
@@ -141,6 +175,9 @@ func Compare(ctx context.Context, completer Completer, set EvalSet, reference, c
 		if !self {
 			if candidateAnswer, err = completer.Complete(ctx, candidate, set, prompt); err != nil {
 				return Comparison{}, fmt.Errorf("candidate revision: %w", err)
+			}
+			if candidateAnswer.reasoningOnly {
+				reasoningOnly.Candidate++
 			}
 		}
 		score := Agreement(referenceAnswer.Content, candidateAnswer.Content)
@@ -165,7 +202,11 @@ func Compare(ctx context.Context, completer Completer, set EvalSet, reference, c
 		candidateAnswers = append(candidateAnswers, candidateAnswer.digest())
 	}
 	if len(unanswered) > 0 {
-		return Comparison{}, fmt.Errorf("%w to %d of %d prompts within %d tokens (%s)", ErrReferenceUnanswered, len(unanswered), len(set.Prompts), set.MaxTokens, promptList(unanswered))
+		err := fmt.Errorf("%w to %d of %d prompts within %d tokens (%s)", ErrReferenceUnanswered, len(unanswered), len(set.Prompts), set.MaxTokens, promptList(unanswered))
+		if reasoningOnly.Reference > 0 {
+			err = fmt.Errorf("%w; %s", err, ReasoningOnly{Reference: reasoningOnly.Reference}.Words())
+		}
+		return Comparison{}, err
 	}
 	score := round(mean(scores))
 	var toolCalls *qualityevidence.ToolCallScores
@@ -181,7 +222,7 @@ func Compare(ctx context.Context, completer Completer, set EvalSet, reference, c
 	if now != nil {
 		stamp = now().UTC()
 	}
-	comparison := Comparison{Set: set, ReferenceID: reference.SubjectID, CandidateRevisionID: candidate.SubjectID, Scores: scores, Score: score, ToolCalls: toolCalls, ResultDigest: Digest(bundle), EvaluatedAt: stamp.Truncate(time.Second)}
+	comparison := Comparison{Set: set, ReferenceID: reference.SubjectID, CandidateRevisionID: candidate.SubjectID, Scores: scores, Score: score, ToolCalls: toolCalls, ResultDigest: Digest(bundle), EvaluatedAt: stamp.Truncate(time.Second), ReasoningOnly: reasoningOnly}
 	comparison.Eval = Classify(set, score, scores, toolCalls)
 	return comparison, nil
 }
@@ -205,7 +246,14 @@ func compareTask(ctx context.Context, completer Completer, set EvalSet, referenc
 	candidateScores := make([]float64, 0, len(set.Prompts))
 	referenceAnswers := make([]string, 0, len(set.Prompts))
 	candidateAnswers := make([]string, 0, len(set.Prompts))
+	var reasoningOnly ReasoningOnly
 	for index, prompt := range set.Prompts {
+		if referenceAnswered[index].reasoningOnly {
+			reasoningOnly.Reference++
+		}
+		if !self && candidateAnswered[index].reasoningOnly {
+			reasoningOnly.Candidate++
+		}
 		referenceScores = append(referenceScores, Grade(set.Grading, prompt, referenceAnswered[index].Content))
 		candidateScores = append(candidateScores, Grade(set.Grading, prompt, candidateAnswered[index].Content))
 		referenceAnswers = append(referenceAnswers, referenceAnswered[index].digest())
@@ -228,7 +276,7 @@ func compareTask(ctx context.Context, completer Completer, set EvalSet, referenc
 		stamp = now().UTC()
 	}
 	comparison := Comparison{Set: set, ReferenceID: reference.SubjectID, CandidateRevisionID: candidate.SubjectID, Scores: candidateScores, Score: task.CandidateScore,
-		ReferenceScores: referenceScores, Task: &task, ItemsAtOnce: taskAtOnce, ResultDigest: Digest(bundle), EvaluatedAt: stamp.Truncate(time.Second)}
+		ReferenceScores: referenceScores, Task: &task, ItemsAtOnce: taskAtOnce, ResultDigest: Digest(bundle), EvaluatedAt: stamp.Truncate(time.Second), ReasoningOnly: reasoningOnly}
 	comparison.Eval = ClassifyTask(set, task)
 	return comparison, nil
 }

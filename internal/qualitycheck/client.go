@@ -124,20 +124,33 @@ type HTTPCompleter struct {
 func (c HTTPCompleter) Complete(ctx context.Context, target Target, set EvalSet, prompt Prompt) (Answer, error) {
 	off := target.reasoningOff != nil && target.reasoningOff.Load()
 	answer, reasoned, err := c.ask(ctx, target, set, prompt, off)
-	if err != nil || !reasoned || off || target.Dialect != DialectModelServer {
+	if err != nil || !reasoned || target.Dialect != DialectModelServer {
 		return answer, err
+	}
+	if off {
+		return answer.markReasoningOnly(), nil
 	}
 	direct, stillReasoned, err := c.ask(ctx, target, set, prompt, true)
 	switch {
 	case errors.Is(err, ErrRateLimited), errors.Is(err, ErrRetryAfterTooLong), errors.Is(err, ErrCredentialRefused):
 		return Answer{}, err
 	case err != nil:
-		return answer, nil
+		return answer.markReasoningOnly(), nil
 	}
-	if !stillReasoned && target.reasoningOff != nil {
-		target.reasoningOff.Store(true)
+	if !stillReasoned {
+		if target.reasoningOff != nil {
+			target.reasoningOff.Store(true)
+		}
+		return direct, nil
 	}
-	return direct, nil
+	return direct.markReasoningOnly(), nil
+}
+
+// markReasoningOnly marks an answer that carried reasoning as reasoning only
+// when it holds no text and no tool call.
+func (a Answer) markReasoningOnly() Answer {
+	a.reasoningOnly = strings.TrimSpace(a.Content) == "" && len(a.ToolCalls) == 0
+	return a
 }
 
 // ask sends one prompt until it is not answered HTTP 429 (see

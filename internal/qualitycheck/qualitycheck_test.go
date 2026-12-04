@@ -193,7 +193,7 @@ func TestHTTPCompleterSendsGreedyBoundedRequest(t *testing.T) {
 	set := testSet(t)
 	answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, APIKey: "worker-key", Model: "qwen", SubjectID: "r"}, set, Prompt{ID: "a", System: "be brief", Prompt: "What is 487 + 356?"})
 	if err != nil || answer.Content != "843" || answer.ToolCalls != nil {
-		t.Fatalf("answer = %q, %v", answer, err)
+		t.Fatalf("answer = %+v, %v", answer, err)
 	}
 	if seen["temperature"] != float64(0) || seen["top_p"] != float64(1) || seen["seed"] != float64(Seed) || seen["max_tokens"] != float64(64) || seen["stream"] != false || seen["model"] != "qwen" {
 		t.Fatalf("request = %v", seen)
@@ -318,7 +318,7 @@ func TestHTTPCompleterReturnsNoTextWhenOnlyReasoningCameBack(t *testing.T) {
 	defer server.Close()
 	answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, SubjectID: "r"}, testSet(t), Prompt{ID: "a", Prompt: "x"})
 	if err != nil || answer.Content != "" || answer.answered() {
-		t.Fatalf("answer = %q, %v; want no text and no error", answer, err)
+		t.Fatalf("answer = %+v, %v; want no text and no error", answer, err)
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("calls = %d, want the first request and one with reasoning_effort none", calls.Load())
@@ -358,7 +358,7 @@ func TestHTTPCompleterAsksAgainWithReasoningOffAfterReasoningOnly(t *testing.T) 
 	})
 	answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, Model: "qwen3:0.6b", SubjectID: "r"}, testSet(t), Prompt{ID: "a", Prompt: "What is 17 + 25?"})
 	if err != nil || answer.Content != "17 + 25 = 42" {
-		t.Fatalf("answer = %q, %v", answer, err)
+		t.Fatalf("answer = %+v, %v", answer, err)
 	}
 	if len(*seen) != 2 {
 		t.Fatalf("requests = %d, want 2", len(*seen))
@@ -394,7 +394,7 @@ func TestHTTPCompleterReplacesAnAnswerWrittenWithReasoningOn(t *testing.T) {
 	defer server.Close()
 	answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, SubjectID: "r"}, testSet(t), Prompt{ID: "a", Prompt: "x"})
 	if err != nil || answer.Content != "Answer: 42" || calls.Load() != 2 {
-		t.Fatalf("answer = %q, %v after %d requests; want the answer written with reasoning off", answer, err, calls.Load())
+		t.Fatalf("answer = %+v, %v after %d requests; want the answer written with reasoning off", answer, err, calls.Load())
 	}
 }
 
@@ -433,7 +433,7 @@ func TestHTTPCompleterKeepsTheFirstAnswerWhenReasoningOffIsRefused(t *testing.T)
 	})
 	answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, SubjectID: "r"}, testSet(t), Prompt{ID: "a", Prompt: "x"})
 	if err != nil || answer.answered() {
-		t.Fatalf("answer = %q, %v; want the first answer, with no text and no error", answer, err)
+		t.Fatalf("answer = %+v, %v; want the first answer, with no text and no error", answer, err)
 	}
 	refused, _ := reasoningServer(t, func(w http.ResponseWriter) { http.Error(w, "no", http.StatusUnauthorized) })
 	if _, err := (HTTPCompleter{}).Complete(context.Background(), Target{Endpoint: refused.URL, SubjectID: "r"}, testSet(t), Prompt{ID: "a", Prompt: "x"}); !errors.Is(err, ErrCredentialRefused) {
@@ -449,7 +449,7 @@ func TestHTTPCompleterAsksAClosedAPIOnce(t *testing.T) {
 		})
 		answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, SubjectID: "r", Dialect: dialect}, testSet(t), Prompt{ID: "a", Prompt: "x"})
 		if err != nil || answer.answered() || len(*seen) != 1 {
-			t.Fatalf("%s: answer = %q, %v, requests = %d; want one request and no text", dialect, answer, err, len(*seen))
+			t.Fatalf("%s: answer = %+v, %v, requests = %d; want one request and no text", dialect, answer, err, len(*seen))
 		}
 	}
 }
@@ -503,5 +503,30 @@ func TestHTTPCompleterRejectsErrorsAndEmptyAnswers(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 		server.Close()
+	}
+}
+
+// A server that still answers with reasoning only after reasoning_effort
+// "none" is reported as such: the reference's failure says so, and a task
+// set's comparison counts each side's reasoning-only answers.
+func TestCompareReportsAServerThatKeepsReasoningOn(t *testing.T) {
+	reasoningOnly := func(w http.ResponseWriter) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"","reasoning":"still thinking"},"finish_reason":"length"}]}`))
+	}
+	thinking, _ := reasoningServer(t, reasoningOnly)
+	direct, _ := reasoningServer(t, func(w http.ResponseWriter) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"Answer: 1"}}]}`))
+	})
+	_, err := Compare(context.Background(), HTTPCompleter{}, testSet(t), Target{Endpoint: thinking.URL, SubjectID: "ref"}, Target{Endpoint: direct.URL, SubjectID: "cand"}, nil)
+	if !errors.Is(err, ErrReferenceUnanswered) || !strings.Contains(err.Error(), "of the reference's answers were reasoning with no text") || !strings.Contains(err.Error(), `reasoning_effort "none"`) {
+		t.Fatalf("err = %v, want the reasoning-only answers named", err)
+	}
+	set := taskSet(t, 6)
+	comparison, err := Compare(context.Background(), HTTPCompleter{}, set, Target{Endpoint: direct.URL, SubjectID: "ref"}, Target{Endpoint: thinking.URL, SubjectID: "cand"}, nil)
+	if err != nil || comparison.ReasoningOnly != (ReasoningOnly{Candidate: 6}) || !comparison.ReasoningOnly.Any() {
+		t.Fatalf("reasoning only = %+v, %v; want all 6 candidate answers counted", comparison.ReasoningOnly, err)
+	}
+	if comparison, err = Compare(context.Background(), HTTPCompleter{}, set, Target{Endpoint: direct.URL, SubjectID: "ref"}, Target{Endpoint: direct.URL, SubjectID: "cand"}, nil); err != nil || comparison.ReasoningOnly.Any() {
+		t.Fatalf("reasoning only = %+v, %v; want none", comparison.ReasoningOnly, err)
 	}
 }

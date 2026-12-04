@@ -269,7 +269,7 @@ func benchmarkBool(value bool) *bool { return &value }
 // refusal names the version found and the command that installs the pinned one.
 func TestRunNamesTheInstallCommandForAnotherAIPerfVersion(t *testing.T) {
 	_, err := run(context.Background(), Config{Endpoint: "http://example", Model: "m", Requests: 1, Concurrency: 1}, versionRunner{output: "0.13.0"})
-	if err == nil || !strings.Contains(err.Error(), `found "0.13.0". Install it with: pip install aiperf==`+AIPerfVersion) {
+	if err == nil || !strings.Contains(err.Error(), `found "0.13.0". Install it with: pip install aiperf==`+AIPerfVersion+" (or uv tool install --python 3.12 aiperf=="+AIPerfVersion+")") {
 		t.Fatalf("err = %v, want the version found and the install command", err)
 	}
 }
