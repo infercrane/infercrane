@@ -631,6 +631,12 @@ secure-cloud list price, which is the same for every account, and each such pric
 `public-list-price;account-key-refused-for-price-reads`. Any other price failure still refuses the
 approval. Launching a setup proves the key either way.
 
+Each setup's server gets the same context bound a plain deploy gets: when one request at the
+model's own maximum context does not fit the setup's GPU beside the weights, InferCrane adds
+`--max-model-len` (vLLM) or `--context-length` (SGLang) at the length its model check sizes GPUs
+for, after the setup's own arguments. Qwen3 8B on a 24 GB L4 or A10G runs at 8192 tokens; on an
+H100 it keeps its 40960. A setup whose arguments set the context keeps them.
+
 Use `propose` for a completely offline preview. Use `create` to persist the same immutable proposal
 without provisioning anything:
 
