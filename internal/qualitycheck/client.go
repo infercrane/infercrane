@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/openaicompat"
@@ -70,6 +71,9 @@ type Target struct {
 	// divergence compares token IDs, so it is read only between two targets
 	// whose Tokenizer is set and equal.
 	Tokenizer string
+	// reasoningOff, set by askAll, records that reasoning_effort "none"
+	// turned this target's reasoning off (see HTTPCompleter.Complete).
+	reasoningOff *atomic.Bool
 }
 
 // Dialect is how a target reads a chat completion request.
@@ -108,24 +112,30 @@ type HTTPCompleter struct {
 
 // Complete asks once, and again after an HTTP 429 (see RateLimitTries).
 //
-// A model server whose answer is reasoning with no text and no tool call
-// ignored chat_template_kwargs (Ollama's OpenAI endpoint does). Complete then
-// asks once more with reasoning_effort "none", which Ollama honors. Servers
-// that honor chat_template_kwargs (vLLM, SGLang, llama.cpp) answer with text
-// the first time and never see that field. If the second request fails for
+// A model server whose answer carries reasoning ignored chat_template_kwargs
+// (Ollama's OpenAI endpoint does), so the answer was written with reasoning
+// on, unlike the other side's. Complete then asks once more with
+// reasoning_effort "none", which Ollama honors, and returns that answer.
+// Servers that honor chat_template_kwargs (vLLM, SGLang, llama.cpp) answer
+// without reasoning and never see that field. If the second request fails for
 // any reason other than a rate limit or a refused credential, the first
-// answer stands.
+// answer stands. Once the field turned reasoning off for a target that askAll
+// asks, its later prompts carry it from the first request.
 func (c HTTPCompleter) Complete(ctx context.Context, target Target, set EvalSet, prompt Prompt) (Answer, error) {
-	answer, reasoned, err := c.ask(ctx, target, set, prompt, false)
-	if err != nil || !reasoned || target.Dialect != DialectModelServer || answer.Content != "" || len(answer.ToolCalls) > 0 {
+	off := target.reasoningOff != nil && target.reasoningOff.Load()
+	answer, reasoned, err := c.ask(ctx, target, set, prompt, off)
+	if err != nil || !reasoned || off || target.Dialect != DialectModelServer {
 		return answer, err
 	}
-	direct, _, err := c.ask(ctx, target, set, prompt, true)
+	direct, stillReasoned, err := c.ask(ctx, target, set, prompt, true)
 	switch {
 	case errors.Is(err, ErrRateLimited), errors.Is(err, ErrRetryAfterTooLong), errors.Is(err, ErrCredentialRefused):
 		return Answer{}, err
 	case err != nil:
 		return answer, nil
+	}
+	if !stillReasoned && target.reasoningOff != nil {
+		target.reasoningOff.Store(true)
 	}
 	return direct, nil
 }

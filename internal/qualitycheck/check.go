@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/infercrane/infercrane/internal/domain"
@@ -450,6 +451,9 @@ func askAll(ctx context.Context, completer Completer, target Target, set EvalSet
 	defer cancel()
 	answers := make([]Answer, len(set.Prompts))
 	slots := make(chan struct{}, target.atOnce())
+	if target.reasoningOff == nil {
+		target.reasoningOff = new(atomic.Bool)
+	}
 	var (
 		group   sync.WaitGroup
 		once    sync.Once

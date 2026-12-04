@@ -375,6 +375,55 @@ func TestHTTPCompleterAsksAgainWithReasoningOffAfterReasoningOnly(t *testing.T) 
 	}
 }
 
+// An answer written with reasoning on is not compared with one written with
+// it off, even when the reasoning finished inside the limit: the prompt is
+// asked again with reasoning_effort "none" and that answer is scored.
+func TestHTTPCompleterReplacesAnAnswerWrittenWithReasoningOn(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body map[string]any
+		data, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(data, &body)
+		if body["reasoning_effort"] == "none" {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"Answer: 42"}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"17 + 25 is 42.\nAnswer: 42","reasoning":"Let me add them."}}]}`))
+	}))
+	defer server.Close()
+	answer, err := HTTPCompleter{}.Complete(context.Background(), Target{Endpoint: server.URL, SubjectID: "r"}, testSet(t), Prompt{ID: "a", Prompt: "x"})
+	if err != nil || answer.Content != "Answer: 42" || calls.Load() != 2 {
+		t.Fatalf("answer = %q, %v after %d requests; want the answer written with reasoning off", answer, err, calls.Load())
+	}
+}
+
+// Once reasoning_effort turned a server's reasoning off, askAll sends it
+// from the first request of each later prompt: one request per prompt.
+func TestAskAllRemembersThatReasoningOffWorked(t *testing.T) {
+	server, seen := reasoningServer(t, func(w http.ResponseWriter) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"42"}}]}`))
+	})
+	set := testSet(t)
+	answers, err := askAll(context.Background(), HTTPCompleter{}, Target{Endpoint: server.URL, SubjectID: "r", AtOnce: 1}, set)
+	if err != nil || len(answers) != len(set.Prompts) {
+		t.Fatalf("answers = %v, %v", answers, err)
+	}
+	for _, answer := range answers {
+		if answer.Content != "42" {
+			t.Fatalf("answers = %v", answers)
+		}
+	}
+	if len(*seen) != len(set.Prompts)+1 {
+		t.Fatalf("requests = %d for %d prompts, want one extra for the first prompt only", len(*seen), len(set.Prompts))
+	}
+	for index, body := range (*seen)[1:] {
+		if body["reasoning_effort"] != "none" {
+			t.Fatalf("request %d = %v, want reasoning_effort none", index+2, body)
+		}
+	}
+}
+
 // A server that refuses reasoning_effort (vLLM validates it for some models)
 // keeps the first answer: no text, not an error. A refused credential or a
 // rate limit on the second request still stops the check.
