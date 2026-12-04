@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -204,6 +205,68 @@ func TestProxySwapsTheKeyAndStreamsWithoutBuffering(t *testing.T) {
 	}
 	if got := auth.Load(); got != "Bearer upstream-key" {
 		t.Fatalf("upstream saw Authorization %q, want the lease key only", got)
+	}
+}
+
+// gatedBody holds the request body back until open is closed, as a loaded
+// pod does when its copy of the body to the remote server starts late.
+type gatedBody struct {
+	io.ReadCloser
+	open <-chan struct{}
+}
+
+func (b gatedBody) Read(p []byte) (int, error) {
+	<-b.open
+	return b.ReadCloser.Read(p)
+}
+
+func TestProxyKeepsTheStreamWhileTheBodyIsStillBeingCopied(t *testing.T) {
+	// Seen on a loaded CI runner: the remote server's first chunk reached the
+	// caller before the request body was copied upstream. The pod then
+	// discarded the rest of the body, the copy failed, and the transport
+	// closed the upstream connection with the stream half sent.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: first\n\n")
+		w.(http.Flusher).Flush()
+		if body, err := io.ReadAll(r.Body); err != nil || string(body) != `{"stream":true}` {
+			t.Errorf("upstream request body = %q, %v; want all of it", body, err)
+			return
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	proxy := &Proxy{WorkerKey: workerKey}
+	if err := proxy.SetLease(Lease{ID: "lease-1", State: LeaseReady, URL: upstream.URL, APIKey: "upstream-key"}); err != nil {
+		t.Fatal(err)
+	}
+	open := make(chan struct{})
+	release := sync.OnceFunc(func() { close(open) })
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = gatedBody{ReadCloser: r.Body, open: open}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer pod.Close()
+	defer release() // before pod.Close, which waits for the gated request
+
+	request, _ := http.NewRequest(http.MethodPost, pod.URL+"/v1/chat/completions", strings.NewReader(`{"stream":true}`))
+	request.Header.Set("Authorization", "Bearer "+workerKey)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	reader := bufio.NewReader(response.Body)
+	if first, err := reader.ReadString('\n'); err != nil || !strings.Contains(first, "first") {
+		t.Fatalf("first streamed line = %q, %v", first, err)
+	}
+	release()
+	if rest, _ := reader.ReadString(0); !strings.Contains(rest, "[DONE]") {
+		t.Fatalf("stream tail = %q, want [DONE] after the body reached the server", rest)
+	}
+	if stats := proxy.Stats(); stats.FailedRequests != 0 {
+		t.Fatalf("stats = %+v, want no failed requests", stats)
 	}
 }
 
