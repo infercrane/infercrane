@@ -568,6 +568,46 @@ recorded reason and the command that opens its evidence. `--since` takes a lengt
 is an error. `--json` (or `--output json`) prints the control API response. It reads recorded state
 only. See [Change report](/features/change-report).
 
+### `proof`
+
+```bash
+infercrane proof compare --baseline http://gpu-a:8000 --candidate http://gpu-b:8000 --model Qwen/Qwen3-8B \
+  --eval-set tasks.json --key proof.key --out proof.json
+infercrane proof compare --baseline URL --candidate URL --copy URL --model MODEL --require-copy
+infercrane proof compare --baseline URL --candidate URL --model MODEL --candidate-model MODEL_FP8 \
+  --eval-set tasks.task-set.json --changes-answers --divergence
+infercrane proof verify proof.json --public-key KEY
+```
+
+Runs InferCrane's proof on two OpenAI-compatible endpoints you run, on this machine, with no control
+plane and no sign-in: AIPerf measures the current setup (`--baseline`) and the new one
+(`--candidate`) side by side, each run of the new setup between two of the current one, the run's
+judge and guards read the window, both answer the eval set (the built-in prompts by default), and a
+verdict is given by rules fixed before measuring. `BLOCK` and `UNKNOWN` exit non-zero; `WATCH` does
+with `--on-watch fail`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--baseline`, `--candidate` | required | Base URLs of the two servers; they must differ in host or port |
+| `--model`, `--candidate-model` | required, `--model` | Model name each serves |
+| `--copy` | none | A second server of the current setup; how far it measures from it is the allowance for two servers |
+| `--require-copy` | false | Refuse to measure without `--copy` |
+| `--eval-set` | built-in prompts | Eval set or task set for the answer check |
+| `--changes-answers` | false | Other weights or precision: answers must hold within 1 point on a task set |
+| `--divergence` | false | Also read the KL divergence (evidence only; needs the same model name on both) |
+| `--objective` | `output_token_throughput` | Metric the verdict reads |
+| `--requests`, `--concurrency` | 100, 10 | Requests per run, and at once |
+| `--input-tokens`, `--output-tokens` | 512, 128 | Tokens per request |
+| `--pairs` | 4 | Runs of the new setup, 2 to 8 |
+| `--ttft-limit-ms`, `--tpot-limit-ms` | none | p95 limits the new setup must meet |
+| `--api-key-env`, `--baseline-key-env`, `--candidate-key-env` | none | Variables holding the servers' bearer keys |
+| `--skip-speed`, `--skip-answers` | false | Leave a part out; the verdict is then `UNKNOWN` |
+| `--aiperf`, `--run-timeout` | `aiperf`, 15m | AIPerf binary, and the longest one run may take |
+| `--key`, `--out` | none | Ed25519 key that signs the document (`evaluation keygen`), and the JSON file it is written to; an existing file is not overwritten |
+
+`verify` checks a saved document offline: digest and signature, and with `--public-key` the signer.
+See [Prove a change between two endpoints](/features/endpoint-proof).
+
 ### `mcp`
 
 ```bash

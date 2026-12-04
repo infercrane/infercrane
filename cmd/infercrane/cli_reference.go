@@ -170,6 +170,10 @@ var commandActions = map[string][][2]string{
 		{"proof RUN [RUN...]", "the signed before-and-after Proof Report of finished runs"},
 		{"proof verify FILE", "verify a saved Proof Report"},
 	},
+	"proof": {
+		{"compare --baseline URL --candidate URL --model NAME", "measure your current and new setup side by side, check answers, give a verdict"},
+		{"verify FILE", "verify a saved proof"},
+	},
 	"results": {
 		{"import FILE...", "keep measured results as records"},
 		{"list", "list kept records"},
@@ -311,6 +315,16 @@ var moreExamples = map[string]string{
   infercrane report proof RUN_A RUN_B --prepared-for "Example Labs" --html proof.html
   infercrane report proof RUN_A RUN_B --output json > proof.json
   infercrane report proof verify proof.json`,
+	"proof": `  # Your current setup and a new one, each on its own server, with your eval set
+  infercrane evaluation keygen --file proof.key
+  infercrane proof compare --baseline http://gpu-a:8000 --candidate http://gpu-b:8000 \
+    --model Qwen/Qwen3-8B --eval-set tasks.json --key proof.key --out proof.json
+
+  # With a second server of the current setup, to measure how far servers differ
+  infercrane proof compare --baseline http://gpu-a:8000 --candidate http://gpu-b:8000 \
+    --copy http://gpu-c:8000 --model Qwen/Qwen3-8B
+
+  infercrane proof verify proof.json`,
 	"results": `  infercrane results import benchmark-report.json
   infercrane results rank --query query.json --output json`,
 	"replay": `  # Record the last day of traffic's shape, without prompts or answers
