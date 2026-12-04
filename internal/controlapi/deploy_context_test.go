@@ -221,3 +221,25 @@ func TestDeployOnAGPUWithoutAPublishedMemoryReadingSaysWhy(t *testing.T) {
 		t.Fatalf("Hugging Face was read %d times for a GPU InferCrane cannot size", calls.Load())
 	}
 }
+
+// 3 Dec 2026: an Optimize setup for Qwen3 8B on a RunPod L4 ran vLLM at the
+// model's 40960-token context and never started; the plain deploy of the same
+// model on the same card was bounded to 8192. Setups now get the same bound.
+func TestOptimizationSetupContextIsBoundedLikeAPlainDeploy(t *testing.T) {
+	api := API{}
+	request := workflows.CloudRequest{Model: "Qwen/Qwen3-8B", ModelRevision: "b968826d9c46dd6066d109eabc6255188de91218", Runtime: "vllm", Cloud: "runpod", GPU: "L4", RuntimeArgs: []string{"--enable-prefix-caching", "--max-num-batched-tokens", "16384"}}
+	api.FitCandidateContext(t.Context(), "tenant-1", &request)
+	if !slices.Equal(request.RuntimeArgs, []string{"--enable-prefix-caching", "--max-num-batched-tokens", "16384", "--max-model-len", "8192"}) {
+		t.Fatalf("L4 setup args=%v", request.RuntimeArgs)
+	}
+	set := workflows.CloudRequest{Model: "Qwen/Qwen3-8B", ModelRevision: "b968826d9c46dd6066d109eabc6255188de91218", Runtime: "vllm", Cloud: "runpod", GPU: "L4", RuntimeArgs: []string{"--max-model-len", "4096"}}
+	api.FitCandidateContext(t.Context(), "tenant-1", &set)
+	if !slices.Equal(set.RuntimeArgs, []string{"--max-model-len", "4096"}) {
+		t.Fatalf("a setup that sets its context keeps it: %v", set.RuntimeArgs)
+	}
+	large := workflows.CloudRequest{Model: "Qwen/Qwen3-8B", ModelRevision: "b968826d9c46dd6066d109eabc6255188de91218", Runtime: "vllm", Cloud: "runpod", GPU: "H100", RuntimeArgs: []string{"--enable-prefix-caching"}}
+	api.FitCandidateContext(t.Context(), "tenant-1", &large)
+	if !slices.Equal(large.RuntimeArgs, []string{"--enable-prefix-caching"}) {
+		t.Fatalf("a GPU that holds the full context is left alone: %v", large.RuntimeArgs)
+	}
+}

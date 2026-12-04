@@ -167,6 +167,7 @@
               "features/trained-drafts",
               "features/results-store",
             "features/proof-report",
+              "features/endpoint-proof",
               "features/change-report",
               "features/migration",
               "features/upgrade-proof",
