@@ -64,6 +64,14 @@ const (
 	// answered, called a tool, and exported every engine metric family the
 	// control plane reads.
 	sourceVLLM034RustCheck = "docs/testing/evidence/qwen38-27b-fp8-h100-vllm034-serving-check-2026-11-23.json"
+	// The pinned vllm/vllm-openai:v0.34.0 linux/amd64 image (sha256:cf5b2fdd…)
+	// installs LMCache 0.5.7.post1 in layer sha256:2dcfbc34… (its dist-info,
+	// read on 2026-12-06). Its lmcache/usage_telemetry/identity.py sends
+	// anonymous usage records to http://stats.lmcache.ai:8080 unless
+	// LMCACHE_TRACK_USAGE is "false" or DO_NOT_TRACK is set; a server it starts
+	// inherits the engine's environment.
+	sourceVLLM034CUDAImage    = "https://hub.docker.com/layers/vllm/vllm-openai/v0.34.0/images/sha256-cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484"
+	sourceLMCacheTelemetryOff = "https://github.com/LMCache/LMCache/tree/v0.5.7.post1/lmcache/usage_telemetry"
 	// AMD: AITER provides fused kernels for MI300X/MI325X and MI350 Series
 	// GPUs in vLLM V1, enabled by the master switch VLLM_ROCM_USE_AITER=1.
 	sourceROCmVLLMOptimization = "https://rocm.docs.amd.com/en/latest/how-to/rocm-for-ai/inference-optimization/vllm-optimization.html"
@@ -85,6 +93,14 @@ var engineEnvironment = []EngineEnvironmentVariable{
 		Name:      "VLLM_USE_RUST_FRONTEND", Label: "Rust front end", Values: []string{"0", "1"}, Default: "0",
 		Description: "Serves vLLM's HTTP API from its Rust server instead of the Python one. Same paths, metrics, and API key; its access log lines differ, and it refuses the Anthropic Messages and batch routes.",
 		Sources:     []string{sourceVLLM034Envs, sourceVLLM034RustServer, sourceVLLM034RustCheck},
+	},
+	{
+		Runtime: DefaultRuntime, EngineVersion: DefaultRuntimeVersion,
+		Platforms: []string{provideridentity.PlatformCUDA},
+		// No label: telemetry off does not change what the setup serves.
+		Name: "LMCACHE_TRACK_USAGE", Values: []string{"false", "true"}, Default: "true",
+		Description: "Turns off the anonymous usage telemetry LMCache sends to its maintainers. InferCrane sets it to false on every setup that runs LMCache KV offload.",
+		Sources:     []string{sourceVLLM034CUDAImage, sourceLMCacheTelemetryOff},
 	},
 	{
 		Runtime: DefaultRuntime, EngineVersion: LegacyVLLMRuntimeVersion,

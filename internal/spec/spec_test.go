@@ -9,6 +9,7 @@ import (
 
 	"github.com/infercrane/infercrane/internal/domain"
 	"github.com/infercrane/infercrane/internal/kerneltuning"
+	"github.com/infercrane/infercrane/internal/optimizationcapability"
 	"github.com/infercrane/infercrane/internal/support"
 )
 
@@ -341,6 +342,32 @@ func TestLoadChecksEngineArguments(t *testing.T) {
 	} {
 		if _, err := Load(writeSpec(t, base+"runtime: {engine: vllm, args: "+args+"}\n")); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s: err=%v, want %q", args, err, want)
+		}
+	}
+}
+
+// A deployment may set LMCache's connector only as the compiled value, on its
+// one tuple, with LMCache's telemetry off; every other setup refuses it.
+func TestLoadAdmitsLMCacheOnlyOnItsTuple(t *testing.T) {
+	quoted, err := json.Marshal(optimizationcapability.LMCacheTransferConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := func(model, gpu, env string) string {
+		return "name: qwen\nmodel: {id: " + model + ", revision: 0123456789abcdef0123456789abcdef01234567}\nprovider: {cloud: runpod, adapter: runpod-pods}\nresources: {gpu: " + gpu + "}\n" +
+			"runtime: {engine: vllm, args: [--max-model-len, \"8192\", --kv-transfer-config, " + string(quoted) + "]" + env + "}\n"
+	}
+	telemetryOff := ", env: {LMCACHE_TRACK_USAGE: \"false\"}"
+	if _, err := Load(writeSpec(t, spec("Qwen/Qwen3-8B", "L4", telemetryOff))); err != nil {
+		t.Fatalf("the compiled tuple: %v", err)
+	}
+	for name, body := range map[string]string{
+		"telemetry on":  spec("Qwen/Qwen3-8B", "L4", ""),
+		"another GPU":   spec("Qwen/Qwen3-8B", "H100", telemetryOff),
+		"another model": spec("Qwen/Qwen3-4B", "L4", telemetryOff),
+	} {
+		if _, err := Load(writeSpec(t, body)); err == nil || !strings.Contains(err.Error(), "--kv-transfer-config") {
+			t.Fatalf("%s: err=%v", name, err)
 		}
 	}
 }

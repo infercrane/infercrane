@@ -256,9 +256,11 @@ func (r *CloudRequest) Validate() error {
 		return err
 	}
 	// Extra engine arguments are a reviewed set on a built-in runtime's own
-	// image; a few flags are refused whatever the runtime or image.
+	// image, plus LMCache's connector on its one tuple; a few flags are refused
+	// whatever the runtime or image.
 	if pinnedImage {
-		if err := optimizationcapability.ValidateEngineArgs(r.Runtime, r.RuntimeArgs); err != nil {
+		tuple := optimizationcapability.Tuple{Runtime: r.Runtime, RuntimeVersion: r.RuntimeVersion, Model: r.Model, Accelerator: r.GPU, GPUCount: r.GPUCount}
+		if err := optimizationcapability.ValidateEngineArgsFor(tuple, r.RuntimeArgs, r.RuntimeEnv); err != nil {
 			return err
 		}
 	} else if err := optimizationcapability.RefuseUnsafeEngineArgs(r.RuntimeArgs); err != nil {

@@ -134,7 +134,8 @@ func Normalize(out Deployment) (Deployment, error) {
 		return out, fmt.Errorf("support policy: %w", err)
 	}
 	if pinnedImage {
-		if err := optimizationcapability.ValidateEngineArgs(out.Runtime.Engine, out.Runtime.Args); err != nil {
+		tuple := optimizationcapability.Tuple{Runtime: out.Runtime.Engine, RuntimeVersion: out.Runtime.Version, Model: out.Model.ID, Accelerator: out.Resources.GPU, GPUCount: out.Resources.GPUCount}
+		if err := optimizationcapability.ValidateEngineArgsFor(tuple, out.Runtime.Args, out.Runtime.Env); err != nil {
 			return out, err
 		}
 	} else if err := optimizationcapability.RefuseUnsafeEngineArgs(out.Runtime.Args); err != nil {

@@ -1,6 +1,10 @@
 package optimizationcapability
 
-import "github.com/infercrane/infercrane/internal/support"
+import (
+	"fmt"
+
+	"github.com/infercrane/infercrane/internal/support"
+)
 
 var reviewedModels = []string{
 	"BAAI/bge-m3",
@@ -32,7 +36,7 @@ var schedulerAccelerators = append(append([]string(nil), commonAccelerators...),
 // qualified tuples emit (--enable-prefix-caching, --max-num-batched-tokens)
 // exist unchanged in 0.22.1 and 0.34.0; read from each tag's
 // vllm/engine/arg_utils.py.
-func vllmDescriptors(version string, speculation []string, lmcacheLimit string) []Descriptor {
+func vllmDescriptors(version string, speculation []string, lmcacheModels []string, lmcacheLimit string) []Descriptor {
 	prefix := "vllm-" + version + "-"
 	lmcacheLimits := []string(nil)
 	if lmcacheLimit != "" {
@@ -46,7 +50,7 @@ func vllmDescriptors(version string, speculation []string, lmcacheLimit string) 
 		{ID: prefix + "weight-precision-v1", Mechanism: WeightPrecision, Runtime: "vllm", RuntimeVersion: version, Models: reviewedModels, ArtifactPrecisions: []string{"fp8", "awq", "gptq"}, Accelerators: []string{"H100", "H200", "L40S"}, Parameters: map[string][]string{"format": {"fp8", "awq", "gptq"}}, Compiler: "artifact-required", State: Deferred, Evidence: "docs:docs/features/optimization.mdx#upstream-composition-roadmap", Upstream: "https://docs.vllm.ai/en/latest/features/quantization/", License: "apache-2.0"},
 		{ID: prefix + "kv-cache-precision-v1", Mechanism: KVCachePrecision, Runtime: "vllm", RuntimeVersion: version, Models: reviewedModels, ArtifactPrecisions: []string{"bf16", "fp16", "fp8"}, Accelerators: []string{"H100", "H200", "L40S"}, Parameters: map[string][]string{"dtype": {"fp8_e4m3", "fp8_e5m2"}}, Compiler: "quality-gate-required", State: Deferred, Evidence: "docs:docs/features/optimization.mdx#upstream-composition-roadmap", Upstream: "https://docs.vllm.ai/en/latest/features/quantization/quantized_kvcache/", License: "apache-2.0"},
 		{ID: prefix + "speculative-v1", Mechanism: SpeculativeDecode, Runtime: "vllm", RuntimeVersion: version, Models: []string{"Qwen/Qwen3-8B", "meta-llama/Llama-3.1-8B-Instruct"}, ArtifactPrecisions: []string{"bf16", "fp16", "fp8"}, Accelerators: []string{"H100", "H200", "L40S"}, Parameters: map[string][]string{"method": speculation}, Compiler: "speculator-artifact-required", State: Deferred, Evidence: "docs:docs/features/optimization.mdx#upstream-composition-roadmap", Upstream: "https://github.com/vllm-project/speculators", License: "apache-2.0"},
-		{ID: prefix + "lmcache-v1", Mechanism: KVReuse, Runtime: "vllm", RuntimeVersion: version, Models: reviewedModels, ArtifactPrecisions: []string{"bf16", "fp16", "fp8"}, Accelerators: commonAccelerators, Parameters: map[string][]string{"connector": {"LMCacheConnectorV1"}}, Compiler: "serving-contract-translation-deferred", State: Deferred, Evidence: "go:test/internal/servingcontract#TestDeferredLMCacheTranslationIsExactAndCannotCompile", Upstream: "https://docs.lmcache.ai/getting_started/quickstart/offload_kv_cache.html", License: "apache-2.0", Limitations: lmcacheLimits},
+		{ID: prefix + "lmcache-v1", Mechanism: KVReuse, Runtime: "vllm", RuntimeVersion: version, Models: lmcacheModels, ArtifactPrecisions: []string{"bf16", "fp16", "fp8"}, Accelerators: commonAccelerators, Parameters: map[string][]string{"connector": {"LMCacheConnectorV1"}}, Compiler: "serving-contract-translation-deferred", State: Deferred, Evidence: "go:test/internal/servingcontract#TestDeferredLMCacheTranslationIsExactAndCannotCompile", Upstream: "https://docs.lmcache.ai/getting_started/quickstart/offload_kv_cache.html", License: "apache-2.0", Limitations: lmcacheLimits},
 	}
 }
 
@@ -57,9 +61,12 @@ func vllmDescriptors(version string, speculation []string, lmcacheLimit string) 
 func V1() (Registry, error) {
 	var descriptors []Descriptor
 	// vLLM 0.34.0 adds suffix decoding (config/speculative.py SpeculativeMethod).
-	descriptors = append(descriptors, vllmDescriptors(support.DefaultRuntimeVersion, []string{"eagle3", "mtp", "dflash", "draft-model", "ngram", "suffix"},
-		"vLLM 0.34.0 asks for lmcache 0.5.6 or newer when its KV connectors are installed (requirements/kv_connectors.txt); whether the pinned image carries LMCache, and which version, is not checked.")...)
-	descriptors = append(descriptors, vllmDescriptors(support.LegacyVLLMRuntimeVersion, []string{"eagle3", "mtp", "dflash", "draft-model", "ngram"}, "")...)
+	// Its LMCache tuple for Qwen3-8B on one L4 is compiled by lmcacheDescriptor;
+	// every other reviewed model stays deferred.
+	descriptors = append(descriptors, vllmDescriptors(support.DefaultRuntimeVersion, []string{"eagle3", "mtp", "dflash", "draft-model", "ngram", "suffix"}, withoutModel(reviewedModels, LMCacheModel),
+		"The pinned image carries LMCache "+LMCacheVersion+", where vLLM's in-process LMCacheConnectorV1 cannot import its adapter; only the multi-process connector starts, and it is compiled for "+LMCacheModel+" on one "+LMCacheAccelerator+" only.")...)
+	descriptors = append(descriptors, vllmDescriptors(support.LegacyVLLMRuntimeVersion, []string{"eagle3", "mtp", "dflash", "draft-model", "ngram"}, reviewedModels, "")...)
+	descriptors = append(descriptors, lmcacheDescriptor())
 	descriptors = append(descriptors,
 		Descriptor{ID: "dynamo-prefill-decode-v1", Mechanism: Disaggregated, Runtime: "vllm", RuntimeVersion: support.DefaultRuntimeVersion, Models: reviewedModels, ArtifactPrecisions: []string{"bf16", "fp16", "fp8"}, Accelerators: []string{"H100", "H200", "L40S"}, Parameters: map[string][]string{"transport": {"nixl"}}, Compiler: "serving-contract-translation-deferred", State: Deferred, Evidence: "go:test/internal/servingcontract#TestDeferredNIXLTranslationIsRuntimeSpecificAndCannotCompile", Upstream: "https://github.com/ai-dynamo/dynamo", License: "apache-2.0"},
 		Descriptor{ID: "sglang-0.5.12-continuous-batching-v1", Mechanism: ContinuousBatching, Runtime: "sglang", RuntimeVersion: support.LegacySGLangRuntimeVersion, Models: []string{"Qwen/Qwen3-8B"}, ArtifactPrecisions: []string{"bf16", "fp16"}, Accelerators: schedulerAccelerators, Compiler: "runtime-owned", State: LocalQualified, Evidence: "go:test/internal/optimizationcapability#TestV1CompilesOnlyQualifiedExactTuples", Upstream: "https://docs.sglang.ai/", License: "apache-2.0"},
@@ -88,4 +95,33 @@ func sglangDescriptors(version string) []Descriptor {
 		{ID: prefix + "attention-backend-v1", Mechanism: AttentionBackend, Runtime: "sglang", RuntimeVersion: version, Models: sglangModels, ArtifactPrecisions: []string{"bf16", "fp16", "fp8"}, Accelerators: commonAccelerators, Parameters: map[string][]string{"backend": {"fa3", "trtllm_mha", "flashinfer", "triton"}}, Compiler: "not-enabled", State: Deferred, Evidence: "docs:docs/features/optimization.mdx#upstream-composition-roadmap", Upstream: "https://docs.sglang.io/advanced_features/attention_backend.html", License: "apache-2.0", Limitations: []string{"Each backend runs only on the GPU generations it is built for, and the engine checks that at start; backend choice is model, GPU, and shape dependent."}},
 		{ID: prefix + "speculative-adaptive-v1", Mechanism: SpeculativeDecode, Runtime: "sglang", RuntimeVersion: version, Models: sglangModels, ArtifactPrecisions: []string{"bf16", "fp16", "fp8"}, Accelerators: []string{"H100", "H200", "L40S"}, Parameters: map[string][]string{"algorithm": {"EAGLE", "EAGLE3", "NEXTN"}, "adaptive": {"--speculative-adaptive"}}, Compiler: "speculator-artifact-required", State: Deferred, Evidence: "docs:docs/features/optimization.mdx#upstream-composition-roadmap", Upstream: "https://github.com/sgl-project/sglang/blob/v0.5.23/python/sglang/srt/speculative/adaptive_spec_params.py", License: "apache-2.0", Limitations: []string{"Adaptive steps run only with EAGLE or EAGLE3 (NEXTN resolves to EAGLE), speculative_eagle_topk 1, no attention data parallelism, and no multi-layer EAGLE; otherwise SGLang falls back to static steps with only a log warning, so a run must confirm it from the startup log.", "Cache room stays reserved for the largest step count, so it does not raise the batch the cache holds."}},
 	}
+}
+
+// lmcacheDescriptor is LMCache KV offload's one executable tuple
+// (lmcache.go): the multi-process connector the pinned vLLM 0.34.0 image can
+// start, with a fixed host tier. It is locally tested only; no GPU run has
+// measured it.
+func lmcacheDescriptor() Descriptor {
+	return Descriptor{
+		ID: "vllm-" + LMCacheRuntimeVersion + "-lmcache-mp-v1", Mechanism: KVReuse, Runtime: "vllm", RuntimeVersion: LMCacheRuntimeVersion,
+		Models: []string{LMCacheModel}, ArtifactPrecisions: []string{LMCachePrecision}, Accelerators: []string{LMCacheAccelerator},
+		Compiler: "vllm-lmcache-mp", State: LocalQualified, Evidence: "go:test/internal/optimizationcapability#TestLMCacheCompilesOnlyItsExactTuple",
+		Upstream: "https://docs.lmcache.ai/", License: "apache-2.0",
+		Limitations: []string{
+			"Runs LMCache " + LMCacheVersion + " as the pinned vLLM 0.34.0 image ships it (layer " + LMCacheImageLayer[:19] + "...), in multi-process mode: the engine starts a cache server on 127.0.0.1 and does not finish starting until it answers.",
+			fmt.Sprintf("The server pins %d GiB of host memory at start; the host needs about %d GiB of RAM, which the deployment does not record.", LMCacheHostTierGiB, LMCacheHostMemoryGiB),
+			"LMCache's usage telemetry is turned off (LMCACHE_TRACK_USAGE=false).",
+			"No GPU run has measured it: hit rate, memory pressure, and failure behaviour are read from LMCache's source, not observed.",
+		},
+	}
+}
+
+func withoutModel(models []string, model string) []string {
+	out := make([]string, 0, len(models))
+	for _, candidate := range models {
+		if candidate != model {
+			out = append(out, candidate)
+		}
+	}
+	return out
 }

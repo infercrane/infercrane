@@ -45,7 +45,7 @@ func TestEngineEnvironmentAdmitsOnlyReviewedSwitchesForThePinnedImage(t *testing
 		env                   map[string]string
 		want                  string
 	}{
-		"CUDA GPU":                {"vllm", DefaultRuntimeVersion, "H100", runtimecontract.Workload{}, aiter, "not reviewed for vllm 0.34.0 on H100 (platform cuda); reviewed: VLLM_USE_RUST_FRONTEND"},
+		"CUDA GPU":                {"vllm", DefaultRuntimeVersion, "H100", runtimecontract.Workload{}, aiter, "not reviewed for vllm 0.34.0 on H100 (platform cuda); reviewed: VLLM_USE_RUST_FRONTEND, LMCACHE_TRACK_USAGE"},
 		"legacy CUDA GPU":         {"vllm", LegacyVLLMRuntimeVersion, "H100", runtimecontract.Workload{}, aiter, "not reviewed for vllm 0.22.1 on H100 (platform cuda); reviewed: none"},
 		"Rust on 0.22.1":          {"vllm", LegacyVLLMRuntimeVersion, "H100", runtimecontract.Workload{}, map[string]string{"VLLM_USE_RUST_FRONTEND": "1"}, "not reviewed for vllm 0.22.1"},
 		"Rust on AMD":             {"vllm", DefaultRuntimeVersion, "MI300X", runtimecontract.Workload{}, map[string]string{"VLLM_USE_RUST_FRONTEND": "1"}, "not reviewed for vllm 0.34.0 on MI300X"},

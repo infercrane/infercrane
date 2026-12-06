@@ -88,7 +88,8 @@ func TestRegistryRejectsAmbiguousAndWildcardDescriptors(t *testing.T) {
 }
 
 // Every descriptor names its own release in its ID and records a pinned
-// release; 0.34.0's deferred LMCache tuple says its LMCache version is unchecked.
+// release; 0.34.0's deferred in-process LMCache tuple says why it cannot
+// start, and its multi-process tuple is the one LMCache setup that compiles.
 func TestV1DescriptorsNameTheirPinnedRelease(t *testing.T) {
 	registry, err := V1()
 	if err != nil {
@@ -103,11 +104,11 @@ func TestV1DescriptorsNameTheirPinnedRelease(t *testing.T) {
 		if !strings.HasPrefix(descriptor.ID, "vllm-"+descriptor.RuntimeVersion+"-") {
 			t.Fatalf("%s records release %s", descriptor.ID, descriptor.RuntimeVersion)
 		}
-		if descriptor.ID == "vllm-0.34.0-lmcache-v1" && (descriptor.State != Deferred || !strings.Contains(strings.Join(descriptor.Limitations, " "), "not checked")) {
+		if descriptor.ID == "vllm-0.34.0-lmcache-v1" && (descriptor.State != Deferred || !strings.Contains(strings.Join(descriptor.Limitations, " "), "cannot import")) {
 			t.Fatalf("0.34.0 LMCache tuple %+v", descriptor)
 		}
 	}
-	if seen[support.DefaultRuntimeVersion] != 8 || seen[support.LegacyVLLMRuntimeVersion] != 8 || len(seen) != 2 {
+	if seen[support.DefaultRuntimeVersion] != 9 || seen[support.LegacyVLLMRuntimeVersion] != 8 || len(seen) != 2 {
 		t.Fatalf("vLLM descriptors per release %v", seen)
 	}
 }
