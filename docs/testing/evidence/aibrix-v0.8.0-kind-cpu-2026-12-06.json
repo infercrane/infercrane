@@ -1,0 +1,97 @@
+{
+  "schema": "infercrane.integration-qualification/v1",
+  "date": "2026-12-06",
+  "what": "The steps of docs/integrations/aibrix.mdx run against a real AIBrix v0.8.0 install in a local kind cluster with CPU vLLM. A path check of InferCrane's observe-only features on top of AIBrix; it measures no speed.",
+  "scope": {
+    "qualifies": "observe-only",
+    "gpu": false,
+    "writes_aibrix_resources": false,
+    "not_covered": [
+      "any GPU behaviour or performance",
+      "a Service with several engine pods behind it",
+      "two deployments that differ in routing strategy or autoscaling policy (needs two or more engine pods per deployment; each CPU pod needed about 3.5 GiB, four did not fit)",
+      "a finished proof compare measurement and a band verdict from AIBrix numbers (see attempts)",
+      "SGLang behind AIBrix",
+      "AIBrix model adapters, KV cache components, autoscaler"
+    ]
+  },
+  "versions": {
+    "aibrix": "v0.8.0",
+    "aibrix_manifests_sha256": {
+      "aibrix-dependency-v0.8.0.yaml": "2c64d1205cb24a280736dba3dcea1c3fbfb60caac114480e7d809d6f54abb3af",
+      "aibrix-core-crds-v0.8.0.yaml": "bf643ecfc80355598fcd96030458b1e963e562f0f89b7d2af77cc6f5d2f58ea1",
+      "aibrix-core-v0.8.0.yaml": "b56f33a1efacf538407eb22d528277e893d98a348802c1551f28f7cdce8d4524"
+    },
+    "envoy_gateway": "v1.2.8",
+    "envoy": "v1.33.2",
+    "kind": "v0.32.0",
+    "kubernetes": "kindest/node:v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5",
+    "engines": {
+      "current": "vLLM 0.20.2, vllm/vllm-openai-cpu@sha256:b091b90133cbdc54724cbb25d6cf2c5922af501aa8dbcecad0141374ea6cfe8d",
+      "new": "vLLM 0.22.1, vllm/vllm-openai-cpu@sha256:58f5e88d747b47494857a262e5b0f7d32af624934f9450714812d8b8cda83f64"
+    },
+    "model": "HuggingFaceTB/SmolLM2-135M-Instruct at 12fd25f77366fa6b3b4b768ec3050bf629380bac, float32, --enforce-eager",
+    "infercrane": "2.4.0 built from 1151a57b (development image: control plane, agent, capture-proxy)",
+    "aiperf": "0.12.0"
+  },
+  "machine": "MacBook (arm64), Docker Desktop VM with 8 CPUs and 13.7 GiB, shared with other work; one kind node",
+  "setup": {
+    "deployments": "two AIBrix model deployments in namespace models, one replica each: smol-current (vLLM 0.20.2) and smol-new (vLLM 0.22.1); each with the model.aibrix.ai/name and model.aibrix.ai/port labels, a Service of the same name, routing profile least-request via the model.aibrix.ai/config annotation, VLLM_CPU_KVCACHE_SPACE=1, OpenMP bound to cores 0-3 and 4-7",
+    "control_plane": "InferCrane control plane and PostgreSQL in namespace hosted; the agent reached it through capture-proxy over TLS",
+    "gateway_patch": "aibrix-gateway-plugins lowered to 500m/1Gi request and the EnvoyProxy to 500m/512Mi: the release requests 2 CPU and 8 GiB for each, and the proxy stayed Pending on the 14 GiB node"
+  },
+  "steps": [
+    {
+      "step": "1. observe one engine Service",
+      "result": "tested",
+      "observed": "agent 2.4.0 found vllm 0.20.2 at http://smol-current.models.svc:8000 serving smol-current and registered it observe-only as endpoint current-stack; the control plane accepted the relayed metrics",
+      "readiness_signals_available": {
+        "runtime_internal_tpot_ms": 182.5,
+        "runtime_ttft_p95_ms": 2290,
+        "runtime_queue_time_p95_ms": 285,
+        "runtime_kv_cache_block_tokens": 128,
+        "runtime_kv_cache_blocks_per_replica": 182,
+        "runtime_preemptions_per_completed_request": 0,
+        "runtime_prefix_cache_hit_rate": 0
+      },
+      "gateway_as_server": "a second agent pointed at the AIBrix gateway Service saw engine openai-compatible, health healthy, models smol-current and smol-new, no engine version, metrics_detail 'no engine metrics were found at /metrics'",
+      "gateway_paths": {"/v1/models": 200, "/health": 404, "/version": 404, "/metrics": 404}
+    },
+    {
+      "step": "2. traffic shape",
+      "result": "tested",
+      "observed": "60 requests through the gateway (half streamed with include_usage, inputs 43 to 443 tokens). Joining the Envoy access log (x-request-id, start_time, duration, response_code) with the gateway plugin's request_start/request_end lines gave 60 observations with token counts. POST /api/v1/endpoints/current-stack/traffic-observations answered 201 with content_recorded false; infercrane migrate capture current-stack --window 24h captured 60 requests, fingerprint sha256:c5ae6380ab8f4bc56a8c84cbd83f091bbf9b115c8db1f3dedb387598d6d97c9c",
+      "findings": [
+        "each observation needs operation; the first import without it was refused with 422 invalid_traffic_observation",
+        "a streamed request without stream_options.include_usage logs request_start and no request_end, so it has no token counts"
+      ]
+    },
+    {
+      "step": "3. divergence",
+      "result": "tested",
+      "through_gateway": "--reference and --candidate on two addresses of the one gateway with --model smol-current: all 160 requests went to the smol-current pod and none to smol-new; KL 0 over 32 prompts (a deployment compared with itself)",
+      "engine_services": "both deployments given a second served name smol-135m; reference http://smol-current:8000 (0.20.2), candidate http://smol-new:8000 (0.22.1), --model smol-135m: both pods served the run (candidate 64 requests, 10292 prompt tokens); KL 0 over 1600 prompt and 7028 answer positions, prompt set infercrane-divergence 1@sha256:ff796fcd0b05d5f17d92cd4a401a56851ef5fd428c1cb736d7b3c077a4c69106",
+      "why_zero_is_real": "a direct prompt_logprobs request returned the same values to every printed digit on both releases (CPU, float32)",
+      "gateway_with_shared_name": "400: no deployment carries smol-135m as its label",
+      "prompt_logprobs_through_gateway": "passed through"
+    },
+    {
+      "step": "4. proof compare between the two deployments",
+      "result": "partly tested",
+      "observed": "the command refused one gateway URL for both sides ('the baseline and the candidate are the same server (loopback:28880)'); two port-forwards of the one gateway Service were accepted, with --model smol-current --candidate-model smol-new --tokenizer HuggingFaceTB/SmolLM2-135M-Instruct, and AIPerf 0.12.0 sent warm-up and measurement requests through the gateway to both deployments",
+      "not_finished": "no run produced a proof document. Three attempts (40, 12 and 6 requests per run) were stopped: the Mac slept several times and other work held the host load at 50 to 60, so the Docker VM's clock fell 10 to 15 minutes behind and the engines' logs show gaps of 15 to 27 minutes; in the last hour the two engines generated 6 tokens. A window measured this way would have been void."
+    },
+    {
+      "step": "5. band verdict",
+      "result": "untested with AIBrix",
+      "reason": "it reads the numbers of a screen; no AIBrix screen numbers were produced (step 4)"
+    }
+  ],
+  "cpu_engine_notes": [
+    "Qualifying vLLM on CPU arm64 in Docker: bfloat16 has no oneDNN matmul here and Qwen3-0.6B in bfloat16 was OOM-killed at 4 GiB while compiling",
+    "SmolLM2-135M-Instruct in float32 with --enforce-eager used about 3.5 GiB per pod; VLLM_CPU_KVCACHE_SPACE accepts whole GiB only, 1 at least",
+    "vLLM 0.20.2 VLLM_CPU_OMP_THREADS_BIND=nobind fails with an IndexError at start; an explicit core list works",
+    "a rolling update briefly runs four engine pods (about 11 GiB); use the Recreate strategy on a small node"
+  ],
+  "not_a_performance_result": "No number here describes speed on any GPU or of AIBrix. The engines ran on a shared laptop CPU."
+}

@@ -397,7 +397,16 @@ func V1Catalog() (*Registry, error) {
 				{Name: "outer_plan_registration", State: CapabilitySupported, Evidence: "go:test/internal/servingcontract#TestDynamoTopologyRejectsConflictingOwnershipAndCacheCombinations"},
 				{Name: "mutation_ownership", State: CapabilityUnsupported, Detail: "the current adapter intentionally refuses overlapping controllers"},
 			},
-			Qualification: []Qualification{{State: QualificationRegistered, Environment: "ownership-contract"}, {State: QualificationDeferred, Environment: "real-aibrix-kubernetes", Reason: "routing, autoscaling, cache and model-adapter APIs require a dedicated version-pinned cluster qualification"}},
+			Qualification: []Qualification{
+				{State: QualificationRegistered, Environment: "ownership-contract"},
+				// 6 Dec 2026: the observe-only path on top of AIBrix v0.8.0 in a
+				// kind cluster with CPU vLLM: agent on one engine Service, traffic
+				// shapes from the AIBrix gateway's logs, divergence, proof compare.
+				// It writes no AIBrix resource and ran on no GPU, so it qualifies
+				// nothing below.
+				{State: QualificationLocal, Environment: "kind-cpu-vllm-observe-only", Evidence: "docs:docs/testing/evidence/aibrix-v0.8.0-kind-cpu-2026-12-06.json"},
+				{State: QualificationDeferred, Environment: "real-aibrix-kubernetes", Reason: "routing, autoscaling, cache and model-adapter APIs require a dedicated version-pinned cluster qualification"},
+			},
 		},
 	} {
 		if err = registry.RegisterComposition(profile); err != nil {

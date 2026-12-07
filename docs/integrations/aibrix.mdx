@@ -1,6 +1,6 @@
 ---
 title: InferCrane on top of AIBrix
-description: Keep AIBrix for routing and autoscaling, and use InferCrane to observe its engine pods, record the traffic shape, and check a routing, scaling, or engine change before it ships. No adapter exists; each step says whether it was tested.
+description: Keep AIBrix for routing and autoscaling, and use InferCrane to observe its engine pods, record the traffic shape, and check a routing, scaling, or engine change before it ships. No adapter exists; each step says what was run against AIBrix v0.8.0 and what was not.
 sidebarTitle: AIBrix
 ---
 
@@ -18,9 +18,10 @@ the stack holds before it reaches all your traffic:
 <Warning>
 There is no AIBrix adapter. InferCrane does not install, configure, or write any AIBrix resource,
 and it cannot stand up an AIBrix variant for you. The steps below use InferCrane features that work
-on plain vLLM and SGLang servers; none has been run against an AIBrix install, so each is marked
-**untested** here. `infercrane integrations --output json` lists `aibrix` as a registered boundary
-whose real-cluster qualification is deferred.
+on plain vLLM and SGLang servers. Steps 1 to 3 were run on 6 Dec 2026 against AIBrix v0.8.0 in a
+local kind cluster with CPU vLLM and a 135M-parameter model, on no GPU; step 4 was run in part and
+step 5 was not. Each step says what happened and what is still untested. `infercrane integrations --output json` lists `aibrix` with that run as a
+local qualification (`kind-cpu-vllm-observe-only`) and the real-cluster qualification as deferred.
 </Warning>
 
 ## Who owns what
@@ -39,7 +40,19 @@ routing strategy, scaling policy, or engine image, on its own GPUs. InferCrane t
 two. Keep everything else equal: model and revision, GPU type and count, and the load you measure
 at.
 
-## 1. Observe the engine pods (untested with AIBrix)
+Three AIBrix rules shape every step below:
+
+- **A deployment's model name is fixed by AIBrix.** The `model.aibrix.ai/name` label, the Service
+  name, and the engine's first `--served-model-name` must be the same value. Two deployments therefore
+  serve two names, and the gateway picks the deployment from the `model` field of each request.
+- **The gateway routes only the OpenAI paths.** Through the AIBrix gateway, `/v1/models` and
+  `/v1/chat/completions` answer; `/health`, `/version`, and `/metrics` return 404.
+- **A routing strategy can be set per deployment** with the `model.aibrix.ai/config` pod
+  annotation (`{"defaultProfile":"default","profiles":{"default":{"routingStrategy":"least-request"}}}`),
+  so two deployments can differ in routing strategy alone. The gateway reports the strategy it used
+  in the `routing-strategy` response header.
+
+## 1. Observe the engine pods (tested on kind with CPU vLLM)
 
 Install the [agent](/architecture/agent) in the cluster
 ([Install on your GPU cluster](/integrations/kubernetes-install#agent-only)) and name the engine
@@ -48,20 +61,31 @@ servers it should watch, one per Service:
 ```bash Observe an engine behind AIBrix
 helm install agent deploy/helm/infercrane-agent -n models \
   --set controlPlane.url=https://YOUR-CONTROL-PLANE \
-  --set 'agent.servers[0]=http://ENGINE-SERVICE.NAMESPACE.svc:8000' \
-  --set agent.endpointName=current-stack --set agent.model=YOUR/MODEL
+  --set 'agent.servers[0]=http://MODEL-NAME.NAMESPACE.svc:8000' \
+  --set agent.endpointName=current-stack --set agent.model=MODEL-NAME
 ```
 
+- Use the Service AIBrix routes to, the one named like the deployment, and its served model name
+  (`MODEL-NAME`), not the Hugging Face repository.
 - Name a Service with one engine pod behind it. The control plane accepts an engine's metrics only
   when the current scrape and its baseline come from one engine process; a Service that balances
   across several pods mixes them.
 - The agent registers each server observe-only and reads its version, models, health, and engine
   metrics. It never sends traffic to the server unless you make it serve the endpoint.
-- Pointing the agent at the AIBrix gateway instead gives health and models at most: the gateway's
-  own metrics are not engine metrics. Whether the gateway passes the agent's health probe is
-  untested.
+- Pointing the agent at the AIBrix gateway instead gives health and model names only: the agent
+  sees an `openai-compatible` server with no engine version and no metrics, because the gateway
+  answers `/metrics` and `/version` with 404.
 
-## 2. Record the traffic shape (untested with AIBrix)
+**What happened on 6 Dec 2026** (AIBrix v0.8.0, vLLM 0.20.2 CPU, agent 2.4.0): pointed at the
+deployment's Service, the agent found `vllm 0.20.2`, registered it observe-only, and the control
+plane accepted the relayed metrics: the endpoint's optimization readiness showed engine-measured
+time per output token, p95 time to first token, p95 queue time, KV cache blocks, and preemptions.
+Pointed at the gateway Service, it found an `openai-compatible` server, healthy, serving both
+deployments' names, with "no engine metrics were found at /metrics". A Service with several engine
+pods behind it was not tried: each CPU engine pod needed about 3.5 GiB, and a third one did not fit
+beside the two deployments on the test machine.
+
+## 2. Record the traffic shape (tested on kind with CPU vLLM)
 
 Import the gateway's request log as content-free observations: start time, latency, token counts,
 and status, never prompt or answer text. Then capture the trace:
@@ -73,26 +97,109 @@ curl -fsS -X POST "$INFERCRANE_URL/api/v1/endpoints/current-stack/traffic-observ
 infercrane migrate capture current-stack --window 24h
 ```
 
-The format is in [telemetry](/features/telemetry#import-existing-production-telemetry). Whether your
-AIBrix gateway's log carries token counts depends on how its access log is configured; check before
-you rely on it.
+Each observation needs `operation` (`chat` or `completions`) besides the fields in
+[telemetry](/features/telemetry#import-existing-production-telemetry):
 
-## 3. Check the answers (untested through the AIBrix gateway)
+```json observations.json
+{"schema_version": "infercrane.traffic-observations/v1", "source": "custom", "observations": [
+  {"source_request_id": "aibrix/2e434642-ae48-486e-bebf-6215ab56fc9a", "operation": "chat",
+   "streaming": true, "started_at": "2026-12-06T14:20:37.052Z", "latency_ms": 983,
+   "input_tokens": 34, "output_tokens": 8, "status_code": 200}]}
+```
+
+AIBrix v0.8.0 splits what you need across two logs, joined by request ID:
+
+- **The Envoy proxy's access log** (`kubectl logs -n envoy-gateway-system deploy/envoy-aibrix-system-aibrix-eg-...
+  -c envoy`) is one JSON line per request with `x-request-id`, `start_time`, `duration` in
+  milliseconds, and `response_code`.
+- **The gateway plugin's log** (`kubectl logs -n aibrix-system deploy/aibrix-gateway-plugins`) has a
+  `request_start` line with `stream=true|false` and a `request_end` line with `prompt_tokens` and
+  `completion_tokens`, under the same request ID. Neither line holds prompt or answer text.
+
+A streamed request that does not ask for `stream_options.include_usage` gets a `request_start` line
+and no `request_end` line, so it has no token counts. Ask for usage in your clients, or import those
+requests from the Envoy log alone, without token counts (not tried).
+
+**What happened on 6 Dec 2026:** 60 requests sent through the gateway, half streamed with usage,
+inputs of 43 to 443 tokens. Joining the two logs gave 60 observations, every request with token
+counts; the import answered `201` with `"content_recorded": false`, and
+`infercrane migrate capture current-stack --window 24h` captured 60 requests into a workload
+fingerprint. The first import was refused until each row carried `operation`.
+
+## 3. Check the answers (tested on kind with CPU vLLM)
 
 A routing or scaling change should not change answers. An engine upgrade can. Read how far the new
-stack's next-token distribution moved from the current one's on the same prompts:
+stack's next-token distribution moved from the current one's on the same prompts.
+
+<Warning>
+Do not point this command at the AIBrix gateway twice. It sends one `--model` name to both URLs, and
+the AIBrix gateway picks the deployment by that name, so both sides reach the same deployment and
+the divergence reads 0: the current stack compared with itself.
+</Warning>
+
+Give both deployments one extra served name, the same in both, and point the command at the two
+engine Services directly. AIBrix keeps routing by the first name; the extra one is answered only
+by the engines:
+
+```yaml One extra served name in each deployment
+command: ["vllm", "serve", "YOUR/MODEL", "--served-model-name", "current-stack", "shared-name", ...]
+# the new deployment:
+command: ["vllm", "serve", "YOUR/MODEL", "--served-model-name", "new-stack", "shared-name", ...]
+```
 
 ```bash Compare answers between the two stacks
-infercrane evaluation divergence --reference http://CURRENT-GATEWAY/ --candidate http://NEW-GATEWAY/ \
-  --model YOUR/MODEL --eval-set eval-set.json --output json
+kubectl -n models port-forward svc/current-stack 18091:8000 &
+kubectl -n models port-forward svc/new-stack 18092:8000 &
+infercrane evaluation divergence --reference http://127.0.0.1:18091/ --candidate http://127.0.0.1:18092/ \
+  --model shared-name --eval-set eval-set.json --output json
 ```
 
 This works between any two OpenAI-compatible servers that return prompt log probabilities, which vLLM
-and SGLang do. Whether the AIBrix gateway passes `prompt_logprobs` through is untested; if it does
-not, point both sides at one engine Service each. See
+and SGLang do. The AIBrix v0.8.0 gateway passes `prompt_logprobs` through, but the gateway refuses
+the shared name (400), because no deployment carries it as its label. See
 [divergence of a precision change](/features/semantic-quality#divergence-of-a-precision-change).
 
-## 4. Read a verdict per load (untested with AIBrix)
+**What happened on 6 Dec 2026:** through the gateway with `--model smol-current` on both sides,
+all 160 requests went to the one `smol-current` pod and none to `smol-new`, and the KL divergence
+read exactly 0 over 32 prompts. On the two engine Services with a shared name (vLLM 0.20.2 against vLLM 0.22.1, same
+checkpoint), both pods served the run, and the KL divergence again read exactly 0 over 1,600 prompt
+and 7,028 answer positions. That second 0 is real: on CPU in float32 the two releases returned the
+same prompt log probabilities to every printed digit. It does not show what an engine upgrade on
+GPUs does.
+
+## 4. Prove the change (partly tested on kind with CPU vLLM)
+
+[`infercrane proof compare`](/features/endpoint-proof) measures both stacks side by side, checks
+their answers, and signs a verdict. Through AIBrix, give each deployment its own address and its
+own model name:
+
+```bash Prove the new stack through the AIBrix gateway
+kubectl -n envoy-gateway-system port-forward svc/envoy-aibrix-system-aibrix-eg-... 28880:80 &
+kubectl -n envoy-gateway-system port-forward svc/envoy-aibrix-system-aibrix-eg-... 28881:80 &
+infercrane proof compare --baseline http://127.0.0.1:28880 --candidate http://127.0.0.1:28881 \
+  --model current-stack --candidate-model new-stack --tokenizer YOUR/MODEL \
+  --key proof.key --out proof.json
+```
+
+- The command refuses one URL for both sides ("the baseline and the candidate are the same
+  server"), and one AIBrix gateway serves every deployment. Two addresses for the one gateway
+  satisfy it; the model names keep the deployments apart. That each setup runs on its own pods is
+  your declaration, as the proof's `not_controlled` section says.
+- Pass `--tokenizer` with the Hugging Face repository: AIPerf counts tokens with the model name by
+  default, and an AIBrix model name is not a repository.
+- The gateway answers `/version` with 404, so the proof can't read the engine version through it.
+  Point both sides at the engine Services instead when you want it read.
+- `--divergence` needs one model name on both sides, which the gateway can't give (step 3).
+
+**What happened on 6 Dec 2026** (vLLM 0.20.2 against 0.22.1, CPU): the command refused one gateway
+URL for both sides, accepted two port-forwards of the one gateway Service, and AIPerf 0.12.0 sent
+its requests through the gateway to both deployments. No run finished, so there is no proof document
+and no verdict from AIBrix yet. Three attempts were stopped because the shared test machine slept and
+stayed overloaded: the engines' logs show gaps of 15 to 27 minutes, and a window measured that way
+would have been void. Still untested: a finished proof between two AIBrix deployments, on any
+hardware.
+
+## 5. Read a verdict per load (untested with AIBrix)
 
 Measure both stacks with [AIPerf](/integrations/aiperf) at each load you care about, the current
 stack before and after the new one, and write the output tokens per second into a content-free
@@ -107,7 +214,9 @@ The verdict says, per load band, whether the new stack wins, loses, or can't be 
 current one. It reads the numbers you give it; it doesn't measure them and isn't signed, so it is a
 screen, not a proof. See [a verdict per load band](/features/optimization#a-verdict-per-load-band).
 
-## 5. Roll out
+**Not run with AIBrix:** the command reads the numbers of a screen, and step 4 produced none.
+
+## 6. Roll out
 
 Moving traffic is AIBrix's job here. InferCrane's guarded rollout and automatic rollback apply only to
 traffic InferCrane routes, so they do not cover a change AIBrix rolls out.
@@ -116,11 +225,34 @@ traffic InferCrane routes, so they do not cover a change AIBrix rolls out.
 
 | Step | State |
 |---|---|
-| Observing a vLLM or SGLang server with the agent, metric relay, content-free records | Tested on plain servers, including on Amazon EKS ([record](/testing/aws-real-evidence#eks-customer-install-on-one-a10g-27-nov-2026)). Untested with AIBrix's pods and runtime sidecar |
-| Importing request shapes and capturing a trace | Covered by InferCrane's API tests. Untested with an AIBrix gateway log |
-| Divergence between two servers | Covered by InferCrane's tests against test servers. Untested through the AIBrix gateway |
-| Band verdict from a screen summary | Covered by InferCrane's tests. Untested on AIBrix variants |
+| Observing a vLLM or SGLang server with the agent, metric relay, content-free records | Tested on plain servers, including on Amazon EKS ([record](/testing/aws-real-evidence#eks-customer-install-on-one-a10g-27-nov-2026)). Tested on one AIBrix v0.8.0 engine Service with CPU vLLM 0.20.2 in kind, 6 Dec 2026. Untested on GPUs and on a Service with several engine pods |
+| Importing request shapes and capturing a trace | Tested from the AIBrix v0.8.0 gateway's Envoy and plugin logs in kind, 6 Dec 2026 |
+| Divergence between two servers | Tested on two AIBrix engine Services with a shared served name (vLLM 0.20.2 against 0.22.1, CPU). Through the gateway it compares a deployment with itself |
+| Proof between two AIBrix deployments | Partly tested, 6 Dec 2026: the address and model-name checks and AIPerf's requests through the AIBrix v0.8.0 gateway work. No measurement finished on the overloaded test machine, so no proof document exists yet |
+| Band verdict from a screen summary | Covered by InferCrane's tests. Untested on AIBrix variants: no screen numbers were produced |
+| Two deployments that differ in routing strategy or autoscaling policy | Untested: each needs two or more engine pods per deployment, which did not fit the CPU test machine |
 | An InferCrane run that starts the AIBrix variant, measures it, and rolls it out | Not built. Runs on an agent's endpoint start plain servers only |
+
+The run's versions, commands, and results are in
+[`docs/testing/evidence/aibrix-v0.8.0-kind-cpu-2026-12-06.json`](https://github.com/infercrane/infercrane/blob/main/docs/testing/evidence/aibrix-v0.8.0-kind-cpu-2026-12-06.json).
+A CPU run in kind shows that each step works against AIBrix's resources, gateway, and logs. It
+measures nothing a GPU stack would do, and none of its numbers is a performance result.
+
+## Installing AIBrix v0.8.0 on a small cluster
+
+The release manifests (`aibrix-dependency-v0.8.0.yaml`, `aibrix-core-crds-v0.8.0.yaml`,
+`aibrix-core-v0.8.0.yaml`, each applied with `--server-side`) request 2 CPUs and 8 GiB of memory
+each for the gateway plugin and the Envoy proxy. On a node that can't spare 16 GiB for the two, the
+proxy stays `Pending`, as it did on a 14 GiB kind node. For a test cluster, lower both:
+
+```bash Lower the gateway's requests on a test cluster
+kubectl -n aibrix-system patch deployment aibrix-gateway-plugins --type=json \
+  -p='[{"op":"replace","path":"/spec/template/spec/containers/0/resources","value":{"requests":{"cpu":"500m","memory":"1Gi"},"limits":{"cpu":"2","memory":"2Gi"}}}]'
+kubectl -n aibrix-system patch envoyproxy aibrix-custom-proxy-config --type=json \
+  -p='[{"op":"replace","path":"/spec/provider/kubernetes/envoyDeployment/patch/value/spec/template/spec/containers/0/resources","value":{"requests":{"cpu":"500m","memory":"512Mi"},"limits":{"cpu":"2","memory":"1Gi"}}}]'
+```
+
+Keep the release's values on a production cluster.
 
 ## Next
 
