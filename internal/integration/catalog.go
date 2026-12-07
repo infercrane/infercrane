@@ -388,7 +388,16 @@ func V1Catalog() (*Registry, error) {
 				{Name: "outer_plan_registration", State: CapabilitySupported, Evidence: "go:test/internal/servingcontract#TestDynamoTopologyRejectsConflictingOwnershipAndCacheCombinations"},
 				{Name: "mutation_ownership", State: CapabilityUnsupported, Detail: "no shared scaling or routing mutation owner is permitted"},
 			},
-			Qualification: []Qualification{{State: QualificationRegistered, Environment: "ownership-contract"}, {State: QualificationDeferred, Environment: "real-llm-d-kubernetes", Reason: "Gateway API routing, scheduler ownership, drain, and GPU behavior require a dedicated adapter and cluster evidence"}},
+			Qualification: []Qualification{
+				{State: QualificationRegistered, Environment: "ownership-contract"},
+				// 7 Dec 2026: the observe-only path on top of llm-d v1.0.0 in a
+				// kind cluster with CPU vLLM: agent on one vLLM pod, traffic
+				// shapes, divergence and proof compare through two llm-d
+				// routers. It writes no llm-d resource and ran on no GPU, so it
+				// qualifies nothing below.
+				{State: QualificationLocal, Environment: "kind-cpu-vllm-observe-only", Evidence: "docs:docs/testing/evidence/llm-d-v1.0.0-kind-cpu-2026-12-07.json"},
+				{State: QualificationDeferred, Environment: "real-llm-d-kubernetes", Reason: "Gateway API routing, scheduler ownership, drain, and GPU behavior require a dedicated adapter and cluster evidence"},
+			},
 		},
 		{
 			Adapter: "aibrix", Kind: CompositionOrchestrator, ContractVersion: CompositionV1,

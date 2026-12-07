@@ -1,0 +1,15 @@
+# One Service per vLLM pod, so the agent watches exactly one engine process.
+# llm-d does not need these; the router reaches pods through its InferencePool.
+apiVersion: v1
+kind: Service
+metadata: {name: vllm-a, namespace: llmd}
+spec:
+  selector: {infercrane.dev/replica: "a", llm-d.ai/guide: optimized-baseline}
+  ports: [{name: http, port: 8000, targetPort: 8000}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: vllm-b, namespace: llmd}
+spec:
+  selector: {infercrane.dev/replica: "b", llm-d.ai/guide: optimized-baseline}
+  ports: [{name: http, port: 8000, targetPort: 8000}]

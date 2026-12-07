@@ -1,0 +1,21 @@
+## The current stack: the same router, pool and pods as the guide, but the
+## scheduler picks a pod at random (llm-d-router's random-picker) instead of
+## the guide's prefix-cache affinity filter and token-load scorer.
+router:
+  epp:
+    pluginsConfigFile: "random-plugins.yaml"
+    pluginsCustomConfig:
+      random-plugins.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        plugins:
+        - type: random-picker
+        schedulingProfiles:
+        - name: default
+          plugins:
+          - pluginRef: random-picker
+  proxy:
+    presets:
+      envoy:
+        configMap:
+          name: envoy-random

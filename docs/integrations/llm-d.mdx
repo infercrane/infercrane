@@ -1,45 +1,56 @@
 ---
 title: InferCrane on top of llm-d
-description: Keep llm-d for scheduling and prefill/decode serving, and use InferCrane to observe its vLLM pods, record the traffic shape, and check a scheduler, split, or engine change before it ships. No adapter exists; each step says whether it was tested.
+description: Keep llm-d for scheduling and prefill/decode serving, and use InferCrane to observe its vLLM pods, record the traffic shape, and prove a scheduler, split, or engine change before it ships. No adapter exists; each step says what was run against llm-d v1.0.0 and what was not.
 sidebarTitle: llm-d
 ---
 
 # InferCrane on top of llm-d
 
-[llm-d](https://github.com/llm-d/llm-d) serves vLLM on Kubernetes behind a Gateway API scheduler that
-picks a pod for each request, and can split prefill and decode across pods. InferCrane doesn't
-replace any of that. On top of it, InferCrane can show whether a change to the stack holds before it
-reaches all your traffic:
+[llm-d](https://github.com/llm-d/llm-d) serves vLLM on Kubernetes behind a router, an endpoint
+picker (EPP) that scores the vLLM pods of an `InferencePool` for each request, and can split prefill
+and decode across pods. InferCrane doesn't replace any of that. On top of it, InferCrane can show
+whether a change to the stack holds before it reaches all your traffic:
 
 - a new scheduler configuration, such as another scoring of prefix-cache hits and load;
 - a prefill/decode split against an aggregated deployment, or another ratio of the two;
 - a new vLLM release in the pods llm-d runs.
 
 <Warning>
-There is no llm-d adapter. InferCrane does not install, configure, or write any llm-d or Gateway API
-resource, and it cannot stand up an llm-d variant for you. The steps below use InferCrane features
-that work on plain vLLM servers; none has been run against an llm-d install, so each is marked
-**untested** here. `infercrane integrations --output json` lists `llm-d` as a registered boundary
-whose real-cluster qualification is deferred.
+There is no llm-d adapter. InferCrane never installs, configures, or writes any llm-d resource:
+not the router, the `InferencePool`, the scheduler configuration, nor the vLLM pods. You install and
+change llm-d; InferCrane only reads what it serves. Steps 1 to 4 were run on 7 Dec 2026 against
+llm-d v1.0.0 in a local kind cluster with CPU vLLM 0.31.0 and Qwen3-0.6B, on no GPU; step 5 was not.
+Each step says what happened and what is still untested. `infercrane integrations --output json`
+lists `llm-d` with that run as a local qualification (`kind-cpu-vllm-observe-only`) and the
+real-cluster qualification as deferred. A CPU run in kind is not a GPU qualification.
 </Warning>
 
 ## Who owns what
 
 | Concern | Owner |
 |---|---|
-| Gateway, scheduler, prefill/decode routing, KV transfer | llm-d |
-| vLLM pods and their placement | llm-d and Kubernetes |
+| Router, endpoint picker and its scheduler configuration, prefill/decode routing, KV transfer | llm-d |
+| `InferencePool`, vLLM pods and their placement | llm-d and Kubernetes |
 | Observation, the recorded traffic shape, answer checks, the verdict and its evidence | InferCrane |
 | Which version of the stack gets your traffic | You, through llm-d |
 
 ## The change you want to check
 
-Stand up the change beside your current stack: a second llm-d deployment with the new scheduler
-configuration, split, or vLLM image, on its own GPUs, behind its own gateway. InferCrane then compares
-the two. Keep everything else equal: model and revision, GPU type and total count, and the load you
-measure at.
+Stand up the change beside your current stack: a second llm-d router with the new scheduler
+configuration, or a second deployment with the new split or vLLM image, on its own GPUs. InferCrane
+then compares the two. Keep everything else equal: model and revision, GPU type and total count,
+and the load you measure at.
 
-## 1. Observe the vLLM pods (untested with llm-d)
+Two llm-d facts shape the steps below:
+
+- **A router picks among the pods its `InferencePool` selects.** Two router releases whose pools
+  select the same pods differ only in their scheduler: that is how the test below changed one thing.
+  To compare a split or an engine image, give the new deployment its own pods and its own pool.
+- **The router passes requests through to one of the pool's vLLM pods.** Through an llm-d v1.0.0
+  router, `/v1/models`, `/v1/chat/completions`, `/health`, `/version`, and `/metrics` all answered,
+  and `prompt_logprobs` came back.
+
+## 1. Observe the vLLM pods (tested on kind with CPU vLLM)
 
 Install the [agent](/architecture/agent) in the cluster
 ([Install on your GPU cluster](/integrations/kubernetes-install#agent-only)) and name the vLLM servers
@@ -53,17 +64,26 @@ helm install agent deploy/helm/infercrane-agent -n models \
 ```
 
 - Name a Service with one vLLM pod behind it. The control plane accepts an engine's metrics only when
-  the current scrape and its baseline come from one engine process.
+  the current scrape and its baseline come from one engine process. The llm-d guides create no
+  Service per pod (the router reaches the pods through a headless Service of the whole pool), so
+  create a plain Service that selects one pod by its labels. That Service is yours, not llm-d's.
 - The agent registers each server observe-only and reads its version, models, health, and engine
   metrics. It never sends traffic to the server unless you make it serve the endpoint.
-- A request sent straight to a prefill or decode pod skips llm-d's scheduler and its split, so read
-  those pods' metrics only; send test load through the gateway.
-- Whether the llm-d gateway passes the agent's health probe is untested.
+- A request sent straight to a vLLM pod skips llm-d's scheduler and its split, so read the pods'
+  metrics only; send test load through the router.
 
-## 2. Record the traffic shape (untested with llm-d)
+**What happened on 7 Dec 2026** (llm-d v1.0.0, vLLM 0.31.0 CPU, agent 2.4.0): pointed at a
+Service in front of one of the two vLLM pods, the agent found `vllm 0.31.0`, registered it
+observe-only as endpoint `current-stack`, and reported `metrics_available: true`. The control plane
+accepted the relayed metrics: the endpoint's optimization readiness was `profile-ready`, with
+engine-measured time per output token, p95 time to first token, p95 queue time, KV cache blocks,
+preemptions, and the prefix-cache hit rate. Pointing the agent at the router itself was not tried:
+the router answers `/metrics` from whichever pod it picks, so it would not be one engine process.
 
-Import the gateway's request log as content-free observations: start time, latency, token counts,
-and status, never prompt or answer text. Then capture the trace:
+## 2. Record the traffic shape (tested on kind with CPU vLLM)
+
+Import request shapes as content-free observations: start time, latency, token counts, and status,
+never prompt or answer text. Then capture the trace:
 
 ```bash Import request shapes and capture the trace
 curl -fsS -X POST "$INFERCRANE_URL/api/v1/endpoints/current-stack/traffic-observations" \
@@ -72,28 +92,92 @@ curl -fsS -X POST "$INFERCRANE_URL/api/v1/endpoints/current-stack/traffic-observ
 infercrane migrate capture current-stack --window 24h
 ```
 
-The format is in [telemetry](/features/telemetry#import-existing-production-telemetry). Whether your
-gateway's log carries token counts depends on the gateway and how its access log is configured;
-check before you rely on it.
+Each observation needs `operation` (`chat` or `completions`) besides the fields in
+[telemetry](/features/telemetry#import-existing-production-telemetry). Add `"binding": "primary"`
+next to `source` to capture per binding (`migrate capture current-stack --binding primary`):
 
-## 3. Check the answers (untested through the llm-d gateway)
+```json observations.json
+{"schema_version": "infercrane.traffic-observations/v1", "source": "custom", "observations": [
+  {"source_request_id": "aiperf/86289cea-d922-45ca-81c9-f6dfc832ee18", "operation": "chat",
+   "streaming": true, "started_at": "2026-12-07T10:22:17.324Z", "latency_ms": 18697,
+   "ttft_ms": 3288, "input_tokens": 264, "output_tokens": 64, "status_code": 200}]}
+```
+
+Where the request shapes come from is yours to choose. The llm-d v1.0.0 router keeps no request
+log with token counts by default: the router chart sends Envoy's access log to `/dev/null`, and the
+endpoint picker's log, at the chart's verbosity, has request IDs and model names but no token counts
+or latency. Your clients, an API gateway in front of llm-d, or OpenTelemetry spans are the usual
+sources.
+
+**What happened on 7 Dec 2026:** 40 chat requests sent through the current router with AIPerf
+0.12.0 (264 input and 64 output tokens each, streamed). Its per-request records gave 40
+observations; the import answered `201` with `"content_recorded": false`, and
+`infercrane migrate capture current-stack --window 1h` captured 40 requests into a workload
+fingerprint, as did the same import with `"binding": "primary"` and `--binding primary`. An import
+without `binding` is not counted by a per-binding capture (it captured 0). The router's own logs
+were not used.
+
+## 3. Check the answers (tested through the llm-d router on kind)
 
 A scheduler change should not change answers. A prefill/decode split or a vLLM upgrade can. Read how
 far the new stack's next-token distribution moved from the current one's on the same prompts:
 
 ```bash Compare answers between the two stacks
-infercrane evaluation divergence --reference http://CURRENT-GATEWAY/ --candidate http://NEW-GATEWAY/ \
+infercrane evaluation divergence --reference http://CURRENT-ROUTER/ --candidate http://NEW-ROUTER/ \
   --model YOUR/MODEL --eval-set eval-set.json --output json
 ```
 
 This works between any two OpenAI-compatible servers that return prompt log probabilities, which vLLM
-does. Whether the llm-d gateway, and a split deployment, pass `prompt_logprobs` through is untested.
+does. The llm-d v1.0.0 router passes `prompt_logprobs` through. A split deployment was not tried.
 See [divergence of a precision change](/features/semantic-quality#divergence-of-a-precision-change).
 
-## 4. Read a verdict per load (untested with llm-d)
+**What happened on 7 Dec 2026:** `proof compare --divergence` (step 4) ran this check through both
+routers: mean KL divergence 0.000000 over 2,923 positions of 32 prompts. Both routers send requests
+to the same two pods, so a 0 is what a scheduler change should give. It does not show what a split or
+an engine upgrade does.
+
+## 4. Prove the change (tested on kind with CPU vLLM)
+
+[`infercrane proof compare`](/features/endpoint-proof) measures both stacks side by side, checks
+their answers, and signs a verdict. Give each router its own address:
+
+```bash Prove the new scheduler through llm-d's routers
+kubectl -n llmd port-forward svc/CURRENT-ROUTER-epp 18181:80 &
+kubectl -n llmd port-forward svc/NEW-ROUTER-epp 18182:80 &
+infercrane proof compare --baseline http://127.0.0.1:18181 --candidate http://127.0.0.1:18182 \
+  --model YOUR/MODEL --divergence --key proof.key --out proof.json
+```
+
+- Two routers over the same pods share the pods' capacity and their prefix cache. The proof
+  measures one after the other, so the second run can find prompts the first one cached. That each
+  setup runs on its own pods is your declaration, as the proof's `not_controlled` section says; over
+  shared pods it is false, so read a speed verdict between them as a scheduler check on this load
+  only.
+- `kubectl port-forward` exits when a connection breaks. One AIPerf run of the first attempt failed
+  that way and left the speed window unjudged (`UNKNOWN`). Restart the port-forward in a loop, or
+  measure from inside the cluster.
+
+**What happened on 7 Dec 2026** (two llm-d v1.0.0 routers over the same two vLLM 0.31.0 CPU
+pods: the current one with llm-d's `random-picker`, the new one with the optimized-baseline guide's
+`prefix-cache-affinity-filter` and `token-load-scorer`; 4 paired runs of 40 requests at 4 at once,
+256 input and 64 output tokens, AIPerf 0.12.0): both attempts produced a signed proof document with
+verdict `UNKNOWN`. Answers passed in both (24 items, KL 0). Speed could not be judged:
+
+- in the first attempt, one AIPerf run against the new router failed when its port-forward broke;
+- in the second, all 360 requests succeeded, but the current router's own throughput fell 31.3%
+  between its last two runs, above the 15% the judge allows. The test machine is a laptop CPU shared
+  with other work, and the proof voids such a window by design.
+
+So the run shows that the proof runs end to end through llm-d's routers and refuses a noisy window.
+It does not show whether the optimized-baseline scheduler is faster: that needs GPUs, quiet machines,
+and the scheduler's `peakPrefillThroughput` set for them (its default is calibrated for Qwen3-32B on
+H100s). Each setup on its own pods, and a proof between a split and an aggregated deployment, are
+untested.
+
+## 5. Read a verdict per load (untested with llm-d)
 
 A split that helps long prompts at high load can cost short chat at low load, so measure every load
-you care about. Measure both stacks with [AIPerf](/integrations/aiperf) through their gateways, the
+you care about. Measure both stacks with [AIPerf](/integrations/aiperf) through their routers, the
 current stack before and after the new one, and write the output tokens per second into a
 content-free screen summary. Write its two rules first: how far the current stack's two runs may
 differ, and the smallest gain that counts. Then:
@@ -106,7 +190,9 @@ The verdict says, per load band, whether the new stack wins, loses, or can't be 
 current one. It reads the numbers you give it; it doesn't measure them and isn't signed, so it is a
 screen, not a proof. See [a verdict per load band](/features/optimization#a-verdict-per-load-band).
 
-## 5. Roll out
+**Not run with llm-d:** the test measured one load only (step 4).
+
+## 6. Roll out
 
 Moving traffic is llm-d's job here. InferCrane's guarded rollout and automatic rollback apply only to
 traffic InferCrane routes, so they do not cover a change llm-d rolls out.
@@ -115,11 +201,38 @@ traffic InferCrane routes, so they do not cover a change llm-d rolls out.
 
 | Step | State |
 |---|---|
-| Observing a vLLM server with the agent, metric relay, content-free records | Tested on plain servers, including on Amazon EKS ([record](/testing/aws-real-evidence#eks-customer-install-on-one-a10g-27-nov-2026)). Untested with llm-d's pods |
-| Importing request shapes and capturing a trace | Covered by InferCrane's API tests. Untested with an llm-d gateway log |
-| Divergence between two servers | Covered by InferCrane's tests against test servers. Untested through the llm-d gateway |
+| Observing a vLLM server with the agent, metric relay, content-free records | Tested on plain servers, including on Amazon EKS ([record](/testing/aws-real-evidence#eks-customer-install-on-one-a10g-27-nov-2026)). Tested on one llm-d v1.0.0 vLLM pod (CPU vLLM 0.31.0) in kind, 7 Dec 2026. Untested on GPUs and with prefill/decode pods |
+| Importing request shapes and capturing a trace | Tested in kind, 7 Dec 2026, from client-side records of requests through the llm-d router. Untested from any llm-d log |
+| Divergence between two servers | Tested through two llm-d v1.0.0 routers over the same pods (KL 0, as expected for a scheduler change). Untested between a split and an aggregated deployment |
+| Proof between two llm-d routers | Tested end to end through two llm-d v1.0.0 routers over the same CPU pods, 7 Dec 2026: signed proof, answers PASS, speed `UNKNOWN` (a broken port-forward, then a 31.3% drift of the current router on a shared laptop). No speed verdict on llm-d yet, on any hardware |
 | Band verdict from a screen summary | Covered by InferCrane's tests. Untested on llm-d variants |
+| A prefill/decode split, KV transfer, or any GPU behaviour | Untested: needs GPUs |
 | An InferCrane run that starts the llm-d variant, measures it, and rolls it out | Not built. Runs on an agent's endpoint start plain servers only |
+
+The run's versions, commands, and results are in
+[`docs/testing/evidence/llm-d-v1.0.0-kind-cpu-2026-12-07.json`](https://github.com/infercrane/infercrane/blob/main/docs/testing/evidence/llm-d-v1.0.0-kind-cpu-2026-12-07.json),
+and `tools/llm-d-kind/run.sh` repeats it. A CPU run in kind shows that each step works against
+llm-d's router and pods. It measures nothing a GPU stack would do, and none of its numbers is a
+performance result.
+
+## Running llm-d v1.0.0 on a laptop
+
+llm-d's guides target GPUs; its CPU path (`guides/optimized-baseline/modelserver/cpu/vllm`) is
+community-supported and sized for 64 cores and 64 GiB per pod. What it took to run two CPU vLLM pods
+on an 8-CPU, 14 GiB kind node (Apple silicon, arm64):
+
+- Install the router in standalone mode (`oci://ghcr.io/llm-d/charts/llm-d-router-standalone`, chart
+  v1.0.0): an EPP and an Envoy sidecar, no Gateway API controller.
+- The chart names Envoy's ConfigMap `envoy` in every release. A second release in the same namespace
+  needs `router.proxy.presets.envoy.configMap.name` set to another name.
+- vLLM CPU on an arm64 machine without BF16: `--dtype=float16`. With a 5 GiB limit, Qwen3-0.6B was
+  OOM-killed at start in float32 and in float16.
+- Each pod used about 5.2 GiB of anonymous memory in float16 with `--enforce-eager` and
+  `VLLM_CPU_KVCACHE_SPACE=1` (whole GiB only), and ran with a 7 GiB limit.
+- One pod per Deployment on a small node: use the `Recreate` strategy, or a rolling update leaves the
+  new pod `Pending` for CPU.
+
+Keep llm-d's values on a GPU cluster.
 
 ## Next
 
