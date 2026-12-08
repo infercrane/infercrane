@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/infercrane-logo-dark.svg">
-    <img alt="InferCrane" src="docs/assets/infercrane-logo-light.svg" width="420">
-  </picture>
+  <img alt="InferCrane" src="docs/assets/infercrane-logo-readme.svg" width="400">
 </p>
 
 <p align="center">
