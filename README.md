@@ -49,8 +49,11 @@ make the answers worse?
 - **Less compute for the same model.** Engine settings, the model's own speculation, and FP8
   weights and KV cache, proposed for the bottleneck InferCrane measured on your setup.
 - **Proof, not a benchmark.** Each change runs on its own server beside a copy of your current
-  one, is confirmed again on fresh servers, and has its answers checked. A change that is faster
-  but makes answers worse is refused.
+  one, is confirmed again on fresh servers, and has its answers checked. A precision change also
+  gets a token-level check: both servers read the same text, and the KL divergence of their
+  next-token distributions is measured
+  ([how](https://docs.infercrane.com/features/semantic-quality#divergence-of-a-precision-change)).
+  A change that is faster but makes answers worse is refused.
 - **Safe rollouts.** The new setup takes traffic with your current server as the fallback, and
   traffic switches back automatically if a regression shows up.
 - **Open source.** The control plane, CLI, SDKs and Terraform provider are Apache-2.0, written in
