@@ -368,9 +368,10 @@ func V1Catalog() (*Registry, error) {
 			Ownership: "LMCache owns KV storage, eviction, and transfer; the serving backend owns cache-aware request execution; InferCrane owns the selected immutable topology and qualification evidence.",
 			Capabilities: []Capability{
 				{Name: "configuration_registration", State: CapabilitySupported, Evidence: "go:test/internal/optimizationcapability#TestV1CompilesOnlyQualifiedExactTuples"},
-				{Name: "executable_lifecycle", State: CapabilityUnsupported, Detail: "registered combinations fail closed until an exact runtime and cache-service lifecycle are qualified"},
+				{Name: "exact_tuple_compilation", State: CapabilitySupported, Evidence: "go:test/internal/optimizationcapability#TestLMCacheCompilesOnlyItsExactTuple"},
+				{Name: "executable_lifecycle", State: CapabilityUnknown, Detail: "compiled for one tuple only (vLLM 0.34.0 with the LMCache 0.5.7.post1 its pinned image ships, Qwen/Qwen3-8B, BF16, one L4), where the engine starts LMCache's cache server itself; no GPU run has started it, so start, hit rate, memory pressure, and fallback are unknown; every other combination fails closed"},
 			},
-			Qualification: []Qualification{{State: QualificationRegistered, Environment: "serving-contract"}, {State: QualificationDeferred, Environment: "real-lmcache-gpu", Reason: "cache protocol, process lifecycle, hit-rate, memory pressure, and failure behavior need real runtime evidence"}},
+			Qualification: []Qualification{{State: QualificationRegistered, Environment: "serving-contract"}, {State: QualificationLocal, Environment: "exact-tuple-compile", Evidence: "go:test/internal/optimizationcapability#TestLMCacheCompilesOnlyItsExactTuple"}, {State: QualificationDeferred, Environment: "real-lmcache-gpu", Reason: "the compiled L4 tuple awaits an approved GPU run; cache-server start, hit rate, memory pressure, and failure behavior need real runtime evidence"}},
 		},
 		{
 			Adapter: "dynamo-nixl", Kind: CompositionOrchestrator, ContractVersion: CompositionV1,

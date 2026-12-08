@@ -75,8 +75,12 @@ type Compiled struct {
 	DescriptorID string   `json:"descriptor_id"`
 	State        State    `json:"state"`
 	Arguments    []string `json:"arguments,omitempty"`
-	Evidence     string   `json:"evidence"`
-	Limitations  []string `json:"limitations,omitempty"`
+	// Environment is engine environment the arguments need, for example
+	// LMCache's telemetry switch. Every name is a reviewed engine variable
+	// (support.EngineEnvironment).
+	Environment map[string]string `json:"environment,omitempty"`
+	Evidence    string            `json:"evidence"`
+	Limitations []string          `json:"limitations,omitempty"`
 }
 
 type Registry struct{ descriptors []Descriptor }
@@ -129,7 +133,11 @@ func (r Registry) Compile(request Request) (Compiled, error) {
 	if err != nil {
 		return Compiled{}, fmt.Errorf("compile %s: %w", descriptor.ID, err)
 	}
-	return Compiled{DescriptorID: descriptor.ID, State: descriptor.State, Arguments: arguments, Evidence: descriptor.Evidence, Limitations: append([]string(nil), descriptor.Limitations...)}, nil
+	compiled := Compiled{DescriptorID: descriptor.ID, State: descriptor.State, Arguments: arguments, Evidence: descriptor.Evidence, Limitations: append([]string(nil), descriptor.Limitations...)}
+	if descriptor.Compiler == "vllm-lmcache-mp" {
+		compiled.Environment = LMCacheEnvironment()
+	}
+	return compiled, nil
 }
 
 func compile(descriptor Descriptor, parameters map[string]string) ([]string, error) {
@@ -162,6 +170,11 @@ func compile(descriptor Descriptor, parameters map[string]string) ([]string, err
 			return nil, errors.New("max_num_batched_tokens must be an integer between 256 and 1048576")
 		}
 		return []string{"--max-num-batched-tokens", strconv.Itoa(parsed)}, nil
+	case "vllm-lmcache-mp":
+		if len(parameters) != 0 {
+			return nil, errors.New("LMCache KV offload accepts no parameters: its host tier is fixed for its one tuple")
+		}
+		return []string{LMCacheTransferFlag, LMCacheTransferConfig()}, nil
 	default:
 		return nil, fmt.Errorf("unknown compiler %q", descriptor.Compiler)
 	}

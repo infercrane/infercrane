@@ -171,7 +171,7 @@ func (t technique) changesAnswers() bool {
 
 // techniqueOrder breaks priority ties and lists every technique once.
 var techniqueOrder = []string{
-	TechniqueFP8WeightsKVCache, TechniqueFP8KVCache, TechniqueBatchBudget, TechniqueAITER, TechniquePrefixCache, TechniquePrefixScheduling, TechniqueSpeculativeMTP,
+	TechniqueFP8WeightsKVCache, TechniqueFP8KVCache, TechniqueBatchBudget, TechniqueAITER, TechniquePrefixCache, TechniquePrefixScheduling, TechniqueKVOffload, TechniqueSpeculativeMTP,
 	TechniqueSpeculativeMTPOne, TechniqueSpeculationOff, TechniqueAdaptiveSpeculationOneEngine, TechniqueAdaptiveSpeculation, TechniqueSpeculativeTrainedDraft, TechniqueSpeculativeDraft, TechniqueFP8Weights, TechniqueFP8Checkpoint, TechniqueInt4Weights, TechniqueLargePrefill, TechniqueKVSequenceCap,
 	TechniqueAPIServers, TechniqueStreamInterval, TechniqueCUDAGraphs, TechniqueAsyncScheduling, TechniquePrefixRouting, TechniqueParallelism,
 	TechniqueSpeculationTune, TechniqueRightSizing, TechniqueTunedKernels,
@@ -203,6 +203,9 @@ var techniques = map[string]technique{
 		disables:  map[string][]string{"vllm": {"--no-enable-prefix-caching"}, "sglang": {"--disable-radix-cache"}}},
 	TechniquePrefixScheduling: {id: TechniquePrefixScheduling, label: "Schedule requests that share a prompt together",
 		args: map[string][]runtimeArg{"sglang": {{"--schedule-policy", "lpm"}}}},
+	// Its setup comes from the contract (technique_kv_offload.go), for the one
+	// tuple the capability registry compiles.
+	TechniqueKVOffload: {id: TechniqueKVOffload, label: "Keep evicted prompt prefixes in host memory (LMCache)"},
 	TechniquePrefixRouting: {id: TechniquePrefixRouting, label: "Route requests that share a prompt to the same server",
 		outOfScope: "Routing is set on the endpoint, not on one server, so it is planned as a separate change."},
 	TechniqueFP8Weights: {id: TechniqueFP8Weights, label: "FP8 weights", changesPrecision: true, lowersWeights: true, nativeFP8: true,
@@ -537,11 +540,19 @@ func diagnosisOutcomes(d Diagnosis, facts planContext) []ruleOutcome {
 	}
 	if finding, ok := d.finding(optimizationreadiness.RulePrefixReuse); ok {
 		cause := fmt.Sprintf("Most requests share a system prompt, but only %s of prompt tokens came from the cache (floor %s)", percentWords(finding.Observed*100), percentWords(finding.Threshold*100))
-		add(ruleOutcome{rule: finding.Rule, evidence: findingEvidence(finding), picks: []techniquePick{
+		picks := []techniquePick{
 			{TechniquePrefixCache, 90, cause + ", so prefix caching comes first."},
 			{TechniquePrefixScheduling, 80, cause + ", so running requests that share a prompt together keeps it cached."},
 			{TechniquePrefixRouting, 70, cause + ", so sending requests that share a prompt to the same server keeps it cached."},
-		}})
+		}
+		evidence := findingEvidence(finding)
+		// A full cache evicts the shared prompts before they repeat; host
+		// memory can hold them.
+		if full, fullFound := kvPressureFinding(d); fullFound {
+			picks = append(picks, techniquePick{TechniqueKVOffload, 85, cause + " while the KV cache was full, so keeping evicted prompts in host memory lets them be restored instead of computed again."})
+			evidence = append(evidence, findingEvidence(full)...)
+		}
+		add(ruleOutcome{rule: finding.Rule, evidence: evidence, picks: picks})
 	} else if shared, ok := d.signal(optimizationreadiness.SignalSharedPrefixRatio); ok && shared >= sharedPrefixRatio && d.PrimaryBottleneck == optimizationreadiness.BottleneckPrefill {
 		threshold := sharedPrefixRatio
 		add(ruleOutcome{rule: RuleSharedPrefix, evidence: []ReasonEvidence{{Signal: optimizationreadiness.SignalSharedPrefixRatio, Observed: shared, Comparison: ">=", Threshold: &threshold, Unit: "ratio"}}, picks: []techniquePick{
@@ -1018,4 +1029,13 @@ func sequenceCap(running float64) (int, bool) {
 		limit = sequenceCapStep
 	}
 	return limit, float64(limit) < running
+}
+
+// kvPressureFinding is the readiness finding that the KV cache was full:
+// running requests evicted, else the cache nearly full while requests waited.
+func kvPressureFinding(d Diagnosis) (DiagnosisFinding, bool) {
+	if finding, ok := d.finding(optimizationreadiness.RuleKVPreemption); ok {
+		return finding, true
+	}
+	return d.finding(optimizationreadiness.RuleKVSaturation)
 }

@@ -9,13 +9,16 @@ import (
 
 // validateCandidateEngineArgs checks a submitted proposal's setups the way a
 // deployment is checked: a built-in runtime's extra arguments must be in its
-// reviewed set, and a few flags are refused in any image's arguments.
+// reviewed set (plus LMCache's connector on its one tuple), and a few flags
+// are refused in any image's arguments.
 func validateCandidateEngineArgs(candidates []optimizer.Candidate) error {
 	for _, candidate := range candidates {
-		runtime := candidate.Deployment.Runtime
+		deployment := candidate.Deployment
+		runtime := deployment.Runtime
 		var err error
 		if runtime.Workload.Empty() {
-			err = optimizationcapability.ValidateEngineArgs(runtime.Engine, runtime.Args)
+			tuple := optimizationcapability.Tuple{Runtime: runtime.Engine, RuntimeVersion: runtime.Version, Model: deployment.Model.ID, Accelerator: deployment.Resources.GPU, GPUCount: deployment.Resources.GPUCount}
+			err = optimizationcapability.ValidateEngineArgsFor(tuple, runtime.Args, runtime.Env)
 		} else if err = optimizationcapability.RefuseUnsafeEngineArgs(runtime.Args); err == nil {
 			err = optimizationcapability.RefuseUnsafeEngineArgs(runtime.Workload.Command)
 		}

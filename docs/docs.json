@@ -169,6 +169,7 @@
               "features/kernel-tuning",
               "features/adaptive-speculation",
               "features/trained-drafts",
+              "features/kv-offload",
               "features/results-store",
             "features/proof-report",
               "features/endpoint-proof",

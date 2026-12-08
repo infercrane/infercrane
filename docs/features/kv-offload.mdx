@@ -1,0 +1,106 @@
+---
+title: KV offload with LMCache
+description: Keep prompt prefixes the GPU's KV cache evicts in host memory and restore them instead of computing them again, for one exact tuple.
+---
+
+# KV offload with LMCache
+
+When many requests repeat a long prompt prefix and the GPU's KV cache is full, vLLM's prefix cache
+evicts a prefix before it repeats and computes it again. LMCache keeps evicted prefixes in host
+memory and copies them back to the GPU instead.
+
+InferCrane proposes and runs this as the `lmcache-kv-offload` technique for **one exact tuple**:
+
+| Part | Value |
+|---|---|
+| Engine | vLLM 0.34.0 on its pinned linux/amd64 image |
+| LMCache | 0.5.7.post1, as that image already ships it (no other image) |
+| Model | `Qwen/Qwen3-8B`, BF16 |
+| GPU | one NVIDIA L4 |
+
+Every other engine release, model, precision, GPU, and GPU count is refused.
+
+<Warning>
+**Not measured.** The setup is compiled and checked by tests. No GPU run has started it, so
+InferCrane makes no speed claim for it. A proof run measures it against your starting setup like any
+other change.
+</Warning>
+
+## When it is proposed
+
+The diagnosis rule for poorly reused shared prompts (`prefix.low_reuse`) chooses it when the KV
+cache was also full (`kv_cache.saturation` or `kv_cache.preemption`). The technique then offers its
+setup only when all of these hold for the starting setup:
+
+- it runs the tuple above, on one GPU;
+- at least 50% of requests repeat a prefix (`shared_prefix_request_ratio`);
+- the prefix cache served at most 25% of prompt tokens (`runtime_prefix_cache_hit_rate`, a
+  manifest requirement: a hit rate nobody read is refused);
+- the KV cache was at least 90% full while requests waited, or the engine evicted at least 0.01
+  running requests per completed request;
+- prefix caching is on, no KV connector is set, and no engine environment is set;
+- its flags stay inside the tuple: no `--quantization`, no FP8 KV cache, no speculation, no other
+  offload (`--kv-offloading-*`, `--cpu-offload-gb`, `--swap-space`), and no parallelism above one.
+
+Otherwise the plan records why it offered nothing.
+
+## What the setup runs
+
+The technique adds one flag to the starting setup and one engine variable:
+
+```text
+--kv-transfer-config {"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{...}}
+LMCACHE_TRACK_USAGE=false
+```
+
+- **Connector.** vLLM 0.34.0's in-process `LMCacheConnectorV1` imports an adapter that LMCache
+  0.5.7.post1 moved, so it cannot start on the pinned image. The setup uses LMCache's
+  multi-process connector, whose imports resolve there.
+- **Cache server.** The connector starts LMCache's cache server itself
+  (`lmcache.mp.autostart`) on `127.0.0.1`, request port 6555 and HTTP port 6556, with
+  `--l1-size-gb 8 --no-l1-use-lazy --eviction-policy LRU`. The engine does not finish starting until
+  the server answers, for up to 180 seconds.
+- **Host memory.** The server pins 8 GiB of host memory at start, about 58,000 tokens of Qwen3-8B's
+  BF16 KV cache (144 KiB a token). The host needs about 32 GiB of RAM. The deployment does not
+  record host memory, so InferCrane cannot check it before the run.
+- **Telemetry.** LMCache sends anonymous usage records to its maintainers unless
+  `LMCACHE_TRACK_USAGE=false`. Every setup sets it, and the server inherits the engine's
+  environment.
+
+`vllm serve --kv-offloading-backend lmcache` picks the same connector but cannot pass the
+auto-start keys, so it would wait for a server nobody started. The technique does not use it.
+
+## Failure and fallback
+
+| What happens | Effect |
+|---|---|
+| The cache server does not answer within 180 seconds of start | The engine stops; the deployment fails and the starting setup keeps serving |
+| The cache server stops answering while serving | The connector checks it every 10 seconds and skips it while it is down; the engine computes evicted prefixes again, as vLLM does without LMCache |
+| The host lacks the memory to pin 8 GiB | The server fails at start, not under load |
+
+## What a result must carry
+
+A proof of this setup carries, besides the paired measurement against the starting setup, vLLM's own
+counts of prompt tokens looked up in and restored from LMCache
+(`vllm:external_prefix_cache_queries_total`, `vllm:external_prefix_cache_hits_total`) from every measured run.
+Without them a change cannot be put down to restored prefixes.
+
+The setup schedules the same computation on the same weights, so it keeps the short answer check
+rather than a task score.
+
+## Who may set it
+
+- **Plans and proofs** emit it through the [technique contract](/features/technique-contract).
+- **Deployments** may set `--kv-transfer-config` only to the exact compiled value, on the exact
+  tuple, with `LMCACHE_TRACK_USAGE=false` and no flag that leaves the tuple. Anywhere else the flag
+  stays outside the reviewed engine arguments.
+- **Agent-run endpoints** refuse it: the agent starts plain servers only.
+
+## Status
+
+| Check | State |
+|---|---|
+| Exact-tuple compile and refusal of every other tuple | Local tests (`TestLMCacheCompilesOnlyItsExactTuple`) |
+| Proposal rules and the setup the plan measures | Local tests (`TestAPlanWithLowReuseAndAFullCacheMeasuresKVOffload`) |
+| Cache-server start, hit rate, memory pressure, and fallback on an L4 | Not run; awaits an approved GPU run |
+| Throughput or first-token effect | Unknown |

@@ -252,7 +252,7 @@ proposal warns which setups it left out.
 | Requests waiting in line (`queue.engine_wait` or a queueing bottleneck). Not when the engine's waiting gauge shows nobody waiting: see [plan for the present load](#plan-for-the-present-load) | Larger batches | under 70 GB of GPU memory, and on A100: `--max-num-seqs 512 --max-num-batched-tokens 8192`; 70 GB or more: `--max-num-seqs 2048 --max-num-batched-tokens 16384`. `--max-num-seqs` never above the cache blocks the engine reports per server, rounded down to a multiple of 8; when that is not above the setup's own limit, no larger batch is planned |
 | GPU idle while requests wait (`gpu.host_bound`) | More API server processes, then streaming tokens in small groups, then CUDA graphs sized to your batches | `--api-server-count 2`; `--stream-interval 2`; CUDA graphs as in the trace rows below |
 | Long prompts (`prefill.long_input`, or a first-token bottleneck with prompts of 1,024 tokens or more) | Bigger prompt chunks | `--max-num-batched-tokens 16384` (`--chunked-prefill-size 16384`) |
-| Shared system prompts reused poorly (`prefix.low_reuse`) | Prefix caching if the starting setup turned it off; prefix-aware scheduling | removes `--no-enable-prefix-caching` (`--disable-radix-cache`); SGLang only: `--schedule-policy lpm` |
+| Shared system prompts reused poorly (`prefix.low_reuse`) | Prefix caching if the starting setup turned it off; prefix-aware scheduling; with a full KV cache (`kv_cache.saturation` or `kv_cache.preemption`), [KV offload with LMCache](/features/kv-offload) on its one tuple (vLLM 0.34.0, `Qwen/Qwen3-8B`, one L4) | removes `--no-enable-prefix-caching` (`--disable-radix-cache`); SGLang only: `--schedule-policy lpm`; LMCache: `--kv-transfer-config` with its multi-process connector and `LMCACHE_TRACK_USAGE=false` |
 | Tensor cores busy (`gpu.compute_bound`) | FP8 weights | `--quantization fp8` |
 | Few requests running per server (`decode.low_concurrency`) | Speculation with the model's own prediction head, then FP8 weights; an FP8 KV cache when the running requests' cache is 10% or more of the bytes a step reads with FP8 weights ([model's memory](#precision-and-cache-room) needed), and then both together first | `--speculative-config {"method":"mtp","num_speculative_tokens":3}` (NEXTN with two steps and three draft tokens); `--quantization fp8` |
 | Memory busy, tensor cores idle (`gpu.memory_bandwidth_bound`) | FP8 weights; FP8 KV cache on contexts of 7,000 tokens or more | as above |
@@ -2153,7 +2153,8 @@ workers. This prevents two controllers from scaling the same serving graph.
 It does not infer that a model fits an accelerator. Without an endpoint diagnosis it does not
 propose quantization or speculative decoding on a built-in runtime. With one, it adds those changes
 only as unmeasured setups chosen by the
-[diagnosis rules](#choose-setups-from-the-endpoint-diagnosis). It never enables LMCache,
+[diagnosis rules](#choose-setups-from-the-endpoint-diagnosis). It enables LMCache only as
+[KV offload](/features/kv-offload) on its one compiled tuple, chosen by those rules. It never enables
 disaggregated serving, FlashInfer, or TensorRT-LLM. Those mechanisms are version- and
 workload-specific and require their own compatibility and qualification evidence.
 Simulated candidates are excluded by default. A provider and runtime that are not yet qualified on a
@@ -2176,7 +2177,7 @@ InferCrane will reuse upstream execution and optimization work behind replaceabl
 | AISimulate | GPU-free simulation and recommendation source | Not integrated; adoption requires a stable package, schema, support, parity, and rollback contract |
 | LLM Compressor / ModelOpt | Produce immutable quantized artifacts | Replaceable external-builder plans and provenance are local-qualified; transformation and GPU compatibility remain external qualification |
 | vLLM Speculators | Model-specific EAGLE, MTP, DFlash, and related speculative candidates | Replaceable artifact plans and exact verifier provenance are local-qualified; acceptance rate and output correctness require real measurement |
-| LMCache | KV reuse and offload for qualified repeated-prefix workloads | Registered cache composition and exact capability boundary; executable lifecycle remains fail-closed |
+| LMCache | KV reuse and offload for qualified repeated-prefix workloads | [KV offload](/features/kv-offload) compiles for one tuple (vLLM 0.34.0 with its image's LMCache 0.5.7.post1, `Qwen/Qwen3-8B`, BF16, one L4), checked by local tests; its lifecycle on a GPU is unknown until a GPU run. Every other tuple fails closed |
 | Dynamo / NIXL | KV-aware routing and prefill/decode serving graph | Experimental Kubernetes adapter; real GPU/NIXL evidence required |
 | TensorRT-LLM | Narrow optimized runtime for supported model/GPU tuples | Upstream removed the engine backend; engine provenance remains only for engines built by an earlier release. Runtime execution remains unsupported until an exact tuple is qualified |
 | llm-d / AIBrix | Kubernetes routing, scheduling, and heterogeneous fleet patterns | Registered single-owner composition boundaries; no executable lifecycle support claim |

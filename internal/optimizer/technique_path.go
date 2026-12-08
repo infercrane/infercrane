@@ -40,7 +40,7 @@ type CandidateTechnique struct {
 // builtinTechniques are the contract techniques InferCrane ships, by
 // manifest ID: the ones a proposal can name.
 func builtinTechniques() []contract.Technique {
-	return []contract.Technique{kerneltuning.Technique{}, speculator.Technique{}, AdaptiveSpeculation{}, AdaptiveSpeculationOneEngine{}}
+	return []contract.Technique{kerneltuning.Technique{}, speculator.Technique{}, AdaptiveSpeculation{}, AdaptiveSpeculationOneEngine{}, KVOffload{}}
 }
 
 // TechniqueManifest returns a built-in technique's manifest by its manifest
@@ -67,7 +67,7 @@ func validateCandidateTechnique(technique CandidateTechnique) error {
 }
 
 // contractTechniques are the techniques whose setups come from the contract.
-var contractTechniques = map[string]bool{TechniqueSpeculativeTrainedDraft: true, TechniqueTunedKernels: true, TechniqueAdaptiveSpeculationOneEngine: true}
+var contractTechniques = map[string]bool{TechniqueSpeculativeTrainedDraft: true, TechniqueTunedKernels: true, TechniqueAdaptiveSpeculationOneEngine: true, TechniqueKVOffload: true}
 
 // techniqueAliases are earlier names of contract techniques, kept so stored
 // proposals that name them still validate.
@@ -102,6 +102,7 @@ var techniqueEvidence = map[string]string{
 	"swap-timings":                        "the speculation switch's swap timings for every change of band",
 	EvidenceStateByDraftReceipt:           "the engine's own check of the patched image's receipt, reported on its metrics in every measured run",
 	EvidenceReservationMix:                "the engine's gauges showing requests reserving three draft tokens and fewer running together",
+	EvidenceExternalPrefixHits:            "the engine's counts of prompt tokens looked up in and restored from LMCache's host memory (" + ExternalPrefixQueriesCounter + ", " + ExternalPrefixHitsCounter + ") in every measured run",
 }
 
 func evidenceSentence(name string) string {
@@ -114,9 +115,10 @@ func evidenceSentence(name string) string {
 // proposalRegistry holds the contract techniques a request's own inputs feed:
 // trained drafts from speculative_drafts, and the tuned set kernel_configs
 // carries, on the starting setup's GPU; and speculation that changes with
-// load in one engine, which offers a setup only when its image is available.
+// load in one engine, which offers a setup only when its image is available;
+// and LMCache KV offload on its one compiled tuple.
 func proposalRegistry(request Request, control Candidate) (*contract.Registry, error) {
-	list := []contract.Technique{speculator.Technique{Drafts: request.SpeculativeDrafts}, AdaptiveSpeculationOneEngine{}}
+	list := []contract.Technique{speculator.Technique{Drafts: request.SpeculativeDrafts}, AdaptiveSpeculationOneEngine{}, KVOffload{}}
 	if request.KernelConfigs != nil {
 		list = append(list, kerneltuning.Technique{Sets: requestSets{request.KernelConfigs}, Accelerators: []string{control.Deployment.Resources.GPU}})
 	}
