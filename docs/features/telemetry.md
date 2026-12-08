@@ -67,6 +67,7 @@ curl -fsS "$INFERCRANE_API_URL/api/v1/deployments/coder-production/traffic-obser
     "source":"opentelemetry",
     "observations":[{
       "source_request_id":"trace-1/span-1",
+      "operation":"chat",
       "started_at":"2026-09-20T10:00:00Z",
       "latency_ms":184,
       "input_tokens":512,
@@ -76,7 +77,8 @@ curl -fsS "$INFERCRANE_API_URL/api/v1/deployments/coder-production/traffic-obser
   }'
 ```
 
-The endpoint accepts at most 1,000 observations per batch and rejects unknown fields, including
+Each observation needs `operation`, the GenAI operation name such as `chat` or `completions`. The
+endpoint accepts at most 1,000 observations per batch and rejects unknown fields, including
 prompt or response content. `source_request_id` is deterministically scoped to the tenant,
 deployment, and source, so retrying an import updates the same request record.
 

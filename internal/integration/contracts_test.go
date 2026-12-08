@@ -184,6 +184,68 @@ func TestV1CatalogPublishesReplaceableOptimizationBoundariesWithoutExecutionClai
 	}
 }
 
+// The AIBrix kind run qualifies the observe-only path on CPU and nothing
+// else: the real-cluster qualification stays deferred, no AIBrix mutation is
+// supported, and the local entry names a record that exists and says so.
+func TestAIBrixLocalQualificationIsObserveOnlyAndCitesItsRecord(t *testing.T) {
+	t.Parallel()
+	registry, err := V1Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aibrix *CompositionProfile
+	for _, profile := range registry.Snapshot().Compositions {
+		if profile.Adapter == "aibrix" {
+			aibrix = &profile
+		}
+	}
+	if aibrix == nil {
+		t.Fatal("catalog has no aibrix composition")
+	}
+	states := map[string]Qualification{}
+	for _, qualification := range aibrix.Qualification {
+		states[qualification.Environment] = qualification
+	}
+	if states["real-aibrix-kubernetes"].State != QualificationDeferred {
+		t.Fatalf("real AIBrix cluster qualification must stay deferred: %+v", aibrix.Qualification)
+	}
+	local := states["kind-cpu-vllm-observe-only"]
+	if local.State != QualificationLocal || !strings.HasPrefix(local.Evidence, "docs:docs/testing/evidence/") {
+		t.Fatalf("local AIBrix qualification: %+v", local)
+	}
+	for _, qualification := range aibrix.Qualification {
+		if qualification.State == QualificationReal {
+			t.Fatalf("a CPU kind run is not a real qualification: %+v", qualification)
+		}
+	}
+	for _, capability := range aibrix.Capabilities {
+		if capability.Name == "mutation_ownership" && capability.State != CapabilityUnsupported {
+			t.Fatalf("AIBrix mutation ownership must stay unsupported: %+v", capability)
+		}
+	}
+	body, err := os.ReadFile(filepath.Join("..", "..", strings.TrimPrefix(local.Evidence, "docs:")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		Schema string `json:"schema"`
+		Scope  struct {
+			GPU          bool   `json:"gpu"`
+			WritesAIBrix bool   `json:"writes_aibrix_resources"`
+			Qualifies    string `json:"qualifies"`
+		} `json:"scope"`
+		Versions struct {
+			AIBrix string `json:"aibrix"`
+		} `json:"versions"`
+	}
+	if err = json.Unmarshal(body, &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Schema != "infercrane.integration-qualification/v1" || record.Versions.AIBrix != "v0.8.0" || record.Scope.GPU || record.Scope.WritesAIBrix || record.Scope.Qualifies != "observe-only" {
+		t.Fatalf("evidence record does not match the local entry: %+v", record)
+	}
+}
+
 func TestSupportedCapabilityRequiresEvidence(t *testing.T) {
 	profile := ProviderProfile{Adapter: "provider", Cloud: "cloud", ContractVersion: ProviderContractV1, AdapterVersion: "1", Modes: []ComputeMode{ElasticMode}, Capabilities: []Capability{{Name: "adoption", State: CapabilitySupported}}}
 	if err := profile.Validate(); err == nil || !strings.Contains(err.Error(), "without evidence") {
