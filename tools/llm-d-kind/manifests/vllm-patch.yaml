@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+spec:
+  replicas: 1
+  # One pod per Deployment and 8 CPUs in the kind node: a rolling update cannot
+  # place the new pod beside the old one.
+  strategy:
+    type: Recreate
+    rollingUpdate: null
+  template:
+    spec:
+      containers:
+        - name: modelserver
+          args:
+            - "/models/Qwen3-0.6B"
+            - "--served-model-name=Qwen/Qwen3-0.6B"
+            - "--dtype=float16"
+            - "--max-model-len=2048"
+            - "--disable-access-log-for-endpoints=/health,/metrics,/v1/models"
+            - "--disable-hybrid-kv-cache-manager"
+            - "--shutdown-timeout=45"
+            - "--enforce-eager"
+          env:
+            - name: VLLM_CPU_KVCACHE_SPACE
+              value: "1"
+            - name: VLLM_CPU_OMP_THREADS_BIND
+              value: "@@CORES@@"
+            - name: HF_HUB_OFFLINE
+              value: "1"
+          resources:
+            requests:
+              cpu: "3"
+              memory: 3Gi
+            limits:
+              cpu: "3"
+              memory: 7Gi
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: true
+      volumes:
+        - name: models
+          hostPath:
+            path: /models
+            type: Directory

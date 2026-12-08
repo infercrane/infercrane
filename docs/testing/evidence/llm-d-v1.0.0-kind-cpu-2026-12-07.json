@@ -1,0 +1,117 @@
+{
+  "schema": "infercrane.integration-qualification/v1",
+  "date": "2026-12-07",
+  "what": "The steps of docs/integrations/llm-d.mdx run against a real llm-d v1.0.0 install (optimized-baseline guide, standalone router) in a local kind cluster with CPU vLLM. A path check of InferCrane's observe-only features on top of llm-d; it measures nothing a GPU stack would do.",
+  "reproduce": "tools/llm-d-kind/run.sh up, observe, proof, down",
+  "scope": {
+    "qualifies": "observe-only",
+    "gpu": false,
+    "writes_llm_d_resources": false,
+    "not_covered": [
+      "any GPU behaviour or performance",
+      "prefill/decode disaggregation, KV transfer, the llm-d inference scheduler on GPUs",
+      "a Gateway API gateway in front of llm-d (the run used the standalone router: EPP plus an Envoy sidecar)",
+      "the agent pointed at the router instead of one vLLM pod",
+      "traffic shapes from any llm-d log (the run used client-side AIPerf records)",
+      "a speed verdict between two llm-d setups (both proof windows were void; see step 4)",
+      "two setups on their own pods: both routers picked among the same two pods",
+      "a band verdict from llm-d numbers"
+    ]
+  },
+  "versions": {
+    "llm_d": "v1.0.0 (tag commit 378b42d18dabe0b9c4ced4e6f3670d93b52db08e), guides/optimized-baseline",
+    "router_chart": "oci://ghcr.io/llm-d/charts/llm-d-router-standalone v1.0.0",
+    "endpoint_picker": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.0.0@sha256:024188e998f516879f68532016ca24fabca00afbdcc2af9a61b17634e197df2c",
+    "envoy": "envoyproxy/envoy:distroless-v1.33.2@sha256:85500e28ed088ec39ff0adc1be3d358a8ad062926aaa62c36b28bde00919e4e8",
+    "gateway_api_inference_extension_crds": "v1.6.2 (v1-manifests.yaml)",
+    "engine": "vLLM 0.31.0, vllm/vllm-openai-cpu:v0.31.0@sha256:495c84fe30f3572b83a78100a1e8ba423dbb77fc532ecefebe114e6b77327bd9 (the image llm-d's CPU overlay pins), linux/arm64",
+    "model": "Qwen/Qwen3-0.6B at c1899de289a04d12100db370d81485cdf75e47ca, float16, --enforce-eager, --max-model-len 2048, served from a local copy",
+    "kind": "v0.32.0",
+    "kubernetes": "kindest/node:v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5",
+    "infercrane": "2.4.0 built from tag v2.4.0 (1151a57b) for linux/arm64 into a 48 MB local image (control plane and agent); the CLI on the Mac built from the same commit. The 3.8 GB release image could not be copied into kind on the loaded machine",
+    "aiperf": "0.12.0"
+  },
+  "machine": "MacBook Pro (Apple M1 Pro, arm64), Docker Desktop VM with 8 CPUs and 13.7 GiB, shared with other work; one kind node",
+  "setup": {
+    "engines": "two Deployments from llm-d's CPU vLLM overlay for the optimized-baseline guide (kustomize nameSuffix -a and -b), one pod each, 3 CPUs each (OpenMP bound to cores 0-2 and 3-5), 7 GiB memory limit, VLLM_CPU_KVCACHE_SPACE=1, Recreate strategy; both carry llm-d.ai/guide=optimized-baseline",
+    "routers": "two llm-d-router-standalone releases in namespace llmd whose InferencePools select the same pods (llm-d.ai/guide=optimized-baseline): random (EndpointPickerConfig with only random-picker) as the current stack, optimized-baseline (prefix-cache-affinity-filter and token-load-scorer, the guide's config, defaults unchanged) as the new one. The second release sets router.proxy.presets.envoy.configMap.name=envoy-random",
+    "observed_service": "a plain Service vllm-a selecting the -a pod (not an llm-d resource)",
+    "control_plane": "InferCrane control plane and PostgreSQL in namespace infercrane-system, TLS with a test certificate; the agent in namespace models"
+  },
+  "steps": [
+    {
+      "step": "1. observe one vLLM pod",
+      "result": "tested",
+      "observed": "agent 2.4.0 found vllm 0.31.0 at http://vllm-a.llmd.svc:8000 serving Qwen/Qwen3-0.6B, registered it observe-only as endpoint current-stack (binding primary, ownership observe-only), metrics_available true, health healthy. The endpoint's optimization readiness was profile-ready with engine signals available",
+      "readiness_signals_available": {
+        "runtime_internal_tpot_ms": 292.4,
+        "runtime_ttft_p95_ms": 4662.5,
+        "runtime_queue_time_p95_ms": 285,
+        "runtime_kv_cache_block_tokens": 128,
+        "runtime_kv_cache_blocks_per_replica": 73,
+        "runtime_preemptions_per_completed_request": 0,
+        "runtime_prefix_cache_hit_rate": 0.503
+      },
+      "router_paths": {"/v1/models": 200, "/health": 200, "/version": 200, "/metrics": 200},
+      "router_note": "the router passes each path to a pod its scheduler picks; the agent was not pointed at the router"
+    },
+    {
+      "step": "2. traffic shape",
+      "result": "tested",
+      "observed": "40 streamed chat requests through the current router (AIPerf 0.12.0, 264 input and 64 output tokens). Their per-request records gave 40 observations (source custom, operation chat). POST /api/v1/endpoints/current-stack/traffic-observations answered 201 with content_recorded false; infercrane migrate capture current-stack --window 1h captured 40 requests, fingerprint sha256:2d199f2cb1df477485c39ddd4184a5290cd81dfa8e4213fd183445d92e5804b3. With binding primary in the import, --binding primary captured 40, fingerprint sha256:ac5b9f51d20504366aa0035fc0b53ef6bc3f946c885b81cd2f7389b24ab45cc0",
+      "findings": [
+        "a per-binding capture counts only observations imported with that binding: before the binding import it captured 0",
+        "the router chart sends Envoy's access log to /dev/null; the endpoint picker's log at --v=2 has x-request-id and model names, no token counts or latency"
+      ]
+    },
+    {
+      "step": "3. divergence",
+      "result": "tested",
+      "observed": "through both routers, inside proof compare --divergence: answer mean KL 0.000000 over 2923 positions of 32 prompts, in both proof attempts",
+      "why_zero_is_expected": "both routers send requests to the same two pods; a scheduler change does not change the model",
+      "prompt_logprobs_through_router": "passed through"
+    },
+    {
+      "step": "4. proof compare between the two routers",
+      "result": "tested end to end; speed not judged",
+      "command": "infercrane proof compare --baseline http://127.0.0.1:18181 --candidate http://127.0.0.1:18182 --model Qwen/Qwen3-0.6B --requests 40 --concurrency 4 --input-tokens 256 --output-tokens 64 --divergence --aiperf aiperf --key proof.key --out proof.json (port-forwards of svc/random-epp and svc/optimized-baseline-epp)",
+      "attempts": [
+        {
+          "started_at": "2026-12-07T09:51:43Z",
+          "verdict": "UNKNOWN",
+          "report_digest": "sha256:455d53c40adbef54f1049422ffab73b882ff9f5702fd567a65e96765b16edfea",
+          "answers": "PASS, infercrane-default v1, 24 items",
+          "speed": "not judged: one AIPerf run against the new router failed; its kubectl port-forward had exited"
+        },
+        {
+          "started_at": "2026-12-07T10:25:46Z",
+          "verdict": "UNKNOWN",
+          "report_digest": "sha256:b0724571188f0d23c7c906271fa4c242accedf7b47684752f6e9382d5a2f6d46",
+          "answers": "PASS, infercrane-default v1, 24 items",
+          "speed": "not judged: control output throughput drifted 31.3% between adjacent runs, above the 15% limit",
+          "runs_output_tokens_per_second": [
+            {"arm": "control", "value": 14.18}, {"arm": "candidate", "value": 15.46},
+            {"arm": "control", "value": 14.97}, {"arm": "candidate", "value": 15.25},
+            {"arm": "control", "value": 14.59}, {"arm": "candidate", "value": 14.30},
+            {"arm": "control", "value": 15.70}, {"arm": "candidate", "value": 16.65},
+            {"arm": "control", "value": 10.78}
+          ],
+          "failed_requests": 0
+        }
+      ],
+      "signing_key": "sha256:420ec9e3cb2d8ae3 (self-signed test key); infercrane proof verify verified both documents"
+    },
+    {
+      "step": "5. band verdict",
+      "result": "untested with llm-d",
+      "reason": "one load only, and no judged speed window"
+    }
+  ],
+  "cpu_and_laptop_notes": [
+    "vLLM 0.31.0 CPU on arm64 without BF16: Qwen3-0.6B was OOM-killed at a 5 GiB limit in float32 and in float16; in float16 with --enforce-eager each pod held about 5.2 GiB of anonymous memory and ran with a 7 GiB limit",
+    "two pods of 3 CPUs each fill an 8-CPU node with the routers and the control plane: a rolling update leaves the new pod Pending, so the pods use the Recreate strategy, and the agent's CPU request was lowered to 50m",
+    "kind load (docker save) and containerd's parallel layer pulls stalled for hours on the loaded machine; ctr images pull --local --max-concurrent-downloads 1 in the node worked",
+    "on macOS, Go ignores SSL_CERT_FILE, so the CLI reached the test control plane from a pod in the cluster"
+  ],
+  "not_a_performance_result": "No number here describes the speed of llm-d, of its scheduler, or of any GPU. The engines ran on a shared laptop CPU, both routers shared the same two pods, and the proof voided its speed window."
+}

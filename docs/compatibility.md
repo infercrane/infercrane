@@ -21,8 +21,9 @@ elastic/serverless, AWS EC2 elastic, GCP Compute elastic, and Kubernetes elastic
 OpenRouter is a governed external target profile. Local conformance and real-provider qualification
 are separate fields. AWS ASG/EKS/SageMaker/Bedrock, GCP MIG/GKE/Vertex, and CoreWeave CKS have
 independent registered boundaries but remain non-executable and deferred. The optional Dynamo DGD
-adapter is locally API-qualified but not real-GPU qualified; llm-d and unregistered external
-adapters remain unqualified.
+adapter is locally API-qualified but not real-GPU qualified. llm-d has no adapter; its observe-only
+path is locally qualified by a CPU run in kind ([llm-d](/integrations/llm-d)) and its real-cluster
+qualification is deferred. Unregistered external adapters remain unqualified.
 
 ## Check one exact serving combination
 

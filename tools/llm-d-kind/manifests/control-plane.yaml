@@ -1,0 +1,92 @@
+# A minimal InferCrane control plane for the agent to dial: PostgreSQL and
+# `infercrane serve` over TLS, no provider. Cut down from
+# tools/eks-agent-run/manifests/hosted.yaml. Test values only; nothing persists.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: infercrane-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - {name: POSTGRES_DB, value: infercrane}
+            - {name: POSTGRES_USER, value: infercrane}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: control-plane, key: postgres-password}}
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: ["pg_isready", "-U", "infercrane"]}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: infercrane-system}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: infercrane, namespace: infercrane-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: infercrane}}
+  template:
+    metadata: {labels: {app: infercrane}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: infercrane
+          image: @@IMAGE@@
+          imagePullPolicy: IfNotPresent
+          command: ["infercrane", "serve"]
+          ports: [{name: https, containerPort: 8443}]
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: control-plane, key: postgres-password}}
+            - name: INFERCRANE_DATABASE_URL
+              value: "postgres://infercrane:$(POSTGRES_PASSWORD)@postgres:5432/infercrane?sslmode=disable"
+            - name: INFERCRANE_API_KEY
+              valueFrom: {secretKeyRef: {name: control-plane, key: api-key}}
+            - {name: INFERCRANE_URL, value: "https://infercrane.infercrane-system.svc:8443"}
+            - {name: INFERCRANE_HOST, value: "0.0.0.0"}
+            - {name: INFERCRANE_PORT, value: "8443"}
+            - {name: INFERCRANE_TLS_CERT_FILE, value: /tls/tls.crt}
+            - {name: INFERCRANE_TLS_KEY_FILE, value: /tls/tls.key}
+          readinessProbe:
+            httpGet: {path: /readyz, port: https, scheme: HTTPS}
+            periodSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {memory: 2Gi}
+          volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
+      volumes:
+        - name: tls
+          secret: {secretName: control-plane-tls}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: infercrane, namespace: infercrane-system}
+spec:
+  selector: {app: infercrane}
+  ports: [{name: https, port: 8443, targetPort: https}]
