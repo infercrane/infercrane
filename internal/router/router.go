@@ -38,9 +38,20 @@ type Backend interface {
 
 type VLLM struct {
 	Binary, APIKey string
-	mu             sync.Mutex
-	processes      map[string]*process
+	// ReadinessTimeout bounds how long Start waits for a new router to serve.
+	// Zero means defaultReadinessTimeout.
+	ReadinessTimeout time.Duration
+	mu               sync.Mutex
+	processes        map[string]*process
 }
+
+const (
+	defaultReadinessTimeout = 10 * time.Second
+	// readinessRequestTimeout bounds one readiness request. A model list is
+	// answered by the engine's API server without a generation slot, so this
+	// can stay short while every running request still streams.
+	readinessRequestTimeout = 2 * time.Second
+)
 
 type process struct {
 	cmd  *exec.Cmd
@@ -95,18 +106,26 @@ func (v *VLLM) Start(ctx context.Context, s Spec) (string, error) {
 	v.processes[processID] = running
 	v.mu.Unlock()
 	endpoint := fmt.Sprintf("http://%s:%d", s.Host, s.Port)
-	client := http.Client{Timeout: 500 * time.Millisecond}
+	workerAPIKey := s.WorkerAPIKey
+	if workerAPIKey == "" {
+		workerAPIKey = v.APIKey
+	}
+	timeout := v.ReadinessTimeout
+	if timeout <= 0 {
+		timeout = defaultReadinessTimeout
+	}
+	readyCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	client := http.Client{Timeout: readinessRequestTimeout}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	timer := time.NewTimer(10 * time.Second)
-	defer timer.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-readyCtx.Done():
 			_ = v.Stop(processID)
-			return "", ctx.Err()
-		case <-timer.C:
-			_ = v.Stop(processID)
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
 			return "", fmt.Errorf("%w: readiness timeout", ErrUnavailable)
 		case <-ticker.C:
 			select {
@@ -119,26 +138,56 @@ func (v *VLLM) Start(ctx context.Context, s Spec) (string, error) {
 				return "", fmt.Errorf("%w: exited during startup: %s", ErrUnavailable, stderr.String())
 			default:
 			}
-			payload, _ := json.Marshal(map[string]any{"model": s.Model, "messages": []map[string]string{{"role": "user", "content": "ready"}}, "max_tokens": 1})
-			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/chat/completions", bytes.NewReader(payload))
-			req.Header.Set("Content-Type", "application/json")
-			workerAPIKey := s.WorkerAPIKey
-			if workerAPIKey == "" {
-				workerAPIKey = v.APIKey
-			}
-			if workerAPIKey != "" {
-				req.Header.Set("Authorization", "Bearer "+workerAPIKey)
-			}
-			resp, e := client.Do(req)
-			if e == nil {
-				resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					return endpoint, nil
-				}
+			if servesModel(readyCtx, &client, endpoint, workerAPIKey, s.Model) {
+				return endpoint, nil
 			}
 		}
 	}
 }
+
+// servesModel reports whether a started vLLM Router can reach a worker that
+// serves model with the worker key. The router binds its port only after a
+// worker answered its health check, and it forwards a model list request with
+// the caller's Authorization header to a worker. A model list waits for no
+// generation slot, so it is answered while the worker runs a full batch;
+// readiness by a one-token completion was not, and a route withdrawn under
+// load could not come back until the load fell.
+func servesModel(ctx context.Context, client *http.Client, endpoint, workerAPIKey, model string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/v1/models", nil)
+	if err != nil {
+		return false
+	}
+	if workerAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+workerAPIKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+		return false
+	}
+	var listed struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&listed); err != nil {
+		return false
+	}
+	if model == "" {
+		return len(listed.Data) > 0
+	}
+	for _, entry := range listed.Data {
+		if entry.ID == model {
+			return true
+		}
+	}
+	return false
+}
+
 func (v *VLLM) Stop(id string) error {
 	v.mu.Lock()
 	running := v.processes[id]
