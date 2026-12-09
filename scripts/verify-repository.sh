@@ -17,6 +17,7 @@ done
 
 go mod verify
 ./scripts/check-repository-hygiene.sh
+./scripts/check-markdown-links.sh
 ./scripts/check-license-boundaries.sh
 ./scripts/check-publication-contract.sh
 ./scripts/test-release-tag.sh
