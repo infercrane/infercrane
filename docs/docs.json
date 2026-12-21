@@ -104,7 +104,7 @@
           {
             "group": "Start here",
             "boost": 2,
-            "pages": ["index", "first-model", "quickstart", "start", "run-on-this-machine", "model-apis"]
+            "pages": ["index", "first-model", "quickstart", "start", "glossary", "run-on-this-machine", "model-apis"]
           },
           {
             "group": "Prove it on your GPUs",
