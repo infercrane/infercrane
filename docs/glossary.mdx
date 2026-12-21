@@ -1,0 +1,54 @@
+---
+title: Model serving glossary
+description: Understand the model-serving vocabulary used to describe a workload, choose a setup, and measure a change.
+---
+
+# Model serving glossary
+
+Use these terms when you [start from your workload](/start) or read a proposed setup.
+
+## Traffic and latency
+
+- **Token:** A unit of text a model processes. A tokenizer splits text into tokens; a token may be
+  a whole word, part of a word, punctuation, or another symbol.
+- **Prompt (input) tokens:** The tokens sent to the model, including instructions, conversation
+  history, and other context. Their typical count describes the amount of input work.
+- **Answer (output) tokens:** The tokens the model generates in its response. Their typical count
+  describes how much text it must generate.
+- **Context window:** The maximum sequence of tokens the model can work with in a request, including
+  input and generated output. The runtime can impose a smaller limit than the model supports.
+- **Time to first token (TTFT):** Time from sending a request until its first generated token
+  arrives. It describes how long the user waits before the response starts.
+- **Time between tokens (TPOT):** The time per output token after the first token arrives, often
+  expressed as an average for a response. It describes the pace of ongoing generation.
+- **p95:** The ninety-fifth percentile of a set of measurements. For latency, it is the value at
+  or below which that share of measured requests falls, with the slow tail above it.
+- **Requests at once (concurrency):** The number of requests in flight at the same time, including
+  requests waiting or being processed. It describes how much simultaneous work a server must handle.
+- **Throughput:** The amount of work completed per unit of time, such as output tokens or requests
+  per second. It measures overall serving capacity rather than an individual request's latency.
+
+## Model and runtime
+
+- **Weights:** The learned numerical parameters of the model. Their representation affects how
+  much memory is needed to hold them.
+- **BF16 and FP8:** Floating-point formats for representing numbers in the model or runtime. They
+  use different precision and storage; a runtime and accelerator must support the selected format.
+- **Quantization:** Representing weights or other model values with lower precision. It changes
+  the numerical representation, so check the effect on the answers you need.
+- **KV cache:** Stored attention keys and values for tokens already processed in a sequence, reused
+  while generating later tokens. It occupies memory while requests are active.
+- **Speculative decoding and draft model:** A generation method that proposes candidate tokens
+  and checks them with the target model before accepting them. A draft model is one possible
+  source of those proposals.
+
+## Operating and checking
+
+- **Replica:** An instance of the serving runtime that can process requests for a model. A replica
+  may occupy multiple accelerators.
+- **Canary:** A candidate version that receives a limited share of traffic before a wider rollout.
+  Its behavior is observed against the current version before increasing that share.
+- **Eval set:** A collection of representative inputs with expected answers, checks, or grading
+  criteria. Use it to decide whether a change preserves the behavior your application needs.
+
+Now [describe your workload](/start#what-you-describe) using the terms above.
