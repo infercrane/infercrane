@@ -46,6 +46,8 @@ of the same test took 2 seconds.
 
 ### Run the check that fits your change
 
+Run `make help` to see common contributor targets and which targets may bill a cloud account.
+
 | You changed | Run |
 |---|---|
 | Go code in one package | `go test -race -count=1 ./internal/PACKAGE`, then `gofmt -l cmd internal tools` (it must print nothing) and `go vet ./...` |
